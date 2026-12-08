@@ -1,0 +1,119 @@
+"""Image loading and preprocessing, ported from CNN1EBClassifier.ipynb.
+
+Behaviour matches the notebook so the trained weights see the same inputs.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import cv2
+import numpy as np
+import tifffile
+
+
+def dapi_stack(img: np.ndarray, dapi_channel: int) -> np.ndarray:
+    """Return the DAPI channel of a TIFF array as (z, y, x) or (y, x).
+
+    ``dapi_channel`` is 1-based like ImageJ. The channel axis is guessed the same way the
+    notebook did: the small (<= 4) axis among (Z,C,H,W), (C,Z,H,W) or (Z,H,W,C).
+    """
+    c = dapi_channel - 1
+    if c < 0:
+        raise ValueError("dapi_channel is 1-based and must be >= 1")
+    if img.ndim > 2:
+        squeeze = tuple(i for i, n in enumerate(img.shape[:-2]) if n == 1)
+        if squeeze:
+            img = np.squeeze(img, axis=squeeze)
+    if img.ndim in (2, 3):
+        return img
+    if img.ndim != 4:
+        raise ValueError(f"unsupported image ndim {img.ndim}")
+    s = img.shape
+    if s[1] <= 4 and s[1] < s[0] and s[1] < s[2]:
+        axis = 1
+    elif s[0] <= 4 and s[0] < s[1] and s[0] < s[2]:
+        axis = 0
+    elif s[3] <= 4 and s[3] < s[0] and s[3] < s[1]:
+        axis = 3
+    elif 4 in (s[1], s[0], s[3]):
+        axis = 1 if s[1] == 4 else (0 if s[0] == 4 else 3)
+    else:
+        raise ValueError(f"cannot find the channel axis in shape {s}")
+    if c >= s[axis]:
+        raise ValueError(f"DAPI channel {dapi_channel} out of range for {s[axis]} channels")
+    return np.take(img, c, axis=axis)
+
+
+def to_uint8(img: np.ndarray) -> np.ndarray:
+    """8-bit conversion used during training.
+
+    Note: uint16 data is scaled by 65535, so 12-bit camera images (max 4095) end up dark (0-15).
+    The released weights were trained on that, so keep it unless you retrain.
+    """
+    if img.dtype == np.uint16:
+        return (img / 65535.0 * 255.0).astype(np.uint8)
+    if np.issubdtype(img.dtype, np.floating) or (img.dtype != np.uint8 and img.max() > 255):
+        lo, hi = float(img.min()), float(img.max())
+        if hi <= lo:
+            return np.zeros(img.shape, dtype=np.uint8)
+        return ((img.astype(np.float32) - lo) / (hi - lo + 1e-6) * 255.0).astype(np.uint8)
+    return img.astype(np.uint8)
+
+
+def load_dapi_2d(path: str, dapi_channel: int, z_projection: str | None = "max", target_slice: int | None = None):
+    """Load one DAPI plane (or projection) as uint8. Returns (image, slice_index_0_based or -1)."""
+    stack = dapi_stack(tifffile.imread(path), dapi_channel)
+    if stack.ndim == 2:
+        return to_uint8(stack), 0
+    nz = stack.shape[0]
+    if target_slice is not None and 0 <= target_slice < nz:
+        return to_uint8(stack[target_slice]), target_slice
+    proj = {"max": np.max, "min": np.min}.get(z_projection or "")
+    if proj is not None:
+        return to_uint8(proj(stack, axis=0)), -1
+    if z_projection == "mean":
+        return to_uint8(np.mean(stack, axis=0).astype(stack.dtype)), -1
+    return to_uint8(stack[nz // 2]), nz // 2
+
+
+def preprocess(image_8bit: np.ndarray, cfg: dict[str, Any]) -> np.ndarray:
+    """DoG or top-hat, then CLAHE, then Gaussian blur. ``cfg`` is the ``preprocess`` section of a config."""
+    if not cfg.get("enabled", True):
+        return image_8bit.copy()
+    out = image_8bit.copy()
+    use_dog = cfg.get("dog", {}).get("enabled", False)
+    use_tophat = cfg.get("tophat", {}).get("enabled", False) and not use_dog
+    if use_dog:
+        s1 = float(cfg["dog"]["sigma1"])
+        s2 = float(cfg["dog"]["sigma2"])
+        k1 = int(max(3, 2 * np.ceil(3 * s1) + 1))
+        if s1 >= s2:
+            s2 = s1 + 2.0
+        k2 = int(max(3, 2 * np.ceil(3 * s2) + 1))
+        k1 += 1 - k1 % 2
+        k2 += 1 - k2 % 2
+        dog = cv2.GaussianBlur(out, (k1, k1), s1).astype(np.float32) - cv2.GaussianBlur(out, (k2, k2), s2).astype(np.float32)
+        dog[dog < 0] = 0
+        m = dog.max()
+        out = (dog / (m + 1e-6) * 255.0).astype(np.uint8) if m > 1e-6 else np.zeros_like(out)
+    elif use_tophat:
+        k = int(cfg["tophat"]["se_size"])
+        k += 1 - k % 2
+        se = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+        out = cv2.morphologyEx(out, cv2.MORPH_TOPHAT, se)
+        lo, hi = out.min(), out.max()
+        if hi > lo:
+            out = ((out.astype(np.float32) - lo) / (hi - lo) * 255.0).astype(np.uint8)
+        elif hi > 0:
+            out = np.full_like(out, 255)
+    clahe = cfg.get("clahe", {})
+    if clahe.get("enabled", False):
+        grid = tuple(int(v) for v in clahe.get("tile_grid_size", (8, 8)))
+        out = cv2.createCLAHE(clipLimit=float(clahe["clip_limit"]), tileGridSize=grid).apply(out)
+    blur = cfg.get("gaussian", {})
+    if blur.get("enabled", False):
+        k = int(blur["ksize"])
+        k += 1 - k % 2
+        out = cv2.GaussianBlur(out, (k, k), float(blur["sigma"]))
+    return out
