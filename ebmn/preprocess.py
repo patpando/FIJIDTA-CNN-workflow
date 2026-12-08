@@ -72,8 +72,14 @@ def to_uint8(img: np.ndarray, scaling: str = "legacy") -> np.ndarray:
 
 def load_dapi_2d(path: str, dapi_channel: int, z_projection: str | None = "max", target_slice: int | None = None,
                  scaling: str = "legacy"):
-    """Load one DAPI plane (or projection) as uint8. Returns (image, slice_index_0_based or -1)."""
-    return dapi_2d(dapi_stack(tifffile.imread(path), dapi_channel), z_projection, target_slice, scaling)
+    """Load one DAPI plane (or projection) as uint8. Returns (image, slice_index_0_based or -1).
+
+    Only the DAPI channel is read from disk (``ebmn.stack.read_dapi``); TIFF or OME-Zarr.
+    """
+    from .stack import read_dapi
+
+    stack = read_dapi(path, dapi_channel)
+    return dapi_2d(stack[0] if stack.shape[0] == 1 else stack, z_projection, target_slice, scaling)
 
 
 def dapi_2d(stack: np.ndarray, z_projection: str | None = "max", target_slice: int | None = None,

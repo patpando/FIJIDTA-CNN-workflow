@@ -20,8 +20,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-ui = ["napari[pyqt6]", "qtpy"]
-dev = ["pytest", "pytest-qt", "napari[pyqt6]"]
+ui = ["napari[pyqt6]", "qtpy", "dask"]
+bigdata = ["zarr>=3", "dask"]
+dev = ["pytest", "pytest-qt", "napari[pyqt6]", "zarr>=3", "dask"]
 
 [project.scripts]
 ebmn = "ebmn.cli:main"

@@ -1,0 +1,265 @@
+"""Where everything the workflow produces is saved, in one predictable layout.
+
+Raw stacks are never copied or changed; they stay where they are (a lab drive, a synced
+SharePoint / OneDrive folder, a USB disk). A *workspace* is a separate folder that holds every
+output, one subfolder per image, so a run can be resumed, shared or zipped::
+
+    <workspace>/
+      ebmn_workspace.yaml          settings: data folder, config name, DAPI channel, created
+      manifest.csv                 one row per image: where it is, status, counts, last change
+      images/<image id>/
+        marks.csv                  reviewed marks (ebmn-points v1)  <- the source of truth
+        marks_rois.zip             the same marks as a Fiji ROI Manager zip
+        candidates.csv             last CNN suggestions, with the weights that made them
+        fijidtacc/                 everything FIJIDTAcc wrote for this image
+        results.csv                FIJIDTAcc table (copy of the one in fijidtacc/)
+      results/all_results.csv      every image's FIJIDTAcc rows, with an ``image_id`` column
+      results/summary.csv          per image: EBs measured, G/B/S, mean area and intensity
+      training/training_set.csv    reviewed marks + deleted suggestions for ebmn train
+      models/<name>.pth            CNNs trained here, each with <name>.json (data, epochs, checks)
+      exports/                     zips made by ``package``
+
+``<image id>`` is the image's path relative to the data folder with ``/`` turned into ``__``,
+so two ``pos_1.tif`` in different subfolders don't collide.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import zipfile
+from datetime import datetime
+from pathlib import Path
+
+import pandas as pd
+import yaml
+
+from . import io
+
+MANIFEST_COLUMNS = ["image_id", "image_path", "status", "n_marks", "n_candidates", "n_measured",
+                    "n_good", "updated"]
+STATUS_ORDER = ["new", "candidates", "reviewed", "measured", "in_training"]
+WORKSPACE_FILE = "ebmn_workspace.yaml"
+
+
+def _now() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+class Workspace:
+    def __init__(self, root: str | Path, data_dir: str | Path | None = None, config: str | None = None,
+                 dapi_channel: int | None = None):
+        self.root = Path(root)
+        self.root.mkdir(parents=True, exist_ok=True)
+        f = self.root / WORKSPACE_FILE
+        self.settings = yaml.safe_load(f.read_text()) if f.exists() else {"created": _now()}
+        for k, v in (("data_dir", str(Path(data_dir).resolve()) if data_dir else None),
+                     ("config", config), ("dapi_channel", dapi_channel)):
+            if v is not None:
+                self.settings[k] = v
+        f.write_text(yaml.safe_dump(self.settings, sort_keys=False))
+
+    # ------------------------------------------------------------------ layout
+    @property
+    def data_dir(self) -> Path | None:
+        d = self.settings.get("data_dir")
+        return Path(d) if d else None
+
+    @property
+    def manifest_path(self) -> Path:
+        return self.root / "manifest.csv"
+
+    @property
+    def training_csv(self) -> Path:
+        return self.root / "training" / "training_set.csv"
+
+    @property
+    def models_dir(self) -> Path:
+        return self.root / "models"
+
+    @property
+    def results_dir(self) -> Path:
+        return self.root / "results"
+
+    def image_id(self, image_path: str | Path) -> str:
+        p = Path(image_path).resolve()
+        if self.data_dir is not None:
+            try:
+                rel = p.relative_to(self.data_dir)
+                return "__".join(rel.parts)
+            except ValueError:
+                pass
+        return p.name
+
+    def image_dir(self, image_path: str | Path) -> Path:
+        d = self.root / "images" / self.image_id(image_path)
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def new_model_path(self, prefix: str = "ebmn_cnn") -> Path:
+        self.models_dir.mkdir(parents=True, exist_ok=True)
+        return self.models_dir / f"{prefix}_{datetime.now():%Y%m%d_%H%M%S}.pth"
+
+    # ------------------------------------------------------------------ per image
+    def save_marks(self, image_path, marks: pd.DataFrame, n_channels: int | None = None) -> Path:
+        d = self.image_dir(image_path)
+        io.write_points(marks, d / "marks.csv")
+        if len(marks) and marks["slice"].notna().all():
+            write_roi_zip(marks, d / "marks_rois.zip", n_channels)
+        elif (d / "marks_rois.zip").exists():
+            (d / "marks_rois.zip").unlink()
+        self.update(image_path, status="reviewed", n_marks=len(marks))
+        return d / "marks.csv"
+
+    def load_marks(self, image_path) -> pd.DataFrame | None:
+        f = self.root / "images" / self.image_id(image_path) / "marks.csv"
+        return io.read_points(f) if f.exists() else None
+
+    def save_candidates(self, image_path, cands: pd.DataFrame, weights: str | Path | None = None) -> Path:
+        d = self.image_dir(image_path)
+        out = cands.copy()
+        if weights is not None:
+            out["weights"] = Path(weights).name
+        io.write_points(out, d / "candidates.csv")
+        self.update(image_path, status="candidates", n_candidates=len(cands))
+        return d / "candidates.csv"
+
+    def fijidtacc_dir(self, image_path) -> Path:
+        d = self.image_dir(image_path) / "fijidtacc"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def save_results(self, image_path, table: pd.DataFrame) -> Path:
+        d = self.image_dir(image_path)
+        table.to_csv(d / "results.csv", index=False)
+        q = table["Quality"].astype(str) if "Quality" in table else pd.Series(dtype=str)
+        self.update(image_path, status="measured", n_measured=len(table), n_good=int((q == "G").sum()))
+        self.collect_results()
+        return d / "results.csv"
+
+    def load_results(self, image_path) -> pd.DataFrame | None:
+        f = self.root / "images" / self.image_id(image_path) / "results.csv"
+        return pd.read_csv(f) if f.exists() else None
+
+    def mark_in_training(self, image_path):
+        self.update(image_path, status="in_training")
+
+    # ------------------------------------------------------------------ manifest
+    def manifest(self) -> pd.DataFrame:
+        if self.manifest_path.exists():
+            return pd.read_csv(self.manifest_path, dtype={"image_id": str})
+        return pd.DataFrame(columns=MANIFEST_COLUMNS)
+
+    def update(self, image_path, status: str | None = None, **counts):
+        m = self.manifest()
+        iid = self.image_id(image_path)
+        if iid in set(m["image_id"]):
+            i = m.index[m["image_id"] == iid][0]
+        else:
+            i = len(m)
+            m.loc[i, MANIFEST_COLUMNS] = [iid, str(Path(image_path).resolve()), "new", 0, 0, 0, 0, _now()]
+        if status is not None:
+            old = str(m.loc[i, "status"])
+            if STATUS_ORDER.index(status) >= STATUS_ORDER.index(old) if old in STATUS_ORDER else True:
+                m.loc[i, "status"] = status
+        for k, v in counts.items():
+            m.loc[i, k] = v
+        m.loc[i, "updated"] = _now()
+        m.to_csv(self.manifest_path, index=False)
+        return m
+
+    def register(self, images) -> pd.DataFrame:
+        """Add images (e.g. everything in the data folder) to the manifest as ``new``."""
+        m = self.manifest()
+        known = set(m["image_id"])
+        new = [{"image_id": self.image_id(p), "image_path": str(Path(p).resolve()), "status": "new",
+                "n_marks": 0, "n_candidates": 0, "n_measured": 0, "n_good": 0, "updated": _now()}
+               for p in images if self.image_id(p) not in known]
+        if new:
+            m = pd.concat([m, pd.DataFrame(new)], ignore_index=True)
+            m.to_csv(self.manifest_path, index=False)
+        return m
+
+    def status(self, image_path) -> str:
+        m = self.manifest()
+        row = m[m["image_id"] == self.image_id(image_path)]
+        return str(row["status"].iloc[0]) if len(row) else "new"
+
+    # ------------------------------------------------------------------ results across images
+    def collect_results(self) -> pd.DataFrame:
+        frames = []
+        for f in sorted((self.root / "images").glob("*/results.csv")):
+            t = pd.read_csv(f)
+            t.insert(0, "image_id", f.parent.name)
+            frames.append(t)
+        self.results_dir.mkdir(parents=True, exist_ok=True)
+        if not frames:
+            return pd.DataFrame()
+        allr = pd.concat(frames, ignore_index=True)
+        allr.to_csv(self.results_dir / "all_results.csv", index=False)
+        rows = []
+        for iid, t in allr.groupby("image_id", sort=True):
+            q = t["Quality"].astype(str) if "Quality" in t else pd.Series([""] * len(t))
+            g = t[q == "G"]
+            rows.append({
+                "image_id": iid, "measured": len(t), "good": int((q == "G").sum()),
+                "bad": int((q == "B").sum()), "saturated": int((q == "S").sum()),
+                "mean_area_good": float(g["Area"].astype(float).mean()) if "Area" in t and len(g) else float("nan"),
+                "mean_intensity_good": float(g["Mean"].astype(float).mean()) if "Mean" in t and len(g) else float("nan"),
+            })
+        pd.DataFrame(rows).to_csv(self.results_dir / "summary.csv", index=False)
+        return allr
+
+    # ------------------------------------------------------------------ models
+    def write_model_card(self, weights: str | Path, info: dict) -> Path:
+        card = Path(weights).with_suffix(".json")
+        card.write_text(json.dumps({"weights": Path(weights).name, "created": _now(), **info}, indent=2, default=str))
+        return card
+
+    # ------------------------------------------------------------------ packaging
+    def package(self, dst: str | Path | None = None, include_weights: bool = False,
+                include_fiji_outputs: bool = True) -> Path:
+        """Zip the workspace for sharing or archiving. Raw stacks are never included.
+
+        Weights (``.pth``) are left out unless ``include_weights``: they are big and belong in a
+        GitHub Release or Hugging Face. Their ``.json`` cards are always included.
+        """
+        self.collect_results()
+        dst = Path(dst) if dst else self.root / "exports" / f"{self.root.name}_{datetime.now():%Y%m%d_%H%M%S}.zip"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as z:
+            for f in sorted(self.root.rglob("*")):
+                rel = f.relative_to(self.root)
+                if not f.is_file() or rel.parts[0] == "exports":
+                    continue
+                if f.suffix.lower() in (".tif", ".tiff") or any(p.endswith(".zarr") for p in rel.parts):
+                    continue
+                if f.suffix == ".pth" and not include_weights:
+                    continue
+                if "fijidtacc" in rel.parts and not include_fiji_outputs:
+                    continue
+                z.write(f, Path(self.root.name) / rel)
+        return dst
+
+
+def write_roi_zip(marks: pd.DataFrame, dst: str | Path, n_channels: int | None = None) -> Path:
+    """Marks as a Fiji ROI Manager zip (one point ROI per mark, on its slice and channel)."""
+    from .overlay import point_roi
+
+    pts = io.validate_points(marks)
+    n_c = int(n_channels or (pts["channel"].max() if len(pts) and pts["channel"].notna().any() else 1))
+    with zipfile.ZipFile(dst, "w") as z:
+        for i, r in enumerate(pts.itertuples()):
+            c = int(r.channel) if pd.notna(r.channel) else 1
+            b = point_roi(r.x, r.y, int(r.slice), c, n_c, i + 1)
+            z.writestr(f"{i + 1:04d}-{int(r.y):04d}-{int(r.x):04d}.roi", b)
+    return Path(dst)
+
+
+def find_workspace(start: str | Path) -> Path | None:
+    """The workspace folder at or above ``start``, if any."""
+    p = Path(start).resolve()
+    for d in [p, *p.parents]:
+        if (d / WORKSPACE_FILE).exists():
+            return d
+    return None

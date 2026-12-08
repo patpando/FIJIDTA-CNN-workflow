@@ -1,4 +1,4 @@
-"""Command line entry point: ``ebmn detect`` / ``ebmn measure`` / ``ebmn convert``."""
+"""Command line entry point: ``ebmn detect`` / ``measure`` / ``train`` / ``ui`` / ``to-zarr`` / ``package``."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("-o", "--out", default="points.csv")
     d.add_argument("--overlay-csv", help="also write the layout FIJIMacroCoordResults2Overlay.ijm reads")
     d.add_argument("--device", default="cpu")
+    d.add_argument("--workspace", help="also save each image's candidates in this workspace folder")
 
     m = sub.add_parser("measure", help="run FIJIDTAcc headless on premarked TIFFs")
     m.add_argument("images")
@@ -38,6 +39,16 @@ def main(argv: list[str] | None = None) -> int:
     u = sub.add_parser("ui", help="open the napari interface")
     u.add_argument("image", nargs="?", help="TIFF stack to open")
 
+    z = sub.add_parser("to-zarr", help="one-time copy of a folder of TIFF stacks to OME-Zarr (faster on network drives)")
+    z.add_argument("src", help="TIFF file or folder (subfolders included)")
+    z.add_argument("dst", help="output folder; the subfolder layout is kept")
+    z.add_argument("--chunk", type=int, default=512, help="tile size in pixels (default 512)")
+
+    k = sub.add_parser("package", help="zip a workspace's outputs (no raw images; no .pth unless --weights)")
+    k.add_argument("workspace")
+    k.add_argument("-o", "--out")
+    k.add_argument("--weights", action="store_true", help="include trained .pth files")
+
     v = sub.add_parser("convert", help="convert any known points/results CSV to ebmn-points v1")
     v.add_argument("src")
     v.add_argument("dst")
@@ -48,6 +59,13 @@ def main(argv: list[str] | None = None) -> int:
 
         pts = detect_folder(a.images, load_config(a.config), a.weights, a.device)
         io.write_points(pts, a.out)
+        if a.workspace:
+            from .stack import list_images
+            from .workspace import Workspace
+
+            ws = Workspace(a.workspace, data_dir=a.images, config=a.config)
+            for path in list_images(a.images):
+                ws.save_candidates(path, pts[pts["image"] == path.name], a.weights or load_config(a.config)["detect"]["weights"])
         if a.overlay_csv:
             io.to_overlay_csv(pts, a.overlay_csv)
         print(f"{len(pts)} candidates written to {a.out}")
@@ -74,6 +92,26 @@ def main(argv: list[str] | None = None) -> int:
         if a.image:
             w.load(a.image)
         napari.run()
+    elif a.cmd == "to-zarr":
+        from pathlib import Path
+
+        from .stack import list_images, to_ome_zarr
+
+        src, dst = Path(a.src), Path(a.dst)
+        files = [src] if src.is_file() else [p for p in list_images(src) if p.is_file()]
+        for f in files:
+            rel = f.name if src.is_file() else f.relative_to(src)
+            out = (dst / rel).with_suffix(".ome.zarr")
+            if out.exists():
+                print(f"skip {out} (exists)")
+                continue
+            out.parent.mkdir(parents=True, exist_ok=True)
+            to_ome_zarr(f, out, a.chunk)
+            print(f"{f} -> {out}")
+    elif a.cmd == "package":
+        from .workspace import Workspace
+
+        print(Workspace(a.workspace).package(a.out, include_weights=a.weights))
     elif a.cmd == "convert":
         io.write_points(io.read_points(a.src), a.dst)
     return 0

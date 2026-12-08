@@ -90,10 +90,11 @@ class ImageSamples:
 
 
 def prepare_image(path: str, channel: int, rows: pd.DataFrame, cfg: dict[str, Any]) -> ImageSamples:
-    import tifffile
+    from .stack import read_dapi
 
     d = cfg["detect"]
-    img, _ = dapi_2d(dapi_stack(tifffile.imread(path), channel), d.get("z_projection", "max"),
+    stack = read_dapi(path, channel)
+    img, _ = dapi_2d(stack[0] if stack.shape[0] == 1 else stack, d.get("z_projection", "max"),
                      scaling=d.get("scaling", "percentile"))
     img = preprocess(img, cfg["preprocess"])
     xy = lambda r: np.column_stack([r["x"].to_numpy(float) - 0.5, r["y"].to_numpy(float) - 0.5])  # noqa: E731
