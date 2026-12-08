@@ -16,7 +16,7 @@ and saved in a stack. These stacks will have the EB in the center with its overl
 To customize parameters to a user's own lab, change intial variables in function getVar.
 For error handling, commented print statements can be uncommented */
 // Headless mode (added for the ebmn framework): if the macro is started with an argument string,
-// e.g. ImageJ --console -batch FIJIDTAccV1A_headless.ijm "imgDir=/data/in/;saveImg=/data/out/;boxmicrons=8.5",
+// e.g. ImageJ --console -macro FIJIDTAccV1A_headless.ijm "imgDir=/data/in/;saveImg=/data/out/;boxmicrons=8.5",
 // settings are read from "key=value" pairs separated by ";" instead of the dialog boxes.
 // Keys use the same variable names as below; missing keys fall back to the dialog defaults.
 // Headless runs never ask questions: images must be premarked and quality is decided automatically.
@@ -363,6 +363,9 @@ if (printStats == true) {
 	saveAs("Text", saveImg + "Log.txt");
 }
 //}//Parameter sweep for loop close bracket 
+if (headless) {
+	eval("script", "System.exit(0);"); // started from the command line: close Fiji when done
+}
 
 /* Makes a square with size in microns centered around x y on image
    Called in main script, function makeBigBox. Returns size of box in pixels*/
