@@ -1,6 +1,7 @@
 """Run FIJIDTAcc without its dialogs.
 
-Uses the macro's headless mode (``getArgument()``), started as a Fiji subprocess.
+Uses the macro's no-dialog mode (``getArgument()``), started as ``Fiji --console -batch``.
+``scripts/fiji_probe.sh`` checks which launch styles work on a machine.
 Set the ``FIJI_EXE`` environment variable or pass ``fiji_exe`` (for example
 ``C:/Fiji.app/ImageJ-win64.exe`` or ``/opt/Fiji.app/ImageJ-linux64``).
 """
@@ -57,5 +58,7 @@ def run_fijidtacc(cfg: dict[str, Any], img_dir: str | Path, out_dir: str | Path,
     if not exe:
         raise RuntimeError("Set FIJI_EXE to your Fiji launcher (ImageJ-linux64, ImageJ-win64.exe, ...)")
     Path(out_dir).mkdir(parents=True, exist_ok=True)
-    cmd = [exe, "--headless", "--console", "-batch", str(MACRO), build_args(cfg, img_dir, out_dir)]
+    # Not --headless: FIJIDTAcc uses the ROI Manager, which needs AWT (HeadlessException otherwise).
+    # -batch still runs without opening Fiji's window. On a Linux server, wrap in xvfb-run.
+    cmd = [exe, "--console", "-batch", str(MACRO), build_args(cfg, img_dir, out_dir)]
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
