@@ -55,5 +55,8 @@ jobs:
           unzip -q fiji.zip -d "$HOME"
           exe=$(find "$HOME" -maxdepth 2 \( -name 'ImageJ-linux64' -o -name 'fiji-linux-x64' \) | head -1)
           echo "FIJI_EXE=$exe" >> "$GITHUB_ENV"
+      - name: Probe Fiji macro launch styles
+        if: steps.cases.outputs.present == 'true'
+        run: xvfb-run -a scripts/fiji_probe.sh "$FIJI_EXE"
       - if: steps.cases.outputs.present == 'true'
         run: xvfb-run -a pytest -v tests/golden
