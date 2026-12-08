@@ -16,13 +16,16 @@ and saved in a stack. These stacks will have the EB in the center with its overl
 To customize parameters to a user's own lab, change intial variables in function getVar.
 For error handling, commented print statements can be uncommented */
 // Headless mode (added for the ebmn framework): if the macro is started with an argument string,
-// e.g. ImageJ --headless -batch FIJIDTAccV1A.ijm "imgDir=/data/in/;saveImg=/data/out/;boxmicrons=8.5",
+// e.g. ImageJ --console -batch FIJIDTAccV1A_headless.ijm "imgDir=/data/in/;saveImg=/data/out/;boxmicrons=8.5",
 // settings are read from "key=value" pairs separated by ";" instead of the dialog boxes.
 // Keys use the same variable names as below; missing keys fall back to the dialog defaults.
 // Headless runs never ask questions: images must be premarked and quality is decided automatically.
 // The numeric behaviour of the analysis is identical in both modes.
 headlessArgs = getArgument();
-headless = (headlessArgs != "");
+headless = false;
+if (headlessArgs != "") {
+	headless = true;
+}
 if (headless) {
 	boxmicrons = parseFloat(argValue(headlessArgs, "boxmicrons", "8.5"));
 	lineWidth_um = parseFloat(argValue(headlessArgs, "lineWidth_um", "0.85"));
@@ -1740,7 +1743,10 @@ function argValue(args, key, def) {
 
 function argBool(args, key, def) {
 	v = toLowerCase(argValue(args, key, "" + def));
-	return (v == "true" || v == "1" || v == "yes");
+	if (v == "true" || v == "1" || v == "yes") {
+		return true;
+	}
+	return false;
 }
 
 function withTrailingSeparator(path) {
