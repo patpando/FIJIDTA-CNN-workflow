@@ -42,11 +42,27 @@ class SimplePatchClassifier(nn.Module):
 
 
 def load_model(weights: str | Path, patch_size: int = 50, num_classes: int = 2, device: str = "cpu") -> nn.Module:
-    model = SimplePatchClassifier(patch_size, num_classes)
+    """Load a .pth. Models from ``ebmn train`` carry the settings they were trained with in
+    ``model.ebmn_settings`` (see ``settings_for``); older weights have none."""
     ckpt = torch.load(weights, map_location="cpu", weights_only=False)
     state = ckpt.get("model_state_dict", ckpt) if isinstance(ckpt, dict) else ckpt
+    settings = ckpt.get("ebmn") if isinstance(ckpt, dict) else None
+    if settings:
+        patch_size = int(settings["detect"]["patch_size"])
+    model = SimplePatchClassifier(patch_size, num_classes)
     model.load_state_dict(state)
+    model.ebmn_settings = settings
     return model.to(device).eval()
+
+
+def settings_for(model: nn.Module, cfg: dict[str, Any]) -> dict[str, Any]:
+    """The config to run ``model`` with: the image/preprocess/detect settings it was trained with,
+    if it carries them, so inference always matches training. Thresholds stay as in ``cfg``."""
+    s = getattr(model, "ebmn_settings", None)
+    if not s:
+        return cfg
+    detect = {**cfg["detect"], **{k: s["detect"][k] for k in ("patch_size", "z_projection", "scaling") if k in s["detect"]}}
+    return {**cfg, "preprocess": s["preprocess"], "detect": detect}
 
 
 def sliding_windows(img: np.ndarray, patch: int, stride: int):
@@ -113,12 +129,14 @@ def detect_folder(image_dir: str | Path, cfg: dict[str, Any], weights: str | Pat
 
     d = cfg["detect"]
     model = load_model(weights or d["weights"], int(d["patch_size"]), int(d.get("num_classes", 2)), device)
+    cfg = settings_for(model, cfg)
+    d = cfg["detect"]
     channel = int(cfg["image"]["dapi_channel"])
     frames = []
     for path in sorted(Path(image_dir).iterdir()):
         if path.suffix.lower() not in (".tif", ".tiff"):
             continue
-        img2d, _ = load_dapi_2d(str(path), channel, d.get("z_projection", "max"))
+        img2d, _ = load_dapi_2d(str(path), channel, d.get("z_projection", "max"), scaling=d.get("scaling", "legacy"))
         found = detect_image(model, preprocess(img2d, cfg["preprocess"]), cfg, device)
         pts = pd.DataFrame({
             "image": path.name, "x": found["x"], "y": found["y"],

@@ -53,3 +53,26 @@ def test_show_results(widget, marked_stack):
     assert widget.table.rowCount() == 23
     assert widget.status.text().startswith("21 / 23 good")
     widget._jump_to_row(0, 0)
+
+
+def test_review_feeds_training_set(widget, marked_stack, tmp_path, qtbot):
+    widget.training_csv.setText(str(tmp_path / "training" / "set.csv"))
+    widget.load(str(marked_stack))
+    widget._show_candidates(pd.DataFrame({"x": [40.0, 70.0], "y": [40.0, 50.0], "confidence": [0.9, 0.8]}))
+    widget.accept_candidates()
+    marks = widget.viewer.layers[MARKS]
+    marks.data = marks.data[:-1]  # the user deletes the suggestion at (70, 50): not an EB
+    rejected = widget.rejected_suggestions()
+    assert rejected[["x", "y"]].values.tolist() == [[70.0, 50.0]]
+
+    widget.add_to_training()
+    from ebmn.train import read_training_set
+
+    t = read_training_set(tmp_path / "training" / "set.csv")
+    assert t["label"].tolist() == [1, 1, 1, 0]
+    assert "Training set: 3 EBs from 1 image" in widget.status.text()
+
+    widget.epochs.setValue(2)
+    widget.train_cnn()
+    qtbot.waitUntil(lambda: "New CNN saved" in widget.status.text(), timeout=120000)
+    assert widget.weights.text().endswith(".pth")

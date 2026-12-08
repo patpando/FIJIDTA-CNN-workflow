@@ -27,6 +27,14 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("-c", "--config", default="tetrahymena_eb_40x")
     m.add_argument("--fiji", help="Fiji launcher (default: $FIJI_EXE)")
 
+    t = sub.add_parser("train", help="train a new CNN from a training-set CSV (see ebmn.train)")
+    t.add_argument("training_csv")
+    t.add_argument("-o", "--out", default="weights/ebmn_cnn.pth")
+    t.add_argument("-c", "--config", default="tetrahymena_eb_40x")
+    t.add_argument("--epochs", type=int, default=30)
+    t.add_argument("--val", nargs="*", help="image names to hold out for the recall check")
+    t.add_argument("--device", default="cpu")
+
     u = sub.add_parser("ui", help="open the napari interface")
     u.add_argument("image", nargs="?", help="TIFF stack to open")
 
@@ -50,6 +58,11 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(r.stdout)
         sys.stderr.write(r.stderr)
         return r.returncode
+    elif a.cmd == "train":
+        from .train import read_training_set, train
+
+        train(read_training_set(a.training_csv), load_config(a.config), a.out, epochs=a.epochs,
+              val_images=a.val, device=a.device)
     elif a.cmd == "ui":
         import napari
 

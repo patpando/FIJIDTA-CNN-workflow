@@ -25,6 +25,13 @@ ebmn ui path/to/stack.tif        # or open napari and pick Plugins > EB / MN wor
    draws each EB as a circle of its measured area, green = good, red = bad, yellow = saturated.
    Click a table row to jump to that EB.
 5. **Save premarked TIFF** (opens in Fiji/FIJIDTAcc as usual) or **export** marks and results CSVs.
+6. **Add this image to the training set**: EBs FIJIDTAcc rated good become "EB" examples, CNN
+   suggestions you deleted become "not an EB" examples.
+7. **Train CNN on the training set**: trains a new model (a minute or two on a laptop CPU),
+   checks it on a held-out image, and selects it for step 2. Repeat: every reviewed image makes
+   the next suggestions better.
+
+Command line: `ebmn train training/training_set.csv -o weights/my_cnn.pth`.
 
 
 ## Quick start (command line)
