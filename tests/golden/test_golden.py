@@ -14,7 +14,9 @@ from ebmn.fiji_bridge import run_fijidtacc
 from ebmn.io import read_fijidtacc_table
 
 CASES = sorted(p for p in (Path(__file__).parent / "cases").glob("*") if (p / "case.yaml").exists())
-NUMERIC = ["Area", "Center X", "Center Y", "Slice", "EB Threshold"]
+NUMERIC = ["Area", "Mean", "EB Threshold", "watershed", "circularity", "Center X", "Center Y", "Slice"]
+# Fiji tables show and save 3 decimals, so compare to within that precision.
+ATOL = 1e-3
 
 
 @pytest.mark.skipif(not os.environ.get("FIJI_EXE"), reason="FIJI_EXE not set")
@@ -40,4 +42,4 @@ def test_fijidtacc_matches_golden(case: Path, tmp_path: Path):
     assert (got["Quality"].astype(str) == exp["Quality"].astype(str)).all(), "quality calls changed"
     for col in NUMERIC:
         if col in exp:
-            np.testing.assert_allclose(got[col].astype(float), exp[col].astype(float), rtol=1e-6, err_msg=col)
+            np.testing.assert_allclose(got[col].astype(float), exp[col].astype(float), rtol=0, atol=ATOL, err_msg=col)

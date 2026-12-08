@@ -34,6 +34,10 @@ Skipped when `FIJI_EXE` is unset, `expected.csv` is missing or images are not fe
 
 ## What is compared
 
-Rows are matched on (Label, Mark). `Quality` must match exactly. `Area`, `Center X`,
-`Center Y`, `Slice` and `EB Threshold` must match within `rtol=1e-6`.
+Rows are matched on (Label, Mark). `Quality` must match exactly. `Area`, `Mean`,
+`EB Threshold`, `watershed`, `circularity`, `Center X`, `Center Y` and `Slice` must match to
+within 0.001 (Fiji tables keep 3 decimals). `expected.csv` may hold just these columns.
+
+`lee_lab_40x/expected.csv` is Patrick's dialog run (Dec 2026): 21 of 23 EBs good, average good
+area 5.0431 um^2, average intensity 1140.494, 9 watersheds, 1 isolated with low circularity.
 If a change is meant to alter results, regenerate `expected.csv` in the same PR and say why.

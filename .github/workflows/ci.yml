@@ -21,18 +21,22 @@ jobs:
       - run: pytest -v --ignore=tests/golden
 
   golden:
-    # Runs FIJIDTAcc headless in Fiji. Steps are skipped until a case has expected.csv.
+    # Runs FIJIDTAcc headless in Fiji. Skipped until expected.csv and the image release exist.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - id: cases
         run: |
-          if ls tests/golden/cases/*/expected.csv >/dev/null 2>&1; then
+          # Needs an expected.csv and the published image release (golden-data-v1).
+          if ls tests/golden/cases/*/expected.csv >/dev/null 2>&1 \
+             && gh release view golden-data-v1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "present=true" >> "$GITHUB_OUTPUT"
           else
             echo "present=false" >> "$GITHUB_OUTPUT"
-            echo "No golden expected.csv yet; skipping FIJIDTAcc run."
+            echo "::notice::Golden test skipped: needs expected.csv and release golden-data-v1."
           fi
+        env:
+          GH_TOKEN: ${{ github.token }}
       - if: steps.cases.outputs.present == 'true'
         uses: actions/setup-python@v5
         with:
