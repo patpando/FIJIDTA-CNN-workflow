@@ -11,7 +11,23 @@ bodies**: *Tetrahymena* chromatin extrusion bodies (EBs) and mammalian micronucl
 FIJIDTAcc itself stays in [patpando/FIJIDTA](https://github.com/patpando/FIJIDTA); this repo keeps
 an unchanged copy plus a headless copy that Python can run.
 
-## Quick start
+## The app (napari)
+
+```
+pip install -e ".[ui]"
+ebmn ui path/to/stack.tif        # or open napari and pick Plugins > EB / MN workflow
+```
+
+1. **Open** a DAPI stack. Existing Fiji point marks load as the *EB marks* layer.
+2. **Find candidates** with the CNN, set the minimum confidence, **Accept shown**.
+3. **Review**: add or delete marks on each EB's slice (napari's point tools).
+4. **Measure with FIJIDTAcc**: runs the macro on your marks (set the Fiji launcher once) and
+   draws each EB as a circle of its measured area, green = good, red = bad, yellow = saturated.
+   Click a table row to jump to that EB.
+5. **Save premarked TIFF** (opens in Fiji/FIJIDTAcc as usual) or **export** marks and results CSVs.
+
+
+## Quick start (command line)
 
 ```
 pip install -e ".[dev]"

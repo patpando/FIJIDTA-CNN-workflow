@@ -20,6 +20,10 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
 - `ebmn/io.py`: the **one CSV format** (`ebmn-points v1`) every stage reads and writes, plus
   readers for older formats (CNN inference CSV, `TestMake.csv`, FIJIDTAcc results table).
 - `ebmn/preprocess.py`, `ebmn/detect_cnn.py`: CNN1 ported from `CNN1EBClassifier.ipynb`.
+- `ebmn/overlay.py`: read/write Fiji point overlays in TIFFs (how "premarked" images are made).
+- `ebmn/ui/`: napari dock widget (`widget.py`) and Qt-free layer conversions (`convert.py`).
+  napari puts pixel centres on integers, ImageJ at +0.5; slices are 0-based in napari.
+  Only `convert.py` handles that.
 - `configs/`: all parameters. Sizes are in **microns** so they carry across magnifications.
 - `tests/golden/`: golden test that locks FIJIDTAcc output.
 
@@ -46,4 +50,5 @@ python scripts/fetch_golden_data.py && FIJI_EXE=/path/to/ImageJ-linux64 pytest t
 ebmn detect images/ -w weights/x.pth -o points.csv --overlay-csv overlay.csv
 ebmn measure images/ results/ --fiji /path/to/ImageJ-linux64
 ebmn convert old.csv points.csv
+ebmn ui [stack.tif]                     # napari app; tests need a display (xvfb-run on Linux)
 ```
