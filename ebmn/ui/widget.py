@@ -20,6 +20,7 @@ from . import convert
 MARKS = "EB marks"
 CANDIDATES = "CNN candidates"
 RESULTS = "FIJIDTAcc results"
+DEFAULT_CONFIG = "tetrahymena_eb_40x"
 
 
 class EBMNWidget(QWidget):
@@ -37,6 +38,7 @@ class EBMNWidget(QWidget):
         form = QFormLayout(box)
         self.config = QComboBox()
         self.config.addItems(sorted(p.stem for p in CONFIG_DIR.glob("*.yaml")))
+        self.config.setCurrentText(DEFAULT_CONFIG)
         self.config.currentTextChanged.connect(self._config_changed)
         form.addRow("Config", self.config)
         self.channel = QSpinBox(minimum=1, maximum=8)
@@ -278,7 +280,7 @@ class EBMNWidget(QWidget):
         z, py, px = self._scale()
         self.viewer.dims.set_point(0, (float(r["Slice"]) - 1) * z)
         self.viewer.camera.center = (self.viewer.camera.center[0], (float(r["Center Y"]) - 0.5) * py, (float(r["Center X"]) - 0.5) * px)
-        self.viewer.camera.zoom = max(self.viewer.camera.zoom, 4)
+        self.viewer.camera.zoom = max(self.viewer.camera.zoom, 8 / max(px, 1e-6) / 100)
 
     def export_marks(self, dst: str | None = None):
         if not dst:
