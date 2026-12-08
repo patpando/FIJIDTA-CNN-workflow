@@ -24,6 +24,9 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
 - `ebmn/ui/`: napari dock widget (`widget.py`) and Qt-free layer conversions (`convert.py`).
   napari puts pixel centres on integers, ImageJ at +0.5; slices are 0-based in napari.
   Only `convert.py` handles that.
+- `ebmn/train.py`: human-in-the-loop training. Training set = points CSV + `image_path` + `label`
+  (1 = reviewed EB, FIJIDTAcc-good when measured; 0 = CNN suggestion the user deleted). Patches are
+  cut as inference sees them (50 px windows of the preprocessed max projection).
 - `configs/`: all parameters. Sizes are in **microns** so they carry across magnifications.
 - `tests/golden/`: golden test that locks FIJIDTAcc output.
 
@@ -34,8 +37,10 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
    `expected.csv` in the same PR and explain why.
 2. Coordinates are pixels with ImageJ's top-left origin. `slice` and `channel` are **1-based**
    like ImageJ. Convert at the edges (numpy is 0-based).
-3. Preprocessing must match what the weights were trained on (it was checked pixel-for-pixel against the
-   CNN1 notebook when ported). Note: uint16 is scaled by 65535, so 12-bit images look dark; keep it until retraining.
+3. Preprocessing must match what the weights were trained on. The original notebook weights use
+   `scaling: legacy` (uint16 / 65535, so 12-bit images look nearly black; checked pixel-for-pixel
+   against the notebook). Models from `ebmn train` use `scaling: percentile` and store their
+   preprocessing in the checkpoint (`ebmn` key); always run them through `detect_cnn.settings_for`.
 4. Never commit `.pth` weights or microscopy images to git. Weights go to GitHub Releases or
    Hugging Face. Golden-test stacks go in a GitHub Release and are listed with hashes in
    `tests/golden/cases/*/case.yaml`.
@@ -50,5 +55,6 @@ python scripts/fetch_golden_data.py && FIJI_EXE=/path/to/ImageJ-linux64 pytest t
 ebmn detect images/ -w weights/x.pth -o points.csv --overlay-csv overlay.csv
 ebmn measure images/ results/ --fiji /path/to/ImageJ-linux64
 ebmn convert old.csv points.csv
+ebmn train training/training_set.csv -o weights/my_cnn.pth
 ebmn ui [stack.tif]                     # napari app; tests need a display (xvfb-run on Linux)
 ```

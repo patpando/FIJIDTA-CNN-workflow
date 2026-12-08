@@ -45,12 +45,21 @@ def dapi_stack(img: np.ndarray, dapi_channel: int) -> np.ndarray:
     return np.take(img, c, axis=axis)
 
 
-def to_uint8(img: np.ndarray) -> np.ndarray:
-    """8-bit conversion used during training.
+def to_uint8(img: np.ndarray, scaling: str = "legacy") -> np.ndarray:
+    """Convert to uint8.
 
-    Note: uint16 data is scaled by 65535, so 12-bit camera images (max 4095) end up dark (0-15).
-    The released weights were trained on that, so keep it unless you retrain.
+    ``legacy``: what CNN1EBClassifier.ipynb did. uint16 is scaled by 65535, so 12-bit camera
+    images (max 4095) end up nearly black (0-15). The original weights expect this.
+    ``percentile``: stretch the 0.5-99.9 percentile range to 0-255, so dim and bright stacks
+    and 12/16-bit cameras look alike. Models trained with ``ebmn train`` use this.
     """
+    if scaling == "percentile":
+        lo, hi = np.percentile(img, [0.5, 99.9])
+        if hi <= lo:
+            return np.zeros(img.shape, dtype=np.uint8)
+        return (np.clip((img.astype(np.float32) - lo) / (hi - lo), 0, 1) * 255.0).astype(np.uint8)
+    if scaling != "legacy":
+        raise ValueError(f"unknown scaling {scaling!r}")
     if img.dtype == np.uint16:
         return (img / 65535.0 * 255.0).astype(np.uint8)
     if np.issubdtype(img.dtype, np.floating) or (img.dtype != np.uint8 and img.max() > 255):
@@ -61,20 +70,27 @@ def to_uint8(img: np.ndarray) -> np.ndarray:
     return img.astype(np.uint8)
 
 
-def load_dapi_2d(path: str, dapi_channel: int, z_projection: str | None = "max", target_slice: int | None = None):
+def load_dapi_2d(path: str, dapi_channel: int, z_projection: str | None = "max", target_slice: int | None = None,
+                 scaling: str = "legacy"):
     """Load one DAPI plane (or projection) as uint8. Returns (image, slice_index_0_based or -1)."""
-    stack = dapi_stack(tifffile.imread(path), dapi_channel)
+    return dapi_2d(dapi_stack(tifffile.imread(path), dapi_channel), z_projection, target_slice, scaling)
+
+
+def dapi_2d(stack: np.ndarray, z_projection: str | None = "max", target_slice: int | None = None,
+            scaling: str = "legacy"):
+    """Same as load_dapi_2d for a DAPI array already in memory, (z, y, x) or (y, x)."""
+    u8 = lambda a: to_uint8(a, scaling)  # noqa: E731
     if stack.ndim == 2:
-        return to_uint8(stack), 0
+        return u8(stack), 0
     nz = stack.shape[0]
     if target_slice is not None and 0 <= target_slice < nz:
-        return to_uint8(stack[target_slice]), target_slice
+        return u8(stack[target_slice]), target_slice
     proj = {"max": np.max, "min": np.min}.get(z_projection or "")
     if proj is not None:
-        return to_uint8(proj(stack, axis=0)), -1
+        return u8(proj(stack, axis=0)), -1
     if z_projection == "mean":
-        return to_uint8(np.mean(stack, axis=0).astype(stack.dtype)), -1
-    return to_uint8(stack[nz // 2]), nz // 2
+        return u8(np.mean(stack, axis=0).astype(stack.dtype)), -1
+    return u8(stack[nz // 2]), nz // 2
 
 
 def preprocess(image_8bit: np.ndarray, cfg: dict[str, Any]) -> np.ndarray:
