@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the macro test compares against the original macro in history
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -e ".[dev]"
+      - run: pytest -v --ignore=tests/golden
+
+  golden:
+    # Runs FIJIDTAcc headless in Fiji. Steps are skipped until a case has expected.csv.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: cases
+        run: |
+          if ls tests/golden/cases/*/expected.csv >/dev/null 2>&1; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "No golden expected.csv yet; skipping FIJIDTAcc run."
+          fi
+      - if: steps.cases.outputs.present == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - if: steps.cases.outputs.present == 'true'
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -e ".[dev]"
+      - if: steps.cases.outputs.present == 'true'
+        run: python scripts/fetch_golden_data.py
+      - name: Download Fiji
+        if: steps.cases.outputs.present == 'true'
+        run: |
+          curl -fsSL -o fiji.zip https://downloads.imagej.net/fiji/latest/fiji-latest-linux64-jdk.zip \
+            || curl -fsSL -o fiji.zip https://downloads.imagej.net/fiji/latest/fiji-linux64.zip
+          unzip -q fiji.zip -d "$HOME"
+          exe=$(find "$HOME" -maxdepth 2 \( -name 'ImageJ-linux64' -o -name 'fiji-linux-x64' \) | head -1)
+          echo "FIJI_EXE=$exe" >> "$GITHUB_ENV"
+      - if: steps.cases.outputs.present == 'true'
+        run: xvfb-run -a pytest -v tests/golden

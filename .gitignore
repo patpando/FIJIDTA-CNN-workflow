@@ -1,0 +1,27 @@
+# Model weights: publish via GitHub Releases / Hugging Face, never git
+*.pth
+*.pt
+*.ckpt
+weights/*
+!weights/README.md
+
+# Lab images: never in git. Golden-test stacks live in a GitHub Release (scripts/fetch_golden_data.py)
+*.tif
+*.tiff
+*.nd2
+*.czi
+tests/golden/cases/*/images/
+
+# Python
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.venv/
+build/
+dist/
+.ipynb_checkpoints/
+
+# Run outputs
+segmentation_output/
+runs/
+media/

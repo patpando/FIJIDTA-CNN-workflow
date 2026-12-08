@@ -1,0 +1,15 @@
+# Golden case: 3 premarked Tetrahymena DAPI stacks, 40x widefield, Lee lab (WWU).
+# Pixel size 0.1705 um, z step 0.9994 um. 23 premarked EBs in total.
+description: Twi8KO and N2KO stacks with point overlays on the DAPI channel (2)
+config: tetrahymena_eb_40x
+fijidtacc: {}            # overrides for this case, same keys as configs/*.yaml
+# Images are too big for git (115-220 MB each). They are fetched from this GitHub Release
+# by scripts/fetch_golden_data.py and checked against these hashes.
+release: golden-data-v1
+images:
+  - name: 20210424_Twi8KO_set1_pos_5_marked.tif
+    sha256: 90e142286e06e4a3a080aa6ec5b1fb706f698fe81201003be85122b52451fead
+  - name: 20230627_N2KO_11.tif
+    sha256: bc46f50da37d9e670bb9fa1dfc1f40372468c159fc6ea5b67f79a3d9ff77f00c
+  - name: N2KO_set1_pos_1-1.tif
+    sha256: d31dd60bb01f3c3e8ba6b334e958c9722cccdc7582359c2d9e4fe56bf23a79de

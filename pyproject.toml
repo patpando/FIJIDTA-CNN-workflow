@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ebmn"
+version = "0.1.0"
+description = "Detect and measure extranuclear DNA bodies (Tetrahymena EBs, mammalian micronuclei) with FIJIDTAcc and CNNs"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "Patrick Pando" }]
+dependencies = [
+  "numpy",
+  "pandas",
+  "pyyaml",
+  "tifffile",
+  "opencv-python-headless",
+  "torch",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+ebmn = "ebmn.cli:main"
+
+[tool.setuptools]
+packages = ["ebmn"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,4 @@
+image_filename,slice_index,channel_index,center_x,center_y,patch_x_start,patch_y_start,confidence_score
+20210424_Twi8KO_set1_pos_5_marked.tif,10,1,608,668,608,668,1.0
+20210424_Twi8KO_set1_pos_5_marked.tif,10,1,773,246,773,246,1.0
+20210424_Twi8KO_set1_pos_5_marked.tif,10,1,132,635,132,635,1.0

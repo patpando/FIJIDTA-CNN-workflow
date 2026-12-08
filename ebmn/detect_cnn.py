@@ -1,0 +1,138 @@
+"""CNN1 patch classifier: sliding-window EB detection, ported from CNN1EBClassifier.ipynb.
+
+Weights are not stored in git. Point ``detect.weights`` in the config at a local .pth file
+(a bare state_dict or a checkpoint with ``model_state_dict``).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import torch
+from torch import nn
+
+from . import io
+from .preprocess import dapi_stack, load_dapi_2d, preprocess
+
+
+class SimplePatchClassifier(nn.Module):
+    """Same layer layout as the notebook, so saved state_dicts load unchanged."""
+
+    def __init__(self, patch_size: int = 50, num_classes: int = 2):
+        super().__init__()
+        self.features = nn.Sequential(
+            nn.Conv2d(1, 16, 3, padding=1), nn.ReLU(), nn.BatchNorm2d(16), nn.MaxPool2d(2),
+            nn.Conv2d(16, 32, 3, padding=1), nn.ReLU(), nn.BatchNorm2d(32), nn.MaxPool2d(2),
+            nn.Conv2d(32, 64, 3, padding=1), nn.ReLU(), nn.BatchNorm2d(64), nn.MaxPool2d(2),
+        )
+        if patch_size // 8 >= 8:
+            self.features.add_module("conv4", nn.Conv2d(64, 128, 3, padding=1))
+            self.features.add_module("relu4", nn.ReLU())
+            self.features.add_module("bn4", nn.BatchNorm2d(128))
+            self.features.add_module("pool4", nn.MaxPool2d(2))
+        with torch.no_grad():
+            n = self.features(torch.zeros(1, 1, patch_size, patch_size)).view(1, -1).size(1)
+        self.classifier = nn.Sequential(nn.Linear(n, 128), nn.ReLU(), nn.Dropout(0.5), nn.Linear(128, num_classes))
+
+    def forward(self, x):
+        return self.classifier(self.features(x).flatten(1))
+
+
+def load_model(weights: str | Path, patch_size: int = 50, num_classes: int = 2, device: str = "cpu") -> nn.Module:
+    model = SimplePatchClassifier(patch_size, num_classes)
+    ckpt = torch.load(weights, map_location="cpu", weights_only=False)
+    state = ckpt.get("model_state_dict", ckpt) if isinstance(ckpt, dict) else ckpt
+    model.load_state_dict(state)
+    return model.to(device).eval()
+
+
+def sliding_windows(img: np.ndarray, patch: int, stride: int):
+    h, w = img.shape
+    coords = [(x, y) for y in range(0, h - patch + 1, stride) for x in range(0, w - patch + 1, stride)]
+    if not coords:
+        return np.empty((0, patch, patch), img.dtype), []
+    return np.stack([img[y:y + patch, x:x + patch] for x, y in coords]), coords
+
+
+def nms(boxes: np.ndarray, scores: np.ndarray, iou_threshold: float) -> list[int]:
+    """Greedy NMS with the notebook's +1 pixel box convention."""
+    if boxes.size == 0:
+        return []
+    x1, y1, x2, y2 = boxes.T
+    areas = (x2 - x1 + 1) * (y2 - y1 + 1)
+    order = scores.argsort()[::-1]
+    keep = []
+    while order.size:
+        i = order[0]
+        keep.append(int(i))
+        rest = order[1:]
+        w = np.maximum(0.0, np.minimum(x2[i], x2[rest]) - np.maximum(x1[i], x1[rest]) + 1)
+        h = np.maximum(0.0, np.minimum(y2[i], y2[rest]) - np.maximum(y1[i], y1[rest]) + 1)
+        inter = w * h
+        iou = inter / (areas[i] + areas[rest] - inter + 1e-6)
+        order = rest[iou <= iou_threshold]
+    return keep
+
+
+@torch.no_grad()
+def detect_image(model: nn.Module, image_2d: np.ndarray, cfg: dict[str, Any], device: str = "cpu") -> pd.DataFrame:
+    """Run the classifier over one preprocessed uint8 image. Returns centres and scores."""
+    d = cfg["detect"]
+    patch, stride = int(d["patch_size"]), int(d["stride"])
+    patches, coords = sliding_windows(image_2d, patch, stride)
+    cols = ["x", "y", "confidence", "patch_x_start", "patch_y_start"]
+    if not coords:
+        return pd.DataFrame(columns=cols)
+    # ToTensor + Normalize(0.5, 0.5) from the notebook
+    t = (torch.from_numpy(patches).float().unsqueeze(1) / 255.0 - 0.5) / 0.5
+    scores = []
+    bs = int(d.get("batch_size", 256))
+    for i in range(0, len(t), bs):
+        scores.append(torch.softmax(model(t[i:i + bs].to(device)), dim=1)[:, 1].cpu().numpy())
+    scores = np.concatenate(scores)
+    sel = np.where(scores > float(d["threshold"]))[0]
+    if sel.size == 0:
+        return pd.DataFrame(columns=cols)
+    xy = np.array([coords[i] for i in sel], dtype=np.float32)
+    boxes = np.column_stack([xy, xy + patch])
+    keep = nms(boxes, scores[sel], float(d["nms_iou"]))
+    xy, sc = xy[keep], scores[sel][keep]
+    return pd.DataFrame(
+        {"x": xy[:, 0] + patch / 2.0, "y": xy[:, 1] + patch / 2.0, "confidence": sc,
+         "patch_x_start": xy[:, 0], "patch_y_start": xy[:, 1]}
+    )
+
+
+def detect_folder(image_dir: str | Path, cfg: dict[str, Any], weights: str | Path | None = None,
+                  device: str = "cpu", fill_slices: bool = True) -> pd.DataFrame:
+    """Detect EBs/MN in every TIFF of a folder and return an ``ebmn-points v1`` table."""
+    import tifffile
+
+    d = cfg["detect"]
+    model = load_model(weights or d["weights"], int(d["patch_size"]), int(d.get("num_classes", 2)), device)
+    channel = int(cfg["image"]["dapi_channel"])
+    frames = []
+    for path in sorted(Path(image_dir).iterdir()):
+        if path.suffix.lower() not in (".tif", ".tiff"):
+            continue
+        img2d, _ = load_dapi_2d(str(path), channel, d.get("z_projection", "max"))
+        found = detect_image(model, preprocess(img2d, cfg["preprocess"]), cfg, device)
+        pts = pd.DataFrame({
+            "image": path.name, "x": found["x"], "y": found["y"],
+            "slice": pd.Series([pd.NA] * len(found), dtype="Int64"),
+            "channel": channel, "source": "cnn", "confidence": found["confidence"],
+            "patch_x_start": found["patch_x_start"], "patch_y_start": found["patch_y_start"],
+        })
+        if fill_slices and len(pts):
+            stack = dapi_stack(tifffile.imread(path), channel)
+            if stack.ndim == 3:
+                pts = io.fill_brightest_slice(pts, stack)
+            else:
+                pts["slice"] = 1
+        frames.append(pts)
+    if not frames:
+        return io.empty_points()
+    return io.validate_points(pd.concat(frames, ignore_index=True))
