@@ -48,6 +48,9 @@ if (headless) {
 	choice = true; // images must be premarked
 	batchMode = true; // quality is decided automatically
 	postProccRes = argBool(headlessArgs, "postProccRes", true);
+	// The measurements the README (Step 2) asks users to tick in Analyze > Set Measurements.
+	// A fresh Fiji (as in CI) does not have them, and ROItoArr needs "Center of mass" (XM, YM).
+	run("Set Measurements...", "area mean min centroid center shape stack redirect=None decimal=3");
 } else {
 	Dialog.create("Variables Used for Calculations");
 	Dialog.addNumber("Width & height of EB box (microns) ", 8.5);
