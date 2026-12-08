@@ -15,7 +15,7 @@ import torch
 from torch import nn
 
 from . import io
-from .preprocess import dapi_stack, load_dapi_2d, preprocess
+from .preprocess import dapi_2d, dapi_stack, load_dapi_2d, preprocess
 
 
 class SimplePatchClassifier(nn.Module):
@@ -124,8 +124,11 @@ def detect_image(model: nn.Module, image_2d: np.ndarray, cfg: dict[str, Any], de
 
 def detect_folder(image_dir: str | Path, cfg: dict[str, Any], weights: str | Path | None = None,
                   device: str = "cpu", fill_slices: bool = True) -> pd.DataFrame:
-    """Detect EBs/MN in every TIFF of a folder and return an ``ebmn-points v1`` table."""
-    import tifffile
+    """Detect EBs/MN in every TIFF / OME-Zarr in a folder (and its subfolders) -> ``ebmn-points v1``.
+
+    ``image_dir`` may also be a list of image paths. Only the DAPI channel is read.
+    """
+    from .stack import list_images, read_dapi
 
     d = cfg["detect"]
     model = load_model(weights or d["weights"], int(d["patch_size"]), int(d.get("num_classes", 2)), device)
@@ -133,10 +136,11 @@ def detect_folder(image_dir: str | Path, cfg: dict[str, Any], weights: str | Pat
     d = cfg["detect"]
     channel = int(cfg["image"]["dapi_channel"])
     frames = []
-    for path in sorted(Path(image_dir).iterdir()):
-        if path.suffix.lower() not in (".tif", ".tiff"):
-            continue
-        img2d, _ = load_dapi_2d(str(path), channel, d.get("z_projection", "max"), scaling=d.get("scaling", "legacy"))
+    paths = [Path(p) for p in image_dir] if isinstance(image_dir, (list, tuple)) else list_images(image_dir)
+    for path in paths:
+        stack = read_dapi(path, channel)
+        img2d, _ = dapi_2d(stack[0] if stack.shape[0] == 1 else stack, d.get("z_projection", "max"),
+                           scaling=d.get("scaling", "legacy"))
         found = detect_image(model, preprocess(img2d, cfg["preprocess"]), cfg, device)
         pts = pd.DataFrame({
             "image": path.name, "x": found["x"], "y": found["y"],
@@ -145,8 +149,7 @@ def detect_folder(image_dir: str | Path, cfg: dict[str, Any], weights: str | Pat
             "patch_x_start": found["patch_x_start"], "patch_y_start": found["patch_y_start"],
         })
         if fill_slices and len(pts):
-            stack = dapi_stack(tifffile.imread(path), channel)
-            if stack.ndim == 3:
+            if stack.shape[0] > 1:
                 pts = io.fill_brightest_slice(pts, stack)
             else:
                 pts["slice"] = 1

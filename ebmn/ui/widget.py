@@ -1,19 +1,26 @@
-"""The ebmn dock widget: open stack -> CNN candidates -> review -> FIJIDTAcc -> results."""
+"""The ebmn dock widget: data folder -> CNN candidates -> review -> FIJIDTAcc -> results.
+
+Stacks are read in place (a synced SharePoint/OneDrive folder or a network drive works like a
+local folder) and only the DAPI channel is loaded. Everything the app produces goes into a
+workspace folder with one subfolder per image; see :mod:`ebmn.workspace`.
+"""
 
 from __future__ import annotations
 
 import os
+import shutil
 import tempfile
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 from qtpy.QtWidgets import (
-    QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
-    QLineEdit, QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
+    QLineEdit, QListWidget, QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-from .. import io, overlay
+from .. import io, overlay, stack
+from ..workspace import Workspace
 from ..config import CONFIG_DIR, load_config
 from . import convert
 
@@ -21,6 +28,10 @@ MARKS = "EB marks"
 CANDIDATES = "CNN candidates"
 RESULTS = "FIJIDTAcc results"
 DEFAULT_CONFIG = "tetrahymena_eb_40x"
+DEFAULT_TRAINING = CONFIG_DIR.parent / "training" / "training_set.csv"
+OUTPUT_FOLDER = "ebmn_output"   # default workspace name, inside the data folder
+LAZY_GB = 1.0                   # DAPI channels bigger than this are read slice by slice
+STATUS_MARK = {"new": "○", "candidates": "◔", "reviewed": "◑", "measured": "●", "in_training": "★"}
 
 
 class EBMNWidget(QWidget):
@@ -31,6 +42,11 @@ class EBMNWidget(QWidget):
         self.info: dict = {}
         self.results = pd.DataFrame()
         self.reviewed_suggestions = io.empty_points()  # CNN suggestions the user saw and accepted
+        self.dapi = None            # DAPI channel (Z, Y, X): numpy, or dask when big
+        self.ws: Workspace | None = None
+        self._auto_ws = False
+        self._loaded_marks = io.empty_points()
+        self.images: list[Path] = []
 
         lay = QVBoxLayout(self)
 
@@ -44,15 +60,35 @@ class EBMNWidget(QWidget):
         form.addRow("Config", self.config)
         self.channel = QSpinBox(minimum=1, maximum=8)
         form.addRow("DAPI channel", self.channel)
+        self.channel.valueChanged.connect(self._channel_changed)
         self.weights = self._path_row(form, "CNN weights", "Model weights (*.pth *.pt)")
         self.fiji = self._path_row(form, "Fiji launcher", "Fiji (*)")
         self.fiji.setText(os.environ.get("FIJI_EXE", ""))
         self.training_csv = self._path_row(form, "Training set", "CSV (*.csv)")
-        self.training_csv.setText(str(CONFIG_DIR.parent / "training" / "training_set.csv"))
+        self.training_csv.setText(str(DEFAULT_TRAINING))
+        lay.addWidget(box)
+
+        # --- data and outputs
+        box = QGroupBox("Data")
+        form = QFormLayout(box)
+        self.data_dir = self._dir_row(form, "Data folder", self.open_folder)
+        self.workspace_dir = self._dir_row(form, "Save outputs in", self.set_workspace)
+        self.recursive = QCheckBox("Include subfolders")
+        self.recursive.setChecked(True)
+        form.addRow("", self.recursive)
+        self.image_list = QListWidget()
+        self.image_list.setMaximumHeight(140)
+        self.image_list.currentRowChanged.connect(self._pick_image)
+        form.addRow(self.image_list)
+        row = QHBoxLayout()
+        self._button(row, "◀ Previous", lambda: self.step_image(-1))
+        self._button(row, "Next ▶", lambda: self.step_image(1))
+        self._button(row, "Package outputs (.zip)", self.package)
+        form.addRow(row)
         lay.addWidget(box)
 
         # --- workflow buttons
-        self.open_btn = self._button(lay, "1. Open DAPI stack…", self.open_stack)
+        self.open_btn = self._button(lay, "1. Open one stack…", self.open_stack)
         self.detect_btn = self._button(lay, "2. Find candidates (CNN)", self.detect)
         row = QHBoxLayout()
         row.addWidget(QLabel("Min confidence"))
@@ -109,6 +145,18 @@ class EBMNWidget(QWidget):
         form.addRow(label, row)
         return edit
 
+    def _dir_row(self, form, label, on_choose):
+        edit = QLineEdit()
+        edit.returnPressed.connect(lambda: on_choose(edit.text()))
+        btn = QPushButton("…")
+        btn.setMaximumWidth(30)
+        btn.clicked.connect(lambda: on_choose(None))
+        row = QHBoxLayout()
+        row.addWidget(edit)
+        row.addWidget(btn)
+        form.addRow(label, row)
+        return edit
+
     def _browse(self, edit, filt):
         path, _ = QFileDialog.getOpenFileName(self, "Choose file", edit.text(), filt)
         if path:
@@ -123,6 +171,11 @@ class EBMNWidget(QWidget):
         if not w.is_absolute():
             w = CONFIG_DIR.parent / w
         self.weights.setText(str(w))
+
+    def _channel_changed(self, _):
+        if self.path is not None and self.dapi is not None:
+            self.save_marks()
+            self.load(self.path)
 
     def _say(self, text):
         self.status.setText(text)
@@ -147,24 +200,123 @@ class EBMNWidget(QWidget):
                 return
         self.load(path)
 
+    # ------------------------------------------------------------------ data folder / workspace
+    def open_folder(self, folder: str | None = None):
+        """List every stack in a folder (local, network drive or synced SharePoint/OneDrive)."""
+        if not folder:
+            folder = QFileDialog.getExistingDirectory(self, "Data folder (stays unchanged)", self.data_dir.text())
+            if not folder:
+                return
+        folder = Path(folder)
+        self.data_dir.setText(str(folder))
+        chosen = self.ws is not None and not self._auto_ws and self.ws.data_dir in (None, folder.resolve())
+        self.set_workspace(str(self.ws.root) if chosen else str(folder / OUTPUT_FOLDER))
+        self.images = stack.list_images(folder, self.recursive.isChecked())
+        self.ws.register(self.images)
+        self._refresh_list()
+        self._say(f"{len(self.images)} stacks in {folder}. Outputs go to {self.ws.root}.")
+        if self.images:
+            self.image_list.setCurrentRow(0)
+
+    def set_workspace(self, folder: str | None = None, auto: bool = False):
+        """Folder for all outputs (one subfolder per image). Default: ``ebmn_output`` in the data folder."""
+        if folder is None:
+            folder = QFileDialog.getExistingDirectory(self, "Save outputs in", self.workspace_dir.text())
+            if not folder:
+                return
+        data = self.data_dir.text() or None
+        self._auto_ws = auto
+        old = {str(DEFAULT_TRAINING), str(self.ws.training_csv) if self.ws is not None else ""}
+        self.ws = Workspace(folder, data_dir=data, config=self.config.currentText(), dapi_channel=self.channel.value())
+        self.workspace_dir.setText(str(self.ws.root))
+        if self.training_csv.text() in old:  # keep a training set the user picked themselves
+            self.training_csv.setText(str(self.ws.training_csv))
+        if self.images:
+            self._refresh_list()
+
+    def _ensure_workspace(self):
+        if self.ws is None and self.path is not None:
+            self.set_workspace(str(self.path.parent / OUTPUT_FOLDER), auto=True)
+        return self.ws
+
+    def _refresh_list(self):
+        status = {}
+        if self.ws is not None:
+            m = self.ws.manifest()
+            status = dict(zip(m["image_id"], m["status"]))
+        current = self.image_list.currentRow()
+        self.image_list.blockSignals(True)
+        self.image_list.clear()
+        for p in self.images:
+            iid = self.ws.image_id(p) if self.ws else p.name
+            st = status.get(iid, "new")
+            self.image_list.addItem(f"{STATUS_MARK.get(st, '○')} {iid}  ({st})")
+        self.image_list.setCurrentRow(current)
+        self.image_list.blockSignals(False)
+
+    def _pick_image(self, row):
+        if 0 <= row < len(self.images) and self.images[row] != self.path:
+            self.save_marks()
+            self.load(self.images[row])
+
+    def step_image(self, d):
+        if self.images:
+            self.image_list.setCurrentRow(max(0, min(len(self.images) - 1, self.image_list.currentRow() + d)))
+
+    def save_marks(self):
+        """Write the current marks to the workspace (also done before switching images)."""
+        if self.path is None or self._layer(MARKS) is None or self._ensure_workspace() is None:
+            return
+        before = self.ws.load_marks(self.path)
+        if before is None:
+            before = self._loaded_marks  # e.g. the TIFF's own overlay: unchanged means not reviewed yet
+        marks = self.marks()
+        if len(before) == len(marks) and np.allclose(before[["x", "y"]].to_numpy(float),
+                                                     marks[["x", "y"]].to_numpy(float)):
+            return
+        self.ws.save_marks(self.path, marks, n_channels=self.info.get("n_channels"))
+        self._refresh_list()
+
+    def package(self):
+        if self._ensure_workspace() is None:
+            return self._say("Choose a data folder or open a stack first.")
+        self.save_marks()
+        dst = self.ws.package()
+        self._say(f"Packaged outputs (no raw images, no .pth) into {dst}")
+
+    # ------------------------------------------------------------------ one image
     def load(self, path):
         self.path = Path(path)
-        data, self.info = overlay.read_stack(self.path)
+        si = stack.stack_info(self.path)
+        self.info = {**si.as_dict(), "n_channels": si.shape[1]}
         for name in [l.name for l in self.viewer.layers]:
             self.viewer.layers.remove(name)
-        c = self.channel.value() - 1
-        self.viewer.add_image(data[:, c], name=f"DAPI ({self.path.name})", scale=self._scale(), colormap="gray")
-        pts = overlay.read_points(self.path)
+        ch = self.channel.value()
+        big = si.gigabytes / si.shape[1] > LAZY_GB
+        self.dapi = stack.lazy_dapi(self.path, ch) if big else stack.read_dapi(self.path, ch)
+        self.viewer.add_image(self.dapi, name=f"DAPI ({self.path.name})", scale=self._scale(), colormap="gray",
+                              contrast_limits=None if not big else _limits(self.dapi))
+        self._ensure_workspace()
+        saved = self.ws.load_marks(self.path)
+        pts = saved if saved is not None else stack.read_marks(self.path)
         self.viewer.add_points(convert.points_to_layer(pts), name=MARKS, scale=self._scale(), size=12,
                                face_color="transparent", border_color="cyan", border_width=0.15,
                                out_of_slice_display=False, ndim=3)
         self.viewer.layers.selection.active = self.viewer.layers[MARKS]
-        self.viewer.dims.set_point(0, (np.argmax(data[:, c].reshape(data.shape[0], -1).mean(1))) * self._scale()[0])
+        if not big:
+            self.viewer.dims.set_point(0, int(np.argmax(self.dapi.reshape(self.dapi.shape[0], -1).mean(1))) * self._scale()[0])
         self.results = pd.DataFrame()
         self.reviewed_suggestions = io.empty_points()
         self.table.setRowCount(0)
-        self._say(f"{self.path.name}: {data.shape[0]} slices, {self.info['pixel_um']:.4f} µm/px, "
-                  f"{len(pts)} existing marks.")
+        prev = self.ws.load_results(self.path)
+        if prev is not None:
+            self.show_results(prev, save=False)
+        self._loaded_marks = pts
+        self.ws.update(self.path, n_marks=len(pts))
+        self._refresh_list()
+        self._say(f"{self.path.name}: {si.shape[0]} slices, {si.shape[1]} channels ({si.gigabytes:.2f} GB, "
+                  f"DAPI only loaded{', slice by slice' if big else ''}), {self.info['pixel_um']:.4f} µm/px, "
+                  f"{len(pts)} {'saved' if saved is not None else 'existing'} marks.")
 
     def detect(self):
         if self.path is None:
@@ -188,6 +340,8 @@ class EBMNWidget(QWidget):
             found = detect_image(model, preprocess(img, cfg["preprocess"]), {**cfg, "detect": {**d, "threshold": 0.0}})
             return found
 
+        self._weights_used = weights
+
         worker = run()
         worker.returned.connect(self._show_candidates)
         worker.errored.connect(lambda e: self._say(f"CNN failed: {e}"))
@@ -195,14 +349,16 @@ class EBMNWidget(QWidget):
         worker.start()
 
     def _show_candidates(self, found: pd.DataFrame):
-        data, _ = overlay.read_stack(self.path)
         pts = convert.layer_to_points(np.empty((0, 3)), self.path.name, self.channel.value())
         if len(found):
             pts = pd.DataFrame({"image": self.path.name, "x": found["x"], "y": found["y"],
                                 "slice": pd.array([pd.NA] * len(found), dtype="Int64"),
                                 "channel": self.channel.value(), "source": "cnn",
                                 "confidence": found["confidence"]})
-            pts = io.fill_brightest_slice(io.validate_points(pts), data[:, self.channel.value() - 1])
+            pts = io.fill_brightest_slice(io.validate_points(pts), np.asarray(self.dapi))
+            if self._ensure_workspace() is not None:
+                self.ws.save_candidates(self.path, pts, getattr(self, "_weights_used", None))
+                self._refresh_list()
         if CANDIDATES in self.viewer.layers:
             self.viewer.layers.remove(CANDIDATES)
         self.viewer.add_points(convert.points_to_layer(pts), name=CANDIDATES, scale=self._scale(), size=14,
@@ -254,11 +410,13 @@ class EBMNWidget(QWidget):
 
         from ..fiji_bridge import run_fijidtacc
 
-        work = Path(tempfile.mkdtemp(prefix="ebmn_"))
+        self.save_marks()
+        work = Path(tempfile.mkdtemp(prefix="ebmn_"))  # local temp: Fiji never writes to the network drive
         img_dir, out_dir = work / "images", work / "results"
-        overlay.write_premarked(self.path, img_dir / self.path.name, marks, self.channel.value())
+        name = self.path.name if not stack.is_zarr(self.path) else self.path.name.split(".")[0] + ".tif"
+        overlay.write_premarked(self.path, img_dir / name, marks, self.channel.value())
         cfg = {**self.cfg, "image": {**self.cfg["image"], "dapi_channel": self.channel.value()}}
-        fiji = self.fiji.text()
+        fiji, ws, src = self.fiji.text(), self.ws, self.path
 
         @thread_worker
         def run():
@@ -266,16 +424,24 @@ class EBMNWidget(QWidget):
             tables = sorted(out_dir.glob("*.csv"))
             if not tables:
                 raise RuntimeError(f"FIJIDTAcc wrote no table.\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}")
-            return io.read_fijidtacc_table(tables[0])
+            table = io.read_fijidtacc_table(tables[0])
+            dst = ws.fijidtacc_dir(src)
+            shutil.copytree(out_dir, dst, dirs_exist_ok=True)
+            (dst / "fiji_log.txt").write_text(r.stdout + "\n" + r.stderr)
+            shutil.rmtree(work, ignore_errors=True)
+            return table
 
         worker = run()
         worker.returned.connect(self.show_results)
         worker.errored.connect(lambda e: self._say(f"FIJIDTAcc failed: {e}"))
-        self._say(f"Running FIJIDTAcc on {len(marks)} marks… (output in {out_dir})")
+        self._say(f"Running FIJIDTAcc on {len(marks)} marks… (outputs go to {self.ws.fijidtacc_dir(self.path)})")
         worker.start()
 
-    def show_results(self, table: pd.DataFrame):
+    def show_results(self, table: pd.DataFrame, save: bool = True):
         self.results = table
+        if save and self.path is not None and self._ensure_workspace() is not None:
+            self.ws.save_results(self.path, table)
+            self._refresh_list()
         data, features, colors, sizes = convert.results_layer(table, self.info.get("pixel_um", 1.0))
         if RESULTS in self.viewer.layers:
             self.viewer.layers.remove(RESULTS)
@@ -337,7 +503,11 @@ class EBMNWidget(QWidget):
 
         marks, rejected = self.marks(), self.rejected_suggestions()
         rows = training_rows(self.path, marks, self.results if not self.results.empty else None, rejected)
+        self.save_marks()
         table = add_to_training_set(self.training_csv.text(), rows)
+        if self.ws is not None:
+            self.ws.mark_in_training(self.path)
+            self._refresh_list()
         n_img = table["image_path"].nunique()
         self._say(f"Added {int(rows['label'].sum())} EBs and {int((rows['label'] == 0).sum())} deleted suggestions "
                   f"from {self.path.name}" + (" (FIJIDTAcc-good EBs only)" if not self.results.empty else " (not measured: all marks used)")
@@ -352,7 +522,8 @@ class EBMNWidget(QWidget):
         if not csv.exists():
             return self._say("The training set is empty. Review an image and add it first.")
         table = read_training_set(csv)
-        out = csv.parent / f"ebmn_cnn_{pd.Timestamp.now():%Y%m%d_%H%M%S}.pth"
+        ws = self.ws if self.ws is not None and Path(csv).resolve() == self.ws.training_csv.resolve() else None
+        out = ws.new_model_path() if ws else csv.parent / f"ebmn_cnn_{pd.Timestamp.now():%Y%m%d_%H%M%S}.pth"
         cfg, epochs = self.cfg, self.epochs.value()
 
         @thread_worker
@@ -361,6 +532,13 @@ class EBMNWidget(QWidget):
 
         def done(r):
             self.weights.setText(str(r["path"]))
+            if ws is not None:
+                ws.write_model_card(r["path"], {
+                    "config": self.config.currentText(), "epochs": epochs, "training_set": str(csv),
+                    "images": sorted(table["image_path"].unique()), "eb_marks": int(table["label"].sum()),
+                    "deleted_suggestions": int((table["label"] == 0).sum()),
+                    "final_loss": r["history"][-1]["loss"] if r["history"] else None,
+                    "held_out_check": r["val_metrics"]})
             val = "; ".join(f"{k}: found {v['found']}/{v['marks']} EBs, {v['detections']} suggestions"
                             for k, v in r["val_metrics"].items())
             self._say(f"New CNN saved to {r['path']} and selected. " + (f"Held-out check: {val}." if val else
@@ -371,3 +549,10 @@ class EBMNWidget(QWidget):
         worker.errored.connect(lambda e: self._say(f"Training failed: {e}"))
         self._say(f"Training on {int(table['label'].sum())} EBs from {table['image_path'].nunique()} image(s) for {epochs} epochs…")
         worker.start()
+
+
+def _limits(lazy) -> tuple[float, float]:
+    """Contrast limits from the middle slice, so napari doesn't read the whole lazy stack."""
+    mid = np.asarray(lazy[lazy.shape[0] // 2])
+    lo, hi = np.percentile(mid, [0.5, 99.9])
+    return float(lo), float(max(hi, lo + 1))

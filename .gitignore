@@ -25,4 +25,6 @@ dist/
 training/
 segmentation_output/
 runs/
+ebmn_output/
+*.zarr/
 media/

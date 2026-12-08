@@ -18,6 +18,11 @@ pip install -e ".[ui]"
 ebmn ui path/to/stack.tif        # or open napari and pick Plugins > EB / MN workflow
 ```
 
+0. **Data folder**: pick the folder with your stacks (subfolders included). It can be a local
+   folder, a mapped network drive, or a SharePoint/Teams library synced with OneDrive. The stacks
+   are read where they are and never changed. Outputs go to **Save outputs in** (default
+   `ebmn_output` inside the data folder). Click an image in the list, or use **Previous / Next**:
+   your marks are saved when you switch, and come back when you return.
 1. **Open** a DAPI stack. Existing Fiji point marks load as the *EB marks* layer.
 2. **Find candidates** with the CNN, set the minimum confidence, **Accept shown**.
 3. **Review**: add or delete marks on each EB's slice (napari's point tools).
@@ -32,6 +37,51 @@ ebmn ui path/to/stack.tif        # or open napari and pick Plugins > EB / MN wor
    the next suggestions better.
 
 Command line: `ebmn train training/training_set.csv -o weights/my_cnn.pth`.
+
+## Big data: SharePoint, network drives, OME-Zarr
+
+- **Only the DAPI channel is read.** Set the channel once (2 for the Lee lab stacks); the app reads
+  just those planes, so a 4-channel stack costs a quarter of the disk traffic and memory (about
+  10x faster than reading the whole TIFF on the lab stacks). If one DAPI channel is bigger than
+  1 GB it is read slice by slice as you scroll.
+- **SharePoint / OneDrive**: in SharePoint, click *Sync* (or *Add shortcut to My files*), then pick
+  that folder in File Explorer as the data folder. OneDrive downloads each file the first time it
+  is opened; right-click the folder > *Always keep on this device* to fetch a whole batch up front.
+  No SharePoint login inside the app is needed.
+- **OME-Zarr (optional, for big batches)**: a one-time copy into a chunked format that reads one
+  channel or one slice without touching the rest; good on slow network drives.
+
+  ```
+  pip install -e ".[bigdata]"
+  ebmn to-zarr "S:/LeeLab/2023 imaging" "D:/zarr/2023 imaging"    # keeps the subfolders
+  ```
+  Pixels, calibration and Fiji point marks are kept exactly. Open the Zarr folder as the data folder; FIJIDTAcc
+  still runs on a temporary TIFF made from it.
+
+## Where outputs are saved
+
+Everything the app makes goes into one workspace folder, one subfolder per image. Raw stacks are
+never copied into it.
+
+```
+ebmn_output/
+  ebmn_workspace.yaml          data folder, config, DAPI channel
+  manifest.csv                 every image: status (new / candidates / reviewed / measured / in_training), counts
+  images/<subfolder>__<image>/
+    marks.csv                  your reviewed marks (ebmn-points v1)
+    marks_rois.zip             the same marks for Fiji's ROI Manager
+    candidates.csv             the CNN's last suggestions and which weights made them
+    results.csv                FIJIDTAcc table
+    fijidtacc/                 everything FIJIDTAcc wrote, plus its log
+  results/all_results.csv      all FIJIDTAcc rows with an image_id column (for stats)
+  results/summary.csv          per image: measured, good/bad/saturated, mean area and intensity
+  training/training_set.csv    what "Add to training set" collected
+  models/ebmn_cnn_<date>.pth   CNNs trained here, each with a .json card (images, epochs, checks)
+  exports/                     zips from "Package outputs"
+```
+
+**Package outputs (.zip)** (or `ebmn package ebmn_output`) zips the workspace for sharing or the
+thesis archive: no raw stacks, and no `.pth` unless you add `--weights`.
 
 
 ## Quick start (command line)
@@ -53,6 +103,8 @@ ebmn convert out/<table>.csv results_points.csv                      # back to t
 | `ebmn/io.py` | shared points/results CSV format (`ebmn-points v1`) and readers for older CSVs |
 | `ebmn/preprocess.py`, `ebmn/detect_cnn.py` | CNN1 inference, ported from `CNN1EBClassifier.ipynb` |
 | `ebmn/fiji_bridge.py` | runs FIJIDTAcc headless from Python |
+| `ebmn/stack.py` | DAPI-only and lazy reading of TIFF / OME-Zarr stacks, `ebmn to-zarr` |
+| `ebmn/workspace.py` | the output folder layout, manifest, results summary, packaging |
 | `configs/` | per organism/magnification settings, in microns |
 | `tests/golden/` | golden test locking FIJIDTAcc results on real stacks |
 

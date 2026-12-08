@@ -76,3 +76,47 @@ def test_review_feeds_training_set(widget, marked_stack, tmp_path, qtbot):
     widget.train_cnn()
     qtbot.waitUntil(lambda: "New CNN saved" in widget.status.text(), timeout=120000)
     assert widget.weights.text().endswith(".pth")
+
+
+def test_data_folder_and_workspace(widget, marked_stack, tmp_path):
+    """Open a folder, review an image, switch images: marks are saved to and reloaded from the workspace."""
+    import shutil
+
+    sub = tmp_path / "data" / "day1"
+    sub.mkdir(parents=True)
+    shutil.copy(marked_stack, sub / "a.tif")
+    shutil.copy(tmp_path / "plain.tif", sub / "b.tif")
+    widget.open_folder(str(tmp_path / "data"))
+    ws_root = tmp_path / "data" / "ebmn_output"
+    assert widget.ws.root == ws_root
+    assert [p.name for p in widget.images] == ["a.tif", "b.tif"]
+    assert widget.path.name == "a.tif"
+    assert widget.dapi.shape == (5, 64, 80)  # only the DAPI channel is loaded
+    assert widget.training_csv.text() == str(ws_root / "training" / "training_set.csv")
+
+    marks = widget.viewer.layers[MARKS]
+    marks.data = marks.data[:1]  # the reviewer deletes one mark
+    widget.step_image(1)  # switching saves the marks
+    assert widget.path.name == "b.tif"
+    saved = read_points(ws_root / "images" / "day1__a.tif" / "marks.csv")
+    assert len(saved) == 1
+    assert (ws_root / "images" / "day1__a.tif" / "marks_rois.zip").exists()
+
+    widget.step_image(-1)  # back to a.tif: the saved review wins over the TIFF overlay
+    assert len(widget.viewer.layers[MARKS].data) == 1
+    widget.show_results(read_fijidtacc_table("tests/golden/cases/lee_lab_40x/expected.csv"))
+    assert (ws_root / "results" / "summary.csv").exists()
+    assert "measured" in widget.image_list.item(0).text()
+
+    widget.package()
+    assert list((ws_root / "exports").glob("*.zip"))
+
+
+def test_lazy_loading_for_big_stacks(widget, marked_stack, monkeypatch):
+    import ebmn.ui.widget as wmod
+
+    monkeypatch.setattr(wmod, "LAZY_GB", 0.0)
+    widget.load(str(marked_stack))
+    assert type(widget.dapi).__module__.startswith("dask")
+    widget._show_candidates(pd.DataFrame({"x": [20.0], "y": [30.0], "confidence": [0.9]}))
+    assert int(widget.viewer.layers[CANDIDATES].data[0, 0]) == 1  # brightest slice 2 -> napari 1

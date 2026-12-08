@@ -90,7 +90,9 @@ def write_premarked(src: str | Path, dst: str | Path, points: pd.DataFrame, chan
     Pixel data, calibration, LUTs and display ranges are kept. Points without a slice are
     put on the brightest DAPI slice at that position.
     """
-    data, info = read_stack(src)
+    from .stack import read_stack as read_any
+
+    data, info = read_any(src)  # TIFF or OME-Zarr
     pts = io.validate_points(points)
     if pts["slice"].isna().any():
         pts = io.fill_brightest_slice(pts, data[:, channel - 1])

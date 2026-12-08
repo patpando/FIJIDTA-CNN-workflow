@@ -27,6 +27,10 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
 - `ebmn/train.py`: human-in-the-loop training. Training set = points CSV + `image_path` + `label`
   (1 = reviewed EB, FIJIDTAcc-good when measured; 0 = CNN suggestion the user deleted). Patches are
   cut as inference sees them (50 px windows of the preprocessed max projection).
+- `ebmn/stack.py`: reads only the DAPI channel (ImageJ TIFF pages `z*C + c`, or OME-Zarr), lazily
+  with dask for big stacks; `to_ome_zarr`. All image reading goes through it.
+- `ebmn/workspace.py`: the one output layout (`<workspace>/images/<image id>/marks.csv`, results,
+  `manifest.csv`, `training/`, `models/`). Raw images are read in place and never written to.
 - `configs/`: all parameters. Sizes are in **microns** so they carry across magnifications.
 - `tests/golden/`: golden test that locks FIJIDTAcc output.
 
@@ -57,4 +61,6 @@ ebmn measure images/ results/ --fiji /path/to/ImageJ-linux64
 ebmn convert old.csv points.csv
 ebmn train training/training_set.csv -o weights/my_cnn.pth
 ebmn ui [stack.tif]                     # napari app; tests need a display (xvfb-run on Linux)
+ebmn to-zarr data/ zarr/                # optional one-time OME-Zarr copy (pip install -e ".[bigdata]")
+ebmn package ebmn_output                # zip a workspace (no raw images, no .pth)
 ```
