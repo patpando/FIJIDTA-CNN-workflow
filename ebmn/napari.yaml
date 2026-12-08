@@ -1,0 +1,10 @@
+name: ebmn
+display_name: EB / micronucleus analysis
+contributions:
+  commands:
+    - id: ebmn.widget
+      python_name: ebmn.ui.widget:EBMNWidget
+      title: EB / MN workflow
+  widgets:
+    - command: ebmn.widget
+      display_name: EB / MN workflow

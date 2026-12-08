@@ -1,0 +1,108 @@
+"""Read and write ImageJ point overlays in TIFF files.
+
+FIJIDTAcc reads its starting points from the image's point overlay ("premarked" images).
+These helpers let the UI load existing marks and save reviewed points back as an overlay,
+in the same layout Fiji writes: one POINT ROI per EB, on the DAPI channel and its z slice.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import roifile
+import tifffile
+
+from . import io
+
+
+def read_stack(path: str | Path):
+    """Return (data, info). ``data`` is (Z, C, Y, X); ``info`` holds pixel size and metadata."""
+    with tifffile.TiffFile(path) as tf:
+        data = tf.series[0].asarray()
+        axes = tf.series[0].axes
+        ij = dict(tf.imagej_metadata or {})
+        xres = tf.pages[0].tags.get("XResolution")
+        yres = tf.pages[0].tags.get("YResolution")
+    order = [a for a in "ZCYX" if a in axes]
+    data = np.transpose(data, [axes.index(a) for a in order])
+    for i, a in enumerate("ZCYX"):
+        if a not in order:
+            data = np.expand_dims(data, i)
+    px = _res_to_um(xres)
+    py = _res_to_um(yres) or px
+    info = {
+        "pixel_um": px or 1.0,
+        "pixel_um_y": py or 1.0,
+        "z_um": float(ij.get("spacing", 1.0)),
+        "unit": ij.get("unit", "pixel"),
+        "imagej": ij,
+        "resolution": (xres.value if xres else None, yres.value if yres else None),
+    }
+    return data, info
+
+
+def _res_to_um(tag):
+    if tag is None:
+        return None
+    num, den = tag.value
+    return den / num if num else None
+
+
+def read_points(path: str | Path) -> pd.DataFrame:
+    """Point overlay of a TIFF as an ``ebmn-points v1`` table (source ``user``)."""
+    with tifffile.TiffFile(path) as tf:
+        ij = tf.imagej_metadata or {}
+    blobs = ij.get("Overlays") or ij.get("ROI") or []
+    if isinstance(blobs, bytes):
+        blobs = [blobs]
+    rows = []
+    for b in blobs:
+        roi = roifile.ImagejRoi.frombytes(b)
+        if roi.roitype != roifile.ROI_TYPE.POINT:
+            continue
+        for x, y in roi.coordinates():
+            rows.append({
+                "image": Path(path).name, "x": float(x), "y": float(y),
+                "slice": roi.z_position or pd.NA, "channel": roi.c_position or pd.NA,
+                "source": "user", "confidence": 1.0,
+            })
+    if not rows:
+        return io.empty_points()
+    return io.validate_points(pd.DataFrame(rows))
+
+
+def point_roi(x: float, y: float, z: int, c: int, n_channels: int, index: int) -> bytes:
+    """One Fiji-style POINT ROI at 1-based slice ``z`` and channel ``c``."""
+    roi = roifile.ImagejRoi.frompoints([[x, y]])
+    roi.roitype = roifile.ROI_TYPE.POINT
+    roi.c_position, roi.z_position, roi.t_position = int(c), int(z), 1
+    roi.counters = np.array([0], dtype=np.uint8)
+    roi.counter_positions = np.array([(int(c) - 1) + (int(z) - 1) * n_channels + 1], dtype=np.uint32)
+    roi.name = f"{index:04d}-{int(y):04d}-{int(x):04d}"
+    return roi.tobytes()
+
+
+def write_premarked(src: str | Path, dst: str | Path, points: pd.DataFrame, channel: int) -> Path:
+    """Copy ``src`` to ``dst`` with ``points`` as its point overlay (existing overlay replaced).
+
+    Pixel data, calibration, LUTs and display ranges are kept. Points without a slice are
+    put on the brightest DAPI slice at that position.
+    """
+    data, info = read_stack(src)
+    pts = io.validate_points(points)
+    if pts["slice"].isna().any():
+        pts = io.fill_brightest_slice(pts, data[:, channel - 1])
+    n_c = data.shape[1]
+    rois = [point_roi(r.x, r.y, int(r.slice), channel, n_c, i + 1) for i, r in enumerate(pts.itertuples())]
+
+    ij = info["imagej"]
+    meta = {k: ij[k] for k in ("spacing", "unit", "mode", "loop", "min", "max", "Info", "Labels", "Ranges", "LUTs") if k in ij}
+    meta["axes"] = "ZCYX"
+    if rois:
+        meta["Overlays"] = rois
+    dst = Path(dst)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tifffile.imwrite(dst, data, imagej=True, resolution=info["resolution"], metadata=meta)
+    return dst

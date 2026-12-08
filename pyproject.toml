@@ -16,16 +16,24 @@ dependencies = [
   "tifffile",
   "opencv-python-headless",
   "torch",
+  "roifile",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest"]
+ui = ["napari[pyqt6]", "qtpy"]
+dev = ["pytest", "pytest-qt", "napari[pyqt6]"]
 
 [project.scripts]
 ebmn = "ebmn.cli:main"
 
+[project.entry-points."napari.manifest"]
+ebmn = "ebmn:napari.yaml"
+
 [tool.setuptools]
-packages = ["ebmn"]
+packages = ["ebmn", "ebmn.ui"]
+
+[tool.setuptools.package-data]
+ebmn = ["napari.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
