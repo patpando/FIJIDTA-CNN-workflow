@@ -27,6 +27,9 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("-c", "--config", default="tetrahymena_eb_40x")
     m.add_argument("--fiji", help="Fiji launcher (default: $FIJI_EXE)")
 
+    u = sub.add_parser("ui", help="open the napari interface")
+    u.add_argument("image", nargs="?", help="TIFF stack to open")
+
     v = sub.add_parser("convert", help="convert any known points/results CSV to ebmn-points v1")
     v.add_argument("src")
     v.add_argument("dst")
@@ -47,6 +50,17 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(r.stdout)
         sys.stderr.write(r.stderr)
         return r.returncode
+    elif a.cmd == "ui":
+        import napari
+
+        from .ui.widget import EBMNWidget
+
+        viewer = napari.Viewer(title="ebmn: EB / MN workflow")
+        w = EBMNWidget(viewer)
+        viewer.window.add_dock_widget(w, name="EB / MN workflow", area="right")
+        if a.image:
+            w.load(a.image)
+        napari.run()
     elif a.cmd == "convert":
         io.write_points(io.read_points(a.src), a.dst)
     return 0
