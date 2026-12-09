@@ -1,6 +1,6 @@
 /*ReadMe: This code was written under advisement of WWU Professors Nick Galati and Suzanne Lee. Students: Patrick Pando
 Images should have overlay of point tool selection inside EBs and user selections should be on the Z slice with the highest estimated mean pixel intensity for Default setting.
-FIJIDTA’s algorithm starts by opening a dialog box for paramters (function dialogVar). Then it sets variables, makes the table (function createTable) and images are opened using a for loop.
+FIJIDTA’s algorithm starts by opening a dialog box for parameters (function dialogVar). Then it sets variables, makes the table (function createTable) and images are opened using a for loop.
 An open image's coordinates are placed in an array (function ROItoArr). From here a large portion of the code is focused on re-establishing the expert-placed mark to the EB's brightest slice
 and highest intensity pixel (HIP) on that slice. To make this analysis dynamic, the function makeDerivativeCircle creates circles that vary in size depending on each EB's intensity profile.
 First a circle is made from the user's coordinates (function firstCircle). This circle is created on a user set number of slices (variable zVol_um) to find every slice's HIP.
@@ -10,10 +10,10 @@ DTA creates dynamic circle sizes and areas. From the HIP outwards, lines with ha
 Using the lines intensity profile the steepest drop in intensity is identified (function derivative). This sampling is done eight times rotating around the HIP (function DerivativeThresh)
 and the EB boundary/threshold is set as the average of these eight values (function getArea). 
 The watershed algorithm is also used to separate EBs from nearby DAPI staining, non-EB structures, like MICs and MACs (function watershed).
-If auto analysis/ batchmode is chosen then an EBs circularity and selection quality will be checked to see if the EB is good, bad or saturated. Otherwhise an EBs quality is decided by the user.
+If auto analysis/ batchmode is chosen then an EBs circularity and selection quality will be checked to see if the EB is good, bad or saturated. Otherwise an EBs quality is decided by the user.
 If postprocessing is checked, then all the EBs will be saved with a big box (function bigbox). At the end of processing, the two files with the EB boxes will have all the images opened
 and saved in a stack. These stacks will have the EB in the center with its overlay selection. When prompted the user can change the quality of the EB.
-To customize parameters to a user's own lab, change intial variables in function getVar.
+To customize parameters to a user's own lab, change initial variables in function getVar.
 For error handling, commented print statements can be uncommented */
 // Headless mode (added for the ebmn framework): if the macro is started with an argument string,
 // e.g. ImageJ --console -macro FIJIDTAccV1A_headless.ijm "imgDir=/data/in/;saveImg=/data/out/;boxmicrons=8.5",
@@ -63,8 +63,8 @@ if (headless) {
 	Dialog.addNumber("DAPI channel", 2);
 	Dialog.addNumber("Intensity threshold to exclude saturated data points", 4095);
 	Dialog.addString("Everything after chosen character gets deleted from image title for table title", "_set");
-	Dialog.addDirectory("Choose a file of images", ""); // User should choose a file with marked .tiff images
-	Dialog.addDirectory("Choose a file to save images to", ""); // user is prompted to choose a file to save EB results table and EBbox images. User can make new file when prompted
+	Dialog.addDirectory("Choose a folder of images", ""); // User should choose a file with marked .tiff images
+	Dialog.addDirectory("Choose a folder to save images to", ""); // user is prompted to choose a file to save EB results table and EBbox images. User can make new file when prompted
 	Dialog.addCheckbox("View manual segmentation options", false);
 	Dialog.addCheckbox("Grayscale images", true);
 	Dialog.addCheckbox("Table with double header", true);
@@ -91,6 +91,7 @@ if (headless) {
 	batchMode = Dialog.getCheckbox();
 	postProccRes = Dialog.getCheckbox();
 }
+setBackgroundColor(0, 0, 0); // FIX: "Clear Outside" fills with the background colour; white made 16-bit fills bright and broke findHIP/watershed
 upperBoundThresh = saturated; //Variables are the same value but are distinguished when called in the code for readability 
 Wbias = 0.25; // watershed bias: raise the circularity minimum for watershed by desired amount between 0-1
 gaussianSigma = 0; // If greater than 0, a gaussian blur is applied in the getArea function, to just the saved EB box
@@ -108,7 +109,7 @@ if (headless) {
 //Manual selection options
 onlyUseUserMark = false; // All selections are made from the user mark
 ifBadSelectFromUserMark = false; // If no good quality EB selection is found, center selection around the user coordinates
-ResearcherManualOutlineBad = false; // after checking slices, the Bad selections are manually evaulated 
+ResearcherManualOutlineBad = false; // after checking slices, the Bad selections are manually evaluated 
 ResearcherManualOutlineBadGood = false; // After checking slices  Good and Bad selections can be manually changed
 ManualSelectAll = false; // Every selection, even the slice comparison ones can be manually changed
 if (catchBadQManualSegment == true) {
@@ -150,6 +151,7 @@ for (j = 0; j < paraSweepArr.length; j++) { // If not running parameter sweep re
   File.makeDirectory(saveImgOri+paraSweepArr[j]);
   saveImg = saveImgOri +paraSweepArr[j]+ File.separator;
    //*///delete or comment out to run parameter sweeps. 
+outRoot = saveImg; // FIX: output folder itself, kept for the table and Log
 if (postProccRes == true) { // create two directories for small and big EB boxes
 	saveImgO = saveImg;
 	bigImgFileName = "bigImgs"; // String to name the file that holds the big images  
@@ -162,19 +164,26 @@ if (postProccRes == true) { // create two directories for small and big EB boxes
 bigImgName = "Bg"; // saveTitleB = "_" + imgName + bigImgName + EBcount; // Name of EB
 denoteSmallStack = "smallStack"; // smallStackName = tablename + denoteSmallStack;
 denoteBigStack = "bigStack"; // bigStackName = tablename + denoteBigStack;
-markNumLabel = "EB"; //string is added to every indivudual EB in the folder marked"EB"# 
+markNumLabel = "EB"; //string is added to every individual EB in the folder marked"EB"# 
 fileList = getFileList(imgDir); // Get the list of files from the chosen directory
 IJ.redirectErrorMessages(); // "Causes next image opening error to be redirected to the Log window and prevents the macro from being aborted"
+firstImage = 0; // FIX: use the first TIFF for the table name, not whatever file is listed first
+while (firstImage < fileList.length - 1 && !isTiffName(fileList[firstImage])) {
+	firstImage++;
+}
 if (tableLabels == true) {
-	tablename = createTableWLabels(fileList[0], letter); // Table is created with first files name before the inputed character "letter". Functions are at the bottom. returns table name
+	tablename = createTableWLabels(fileList[firstImage], letter); // Table is created with first files name before the inputed character "letter". Functions are at the bottom. returns table name
 } else {
-	tablename = createTable(fileList[0], letter); //
+	tablename = createTable(fileList[firstImage], letter); //
 }
 for (ii = 0; ii < fileList.length; ii++) { // For loop runs through all files/ images in chosen directory/ dir
 	if (batchMode == true && is("Batch Mode") == 0) { // later in the loop, if batch mode is exited it has to be put back to true
 		setBatchMode(true);
 	}
-	if (endsWith(fileList[ii], ".tif")) {
+	if (!isTiffName(fileList[ii])) { // FIX: a non-TIFF file (desktop.ini, Thumbs.db, a folder) used to abort the run
+		continue;
+	}
+	if (isTiffName(fileList[ii])) {
 		open(imgDir + File.separator + fileList[ii]); // open image in file list if it is a tif
 	}
 	Stack.setChannel(channel);
@@ -300,7 +309,7 @@ for (ii = 0; ii < fileList.length; ii++) { // For loop runs through all files/ i
 			selectImage(savedCopy);
 			List.setMeasurements;
 			max = getValue("Max"); // Highest Intensity Pixel
-			if (max == saturated) {
+			if (max >= saturated) {
 				quality = "S";
 			}
 		}
@@ -352,7 +361,7 @@ if (postProccRes == true && row > 2) {
 	Table.save(saveImgO + tablename + ".csv"); // Save results table
 } else {
 	GoodEBAreas = printGoodQuality();
-	Table.save(saveImg + tablename + ".csv"); // Save results table
+	Table.save(outRoot + tablename + ".csv"); // FIX: was "<output>/smallImgs<table>.csv" with post-processing on
 }
 if (batchMode == true && postProccRes == false) {
 	setBatchMode("exit and display");
@@ -360,7 +369,7 @@ if (batchMode == true && postProccRes == false) {
 graphArea(); // Function gets areas from table and makes a bar graph
 if (printStats == true) {
 	Array.print(GoodEBAreas);
-	saveAs("Text", saveImg + "Log.txt");
+	File.saveString(getInfo("log"), outRoot + "Log.txt"); // FIX: was "<output>/smallImgsLog.txt" with post-processing on, and saveAs("Text") saves whichever text window is in front (sometimes the table)
 }
 //}//Parameter sweep for loop close bracket 
 if (headless) {
@@ -380,7 +389,7 @@ function makeSquare(x, y, image, boxSize) {
 }
 /* Makes a circle with radius in microns centered around x y on image
   Called in functions qualityCheck, makeDerivativeCircle and checkSlices. Returns radius of circle in pixels */
-function makeSmallCirc(x, y, image, sCircSize) { // Makes a circle with size in microns centered arund x y on image
+function makeSmallCirc(x, y, image, sCircSize) { // Makes a circle with size in microns centered around x y on image
 	selectImage(image);
 	getPixelSize(unit, pixelWidth, pixelHeight); // Pixel width, height and depth in microns can be found by going to image -> properties (Ctrl+Shift+P)
 	radius = sCircSize / pixelWidth; // The size of the radius in microns divided by pixelWidth (Ctrl+Shift+P)
@@ -451,7 +460,7 @@ function DerivativeThresh(EBbox) {
 	midHeight = height / 2;
 	threshArr = newArray(); // array to save Intensity values
 	intResultArr = newArray();
-	x = midHeight;
+	x = midWidth;
 	y = midHeight;
 	for (i = 0; i < 8; i++) { // for 8 lines
 		point2x = (x - lineLengthpixel);
@@ -459,11 +468,11 @@ function DerivativeThresh(EBbox) {
 		angle = 0.785 * i; // 45 degree rotation times i
 		newX = x + ((point2x - x) * (Math.cos(angle)) - ((point2y - y)) * (Math.sin(angle)));
 		newY = y + ((point2x - x) * (Math.sin(angle)) + ((point2y - y)) * (Math.cos(angle))); // makes lines in a circle
-		makeLine(midHeight, midHeight, newX, newY, lineWidthpixel);
+		makeLine(midWidth, midHeight, newX, newY, lineWidthpixel);
 		// run("Add Selection...");
 		// roiManager("add")
 		Line = getProfile();
-		Intensity = derivative(Line); // derivative(inputLineHere) function returns intensity from derivative analyses finding most negtaive slope
+		Intensity = derivative(Line); // derivative(inputLineHere) function returns intensity from derivative analyses finding most negative slope
 		if (Intensity != 0) { // if a derivative is not found then a 0 is returned.
 			threshArr = Array.concat(threshArr, Intensity); // only use non 0 values for the determined threshold
 		}
@@ -473,6 +482,9 @@ function DerivativeThresh(EBbox) {
 	// Array.print(threshArr);
 	// waitForUser("check lines");
 	Array.getStatistics(threshArr, threshMin, max, avgThresh, stdDev); // getting mean value
+	if (threshArr.length == 0) { // FIX: no drop on any line gave NaN; use the centre pixel like getArea's fallback
+		avgThresh = getPixel(midWidth, midHeight);
+	}
 	Table.set("topLeftIntensity", row, intResultArr[1]); // set intensities in table
 	Table.set("topIntensity", row, intResultArr[2]);
 	Table.set("topRightIntensity", row, intResultArr[3]);
@@ -486,7 +498,7 @@ function DerivativeThresh(EBbox) {
 	run("Select None");
 }
 
-/*saved copy is image, copy used for measurments is image2. Function applys derivative threshold analyses to EB box
+/*saved copy is image, copy used for measurements is image2. Function applies derivative threshold analyses to EB box
   Called in main script. Calls function DerivativeThresh and qualityCheck. Returns results of area measurements and quality check*/
 function getArea(image, image2) {
 	selectImage(image2); // EB box
@@ -503,7 +515,7 @@ function getArea(image, image2) {
 	}
 	if (threshSweep == false) {
 		avgThresh = DerivativeThresh(image2);
-		setThreshold(avgThresh, upperBoundThresh); // With an average intensity, a average threshold can be inputted to find area, mean gray value and measurments of EB
+		setThreshold(avgThresh, upperBoundThresh); // With an average intensity, a average threshold can be inputted to find area, mean gray value and measurements of EB
 	} else {
 		setAutoThreshold(thresholdMethod + " dark no-reset");
 		getThreshold(avgThresh, upper);
@@ -514,7 +526,7 @@ function getArea(image, image2) {
 	if (ResearcherManualOutlineBad == true && Qual == "B") {
 		runManual = true;
 	}
-	if (ResearcherManualOutlineBadGood == true && Qual == "B" || Qual == "G") {
+	if (ResearcherManualOutlineBadGood == true && (Qual == "B" || Qual == "G")) {
 		runManual = true;
 	}
 	if (ManualSelectAll == true) {
@@ -547,7 +559,7 @@ function getArea(image, image2) {
 	type = selectionType;
 	centeredEB = false;
 	roiManager("select", items); // select first thing in ROI
-	List.setMeasurements; // getting the measurments from the ROI manager selection
+	List.setMeasurements; // getting the measurements from the ROI manager selection
 	lowArea = getValue("Area");
 	if (type == 9) { // selection type 9 means its a composite selection
 		roiManager("select", items);
@@ -555,11 +567,11 @@ function getArea(image, image2) {
 		distanceArray = newArray();
 		for (i = roiManager("count") - 1; i > items - 1; i--) { // loop will go through all items in ROI manager
 			roiManager("select", i);
-			if (Roi.contains(midHeight, midWidth) == true) { // EB is centered in image
-				List.setMeasurements; // getting the measurments from the ROI manager selection
+			if (Roi.contains(midWidth, midHeight) == true) { // EB is centered in image
+				List.setMeasurements; // getting the measurements from the ROI manager selection
 				area = getValue("Area");
 				centeredEB = true;
-				if (area <= lowArea) { // The whole selection will contain the center cooridnates so selection with smallest area is found
+				if (area <= lowArea) { // The whole selection will contain the center coordinates so selection with smallest area is found
 					lowArea = area;
 					index = roiManager("index"); // Index is EB
 				}
@@ -567,7 +579,7 @@ function getArea(image, image2) {
 		}
 		if (centeredEB == true) { // If the ROI had a selection at the center of the EB box
 			roiManager("select", index);
-			List.setMeasurements; // getting the measurments from the ROI manager selection
+			List.setMeasurements; // getting the measurements from the ROI manager selection
 			area = getValue("Area");
 			mean = getValue("Mean");
 			highcirc = getValue("Circ. ");
@@ -622,10 +634,10 @@ function qualityCheck() {
 	YC = getValue("Y"); //getting the centroid
 	XM = getValue("XM");
 	YM = getValue("YM"); //getting the Center of mass
-	XC = round(XC / pixelWidth);
-	YC = round(YC / pixelWidth);
-	XM = round(XM / pixelWidth);
-	YM = round(YM / pixelWidth);
+	XC = floor(XC / pixelWidth);
+	YC = floor(YC / pixelWidth);
+	XM = floor(XM / pixelWidth);
+	YM = floor(YM / pixelWidth);
 	roiManager("reset");
 	run("Select None");
 	// print(XC+","+YC+","+XM+","+YM);
@@ -644,7 +656,7 @@ function qualityCheck() {
 	centerMSelected = false;
 	cornerSelected = false;
 	for (i = 0; i < xpointsA.length; i++) {
-		if (xpointsA[i] == 1 || xpointsA[i] == width - 1 || ypointsA[i] == 1 || ypointsA[i] == width - 1) { // Checking if a corner is selected
+		if (xpointsA[i] == 0 || xpointsA[i] == width - 1 || ypointsA[i] == 0 || ypointsA[i] == height - 1) { // Checking if a corner is selected
 			cornerSelected = true;
 		}
 	}
@@ -660,7 +672,7 @@ function qualityCheck() {
 	return qualResults;
 }
 /*Clear outside of selection made before the function was called. Highest intensity pixel is found inside circle.
-  Called in function checkSlices. Height and width of HIP are retuned to check for saturated area */
+  Called in function checkSlices. Height and width of HIP are returned to check for saturated area */
 function findHIP() {
 	run("Clear Outside");
 	List.setMeasurements;
@@ -692,7 +704,7 @@ function derivative(line) {
 			bigSlope = der;
 			derIntensity = line[i];
 		}
-		if (bigSlope < 0 && der > 0 || der == 0) { // only return most negative derivative when current derivative is postive or 0
+		if (bigSlope < 0 && (der > 0 || der == 0)) { // only return most negative derivative when current derivative is postive or 0
 			return derIntensity; // Will return intensity value at point of greatest intensity change in selected line
 			returned = true
 			// print(derIntensity);
@@ -719,7 +731,7 @@ function dropOff(line) {
 			derIntensity = line[i];
 			distance = i;
 		}
-		if (bigSlope < 0 && der > 0 || der == 0) { // only return most negative derivative when current derivative is postive or 0
+		if (bigSlope < 0 && (der > 0 || der == 0)) { // only return most negative derivative when current derivative is postive or 0
 			// print(distance);
 			return distance; // returns distance at greatest drop in intensity of line
 			returned = true
@@ -747,7 +759,7 @@ function makeDerivativeCircle(x, y, img2) {
 		makeLine(x, y, newX, newY, lineWidthpixel);
 		// run("Add Selection...");
 		Line = getProfile();
-		Intensity = dropOff(Line); // derivative(inputLineHere) function returns intensity from derivative analyses finding most negtaive slope
+		Intensity = dropOff(Line); // derivative(inputLineHere) function returns intensity from derivative analyses finding most negative slope
 		if (Intensity != 0) { // If distance is not 0 then use it to calculate the radius
 			distArr = Array.concat(distArr, Intensity);
 		}
@@ -755,6 +767,9 @@ function makeDerivativeCircle(x, y, img2) {
 		// showMessageWithCancel("Capture lines");
 	}
 	Array.getStatistics(distArr, distMin, max, mean, stdDev);
+	if (distArr.length == 0) { // FIX: no drop on any line gave NaN; fall back to the minimum circle
+		mean = 0;
+	}
 	// print(distMin + " -min , max- " + max + " , mean- " + mean + " , stdDev-  " + stdDev);
 
 	//if (maxCircPixels <= mean) {
@@ -812,6 +827,9 @@ function checkSlices(userX, userY, pointSlice, userRadius) {
 	if (zSliceF % 2 == 0) { // This ensures only an odd number of slices are checked
 		zSliceF = zSliceF - 1;
 	}
+	if (zSliceF < 1) { // FIX: zVol_um smaller than the z step used to check no slices and crash
+		zSliceF = 1;
+	}
 	zSliceFlank = zSliceF / 2; // zSliceFlank: Variable found in function highestMeanSlice, is the amount of Z slices that will be checked above and below initial Z slice from user selection for estimated highest intensity of EB
 	zSliceFlank = floor(zSliceFlank); // amount of z slices checked around originalImg chosen slice
 	leftMin = pointSlice - zSliceFlank;
@@ -826,6 +844,18 @@ function checkSlices(userX, userY, pointSlice, userRadius) {
 	highMean = 0;
 	highestMean = 0;
 	watershe = false;
+	bQuality = "B"; // FIX: defaults, so a stack where every slice measures 0 does not crash
+	bX = userX;
+	bY = userY;
+	bSlice = pointSlice;
+	bThresh = 0;
+	bMean = 0;
+	bArea = 0;
+	bCircularity = 0;
+	bCornerSel = false;
+	bCenterSel = false;
+	bCenterMSel = false;
+	bWatershed = false;
 	for (i = 0; i < zSliceF; i++) { // For loop goes through all compared slices
 		selectImage(originalImg);
 		currSlice = leftMin + i;
@@ -843,7 +873,7 @@ function checkSlices(userX, userY, pointSlice, userRadius) {
 		width = highSliPix[2];
 		height = highSliPix[3];
 		width = round(width);
-		height - round(height);
+		height = round(height);
 		//makeSquare(userX, userY, dupe, boxmicrons/2);
 		//waitForUser("Circle made on slice:" +currSlice+ " r:"+ userRadius);
 		selectImage(dupe);
@@ -888,8 +918,8 @@ function checkSlices(userX, userY, pointSlice, userRadius) {
 		Table.set("Area" + currSlice, row, sliceArea);
 		if (width > 1 || height > 1) {
 			stringMean = d2s(sliceMean, 0);
-			stringHeight = toString(width);
-			stringWidth = toString(height);
+			stringHeight = toString(height); // FIX: W and H were swapped
+			stringWidth = toString(width);
 			sliceString = stringMean + "W" + stringWidth + "H" + stringHeight;
 			Table.set("Intensity" + currSlice, row, sliceString);
 		} else {
@@ -1182,13 +1212,13 @@ function openOvImgs(saveImg, bigImgDir) {
 	}
 	filelist = getFileList(saveImg);
 	for (i = 0; i < lengthOf(filelist); i++) {
-		if (endsWith(filelist[i], ".tif")) {
+		if (endsWith(filelist[i], ".tif") && indexOf(filelist[i], denoteSmallStack) < 0) { // FIX: skip a stack left by an earlier run
 			open(saveImg + File.separator + filelist[i]); // Open all tiff images in saveImg directory
 			width = getWidth();
 			height = getHeight();
 			midWidth = width / 2;
 			midHeight = height / 2;
-			EBThreshv = getPixel(midHeight, midHeight);
+			EBThreshv = getPixel(midWidth, midHeight);
 			setMinAndMax(0, EBThreshv);
 		}
 	}
@@ -1219,15 +1249,15 @@ function openOvImgs(saveImg, bigImgDir) {
 	if (is("Batch Mode") == false) {
 		setBatchMode(true);
 	}
-	filelistBig = getFileList(bigImgDir);
+	filelistBig = bigNamesFor(filelist); // FIX: same order as the small stack (sorting "EB" and "Bg" names could differ)
 	for (i = 0; i < lengthOf(filelistBig); i++) {
-		if (endsWith(filelistBig[i], ".tif")) {
+		if (endsWith(filelistBig[i], ".tif") && File.exists(bigImgDir + File.separator + filelistBig[i])) {
 			open(bigImgDir + File.separator + filelistBig[i]); // Open all images in directory that end with .tif
 			width = getWidth();
 			height = getHeight();
 			midWidth = width / 2;
 			midHeight = height / 2;
-			EBThreshv = getPixel(midHeight, midHeight);
+			EBThreshv = getPixel(midWidth, midHeight);
 			setMinAndMax(0, EBThreshv); // try to adjust brightness contrast
 			// run("Apply LUT");
 		}
@@ -1268,7 +1298,7 @@ function postProcc(saveImg, bigImgDir) {
 			mislabl = false;
 		} else {
 			waitForUser("Scroll through slices in either stack and find EBs that have quality mislabeled. \nOnce one is found press OK \nIf none are found, press OK and then No on the next screen");
-			mislabl = getBoolean("Press Yes once a mislabled EB is found (If there are no mislabeled EBs, press No)");
+			mislabl = getBoolean("Press Yes once a mislabeled EB is found (If there are no mislabeled EBs, press No)");
 		}
 		if (mislabl == true) { // If user finds mislabeled EB
 			sliceChange = getSliceNumber();
@@ -1279,18 +1309,18 @@ function postProcc(saveImg, bigImgDir) {
 			run("Duplicate...", " ");
 			imgNameQO2 = getTitle();
 			imgNameQ = imgNameQO;
-			if (imgNameQ.contains("G_") == true) {
+			if (startsWith(imgNameQ, "G_")) { // FIX: names like "KO_B_set1" contain G_/B_ too
 				Qindex = indexOf(imgNameQ, "G_");
 				firstLetter = "G"; // name will be title of image title before letter
 			}
-			if (imgNameQ.contains("B_") == true) {
+			if (startsWith(imgNameQ, "B_")) {
 				Qindex = indexOf(imgNameQ, "B_");
 				firstLetter = "B"; // name will be title of image title before letter
 			}
 			EBnum = indexOf(imgNameQ, markNumLabel);
 			restOfFilenameO = substring(imgNameQ, Qindex);
 			inputlength = lengthOf(markNumLabel);
-			lastNumber = substring(imgNameQ, EBnum + inputlength); // compenents of name: quality/number saved
+			lastNumber = substring(imgNameQ, EBnum + inputlength); // components of name: quality/number saved
 			finalIndex = indexOf(restOfFilenameO, markNumLabel + lastNumber);
 			nameInTable = substring(restOfFilenameO, 2, finalIndex);
 			// print(imgNameQ + "," + restOfFilename + "," + firstLetter + "," + lastNumber);
@@ -1349,13 +1379,13 @@ function postProcc(saveImg, bigImgDir) {
 			imgNameBig = getInfo("slice.label");
 			run("Duplicate...", " ");
 			imgNameBigO = getTitle();
-			if (imgNameBig.contains("G_") == true) {
+			if (startsWith(imgNameBig, "G_")) {
 				Qindex = indexOf(imgNameBig, "G_");
 				nameinTableB = substring(imgNameBig, Qindex);
 				restOfFilenameBig = substring(imgNameBig, Qindex + 1);
 				newNameB = "B" + restOfFilenameBig;
 			}
-			if (imgNameBig.contains("B_") == true) {
+			if (startsWith(imgNameBig, "B_")) {
 				Qindex = indexOf(imgNameBig, "B_");
 				nameinTableB = substring(imgNameBig, Qindex);
 				restOfFilenameBig = substring(imgNameBig, Qindex + 1);
@@ -1455,8 +1485,10 @@ function maskInPostProcc(fileName, smallStack) {
 
 		// Select the same ROI and fill it with white
 		roiManager("select", i);
+		userForeground = getValue("rgb.foreground"); // FIX: restore the user's foreground colour afterwards
 		setForegroundColor(255, 255, 255);
 		run("Fill", "slice");
+		setForegroundColor((userForeground >> 16) & 255, (userForeground >> 8) & 255, userForeground & 255); // FIX
 	}
 
 	// Clean up
@@ -1476,7 +1508,7 @@ function maskInPostProcc(fileName, smallStack) {
 	roiManager("reset");
 }
 
-/* Watershed seperation is done in EB box and center object is measured and returned (sometimes seperation fails).
+/* Watershed separation is done in EB box and center object is measured and returned (sometimes seperation fails).
    Calls on function qualCheck. Called in userAnalysis and autoAnalysis. Returns array with area values*/
 function watershed(image, image2) {
 	selectImage(image2);
@@ -1501,7 +1533,7 @@ function watershed(image, image2) {
 	run("Watershed");
 	items = roiManager("count");
 	run("Create Selection");
-	List.setMeasurements; // getting the measurments from the ROI manager selection
+	List.setMeasurements; // getting the measurements from the ROI manager selection
 	lowArea = getValue("Area"); // area of the whole selection is used to find EB selection with smallest area
 	index = 0;
 	bIndex = 0;
@@ -1516,8 +1548,8 @@ function watershed(image, image2) {
 		distanceArray = newArray();
 		for (i = roiManager("count") - 1; i > items - 1; i--) { // loop will go through all items in ROI manager
 			roiManager("select", i);
-			List.setMeasurements; // getting the measurments from the ROI manager selection
-			if (selectionContains(midHeight, midWidth) == true) {
+			List.setMeasurements; // getting the measurements from the ROI manager selection
+			if (selectionContains(midWidth, midHeight) == true) {
 				area = getValue("Area");
 				centeredEB = true;
 				if (area < lowArea) { // finding the ROI selection with the least amount of area and in the center
@@ -1541,7 +1573,7 @@ function watershed(image, image2) {
 		if (centeredEB == true) {
 			selectImage(image2);
 			roiManager("select", index);
-			List.setMeasurements; // getting the measurments from the ROI manager selection
+			List.setMeasurements; // getting the measurements from the ROI manager selection
 			highcirc = getValue("Circ. ");
 			area = getValue("Area");
 			mean = getValue("Mean");
@@ -1555,14 +1587,14 @@ function watershed(image, image2) {
 		if (centeredEB == false) {
 			selectImage(image2);
 			roiManager("select", bIndex);
-			List.setMeasurements; // getting the measurments from the ROI manager selection
+			List.setMeasurements; // getting the measurements from the ROI manager selection
 			highcirc = getValue("Circ. ");
 			area = getValue("Area");
 			mean = getValue("Mean");
 			selectImage(image2);
-			roiManager("select", index);
+			roiManager("select", bIndex); // FIX: was index, not the piece measured above
 			run("Remove Overlay"); // remove old overlay
-			roiManager("select", index);
+			roiManager("select", bIndex);
 			run("Add Selection..."); // add new overlay
 			// run("Select None");
 		}
@@ -1760,4 +1792,23 @@ function withTrailingSeparator(path) {
 		return path;
 	}
 	return path + File.separator;
+}
+
+/* FIX helpers (proofread 2026-12). True for .tif/.tiff file names in any letter case. */
+function isTiffName(name) {
+	lower = toLowerCase(name);
+	return endsWith(lower, ".tif") || endsWith(lower, ".tiff");
+}
+
+/* Big-box file name for each small-box file name, in the same order ("" for other files). */
+function bigNamesFor(smallNames) {
+	names = newArray(smallNames.length);
+	for (k = 0; k < smallNames.length; k++) {
+		names[k] = "";
+		idx = lastIndexOf(smallNames[k], markNumLabel);
+		if (endsWith(smallNames[k], ".tif") && idx > 0 && indexOf(smallNames[k], denoteSmallStack) < 0) {
+			names[k] = substring(smallNames[k], 0, idx) + bigImgName + substring(smallNames[k], idx + lengthOf(markNumLabel));
+		}
+	}
+	return names;
 }
