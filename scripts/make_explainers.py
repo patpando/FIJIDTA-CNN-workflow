@@ -1,0 +1,984 @@
+"""Make the short explainer animations shown in the app's ⓘ help and in the README.
+
+    python scripts/make_explainers.py            # writes ebmn/ui/explainers/*.gif
+
+They are drawn from formulas and synthetic shapes (no microscopy images). The app's Learn window,
+the ⓘ help and the README's "Learn" gallery all show them; their order and captions live in
+``ebmn/ui/help.py`` (``LEARN``). One GIF: ``python scripts/make_explainers.py unet``.
+"""
+
+from __future__ import annotations
+
+import io
+import sys
+from pathlib import Path
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
+import numpy as np  # noqa: E402
+from matplotlib.patches import Circle, Polygon, Rectangle  # noqa: E402
+from PIL import Image  # noqa: E402
+from scipy.special import j1  # noqa: E402
+
+OUT = Path(__file__).resolve().parent.parent / "ebmn" / "ui" / "explainers"
+BG, FG, ACCENT, GOOD, WARN = "#262930", "#e6e6e6", "#6ab0ff", "#5fd068", "#f0a030"
+plt.rcParams.update({"figure.facecolor": BG, "axes.facecolor": BG, "text.color": FG, "axes.labelcolor": FG,
+                     "xtick.color": FG, "ytick.color": FG, "axes.edgecolor": "#555", "font.size": 10})
+
+
+def _frame(fig) -> Image.Image:
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=80, facecolor=BG)
+    plt.close(fig)
+    buf.seek(0)
+    return Image.open(buf).convert("RGB")
+
+
+def _save(frames, name, ms=350, hold_last=6, colors=64):
+    frames = frames + [frames[-1]] * hold_last
+    pal = [f.convert("P", palette=Image.ADAPTIVE, colors=colors) for f in frames]
+    OUT.mkdir(parents=True, exist_ok=True)
+    pal[0].save(OUT / name, save_all=True, append_images=pal[1:], duration=ms, loop=0, optimize=True)
+    print(OUT / name, f"{(OUT / name).stat().st_size / 1024:.0f} kB")
+
+
+# ------------------------------------------------------------------------------- fluorescence microscopy
+def fluorescence():
+    """DAPI fluorescence and the epifluorescence light path, with photons moving through it."""
+    from matplotlib.patches import FancyBboxPatch
+
+    UV, BLUE = "#a070ff", "#4f8dff"
+    wl = np.linspace(300, 600, 400)
+
+    def band(c, w, left=1.0, right=1.0):
+        s = np.where(wl < c, w * left, w * right)
+        return np.exp(-((wl - c) / s) ** 2)
+
+    exc = band(358, 22, 1.4, 0.8)  # DAPI bound to DNA: excitation peak ~358 nm
+    em = band(461, 38, 0.8, 1.5)  # emission peak ~461 nm
+    yy, xx = np.mgrid[:60, :60]
+    rng = np.random.default_rng(3)
+    cell = 0.9 * np.exp(-(((xx - 26) / 11) ** 2 + ((yy - 30) / 9) ** 2) ** 1.5)  # macronucleus
+    cell += np.exp(-((xx - 44) ** 2 + (yy - 20) ** 2) / 6)  # EB
+    cell += 0.7 * np.exp(-((xx - 17) ** 2 + (yy - 42) ** 2) / 3)  # micronucleus
+    cell = np.clip(cell + 0.03 * rng.standard_normal(cell.shape), 0, 1)
+    dapi = np.zeros(cell.shape + (3,))
+    dapi[..., 0], dapi[..., 1], dapi[..., 2] = 0.2 * cell, 0.45 * cell, cell
+
+    stages = [
+        (0, 6, "1. UV light (~358 nm) hits DAPI, a dye that sits in the minor groove of AT-rich DNA"),
+        (6, 12, "2. DAPI re-emits blue light (~461 nm): longer wavelength, less energy (the Stokes shift)"),
+        (12, 18, "3. Bound to DNA, DAPI is ~20x brighter, so DNA glows and the rest of the cell stays dark"),
+        (18, 24, "4. The dichroic mirror sends UV down and lets only the blue light back up to the camera"),
+    ]
+    # light path (axes coords): lamp at right, dichroic in the middle, sample below, camera above
+    lamp, dich, samp, cam = (0.93, 0.55), (0.45, 0.55), (0.45, 0.1), (0.45, 0.95)
+    frames = []
+    for f in range(24):
+        stage = next(i for i, (a, b, _) in enumerate(stages) if a <= f < b)
+        fig = plt.figure(figsize=(7.2, 4.0))
+        # spectra
+        sp = fig.add_axes([0.07, 0.5, 0.38, 0.36])
+        sp.fill_between(wl, exc, color=UV, alpha=0.35 if stage != 1 else 0.15)
+        sp.plot(wl, exc, color=UV, lw=1.5, label="absorbs (excitation)")
+        if stage >= 1:
+            sp.fill_between(wl, em, color=BLUE, alpha=0.35)
+            sp.plot(wl, em, color=BLUE, lw=1.5, label="emits (emission)")
+            sp.annotate("", xy=(461, 1.08), xytext=(358, 1.08), arrowprops=dict(arrowstyle="->", color=FG))
+            sp.text(410, 1.12, "Stokes shift", ha="center", fontsize=7.5)
+        if stage >= 3:
+            sp.axvspan(330, 385, color=UV, alpha=0.12)
+            sp.axvline(400, color=FG, ls="--", lw=1)
+            sp.axvspan(435, 485, color=BLUE, alpha=0.12)
+            sp.text(400, 0.55, " dichroic\n 400 nm", fontsize=7)
+        sp.set_xlim(300, 600)
+        sp.set_ylim(0, 1.25)
+        sp.set_yticks([])
+        sp.set_xlabel("wavelength (nm)")
+        sp.legend(fontsize=7, loc="upper right", frameon=False)
+        sp.set_title("DAPI bound to DNA", fontsize=9.5)
+        # what the camera sees
+        im = fig.add_axes([0.07, 0.07, 0.19, 0.25])
+        im.imshow(dapi * (0 if stage == 0 else (0.25 if stage == 1 else 1)), interpolation="bilinear")
+        im.set_xticks([])
+        im.set_yticks([])
+        im.set_ylabel("camera image", fontsize=8)
+        if stage >= 2:
+            fig.text(0.28, 0.24, "macronucleus", fontsize=7.5, color=BLUE)
+            fig.text(0.28, 0.18, "EB (top right)", fontsize=7.5, color=BLUE)
+            fig.text(0.28, 0.12, "micronucleus", fontsize=7.5, color=BLUE)
+        # light path
+        lp = fig.add_axes([0.5, 0.08, 0.48, 0.8])
+        lp.set_xlim(0, 1)
+        lp.set_ylim(0, 1)
+        lp.axis("off")
+        lp.add_patch(FancyBboxPatch((0.86, 0.49), 0.12, 0.12, boxstyle="round,pad=0.01", fc="#555", ec=FG))
+        lp.text(0.92, 0.44, "UV lamp\n/ LED", ha="center", va="top", fontsize=7.5)
+        lp.add_patch(Rectangle((0.72, 0.48), 0.025, 0.14, fc=UV, alpha=0.6))
+        lp.text(0.73, 0.44, "excitation\nfilter", ha="center", va="top", fontsize=7)
+        lp.plot([0.37, 0.53], [0.47, 0.63], color=FG, lw=3)
+        lp.text(0.35, 0.6, "dichroic\nmirror", fontsize=7, ha="right")
+        lp.add_patch(Polygon([(0.36, 0.33), (0.54, 0.33), (0.5, 0.22), (0.4, 0.22)], fc="#666", ec=FG))
+        lp.text(0.58, 0.27, "objective", fontsize=7.5)
+        lp.add_patch(Rectangle((0.3, 0.06), 0.3, 0.04, fc="#8aa", ec=FG))
+        lp.text(0.62, 0.07, "sample (cells + DAPI)", fontsize=7.5)
+        lp.add_patch(Rectangle((0.38, 0.78), 0.14, 0.025, fc=BLUE, alpha=0.6))
+        lp.text(0.56, 0.78, "emission filter", fontsize=7)
+        lp.add_patch(Rectangle((0.36, 0.9), 0.18, 0.07, fc="#333", ec=FG))
+        lp.text(0.56, 0.92, "camera", fontsize=7.5)
+        # photons: UV goes lamp -> dichroic -> sample, blue comes back sample -> camera
+        t = (f % 6) / 6
+        for k in range(4):
+            u = (t + k / 4) % 1
+            if u < 0.5:
+                v = u / 0.5
+                p = (lamp[0] + (dich[0] - lamp[0]) * v, lamp[1])
+            else:
+                v = (u - 0.5) / 0.5
+                p = (dich[0] - 0.02, dich[1] + (samp[1] - dich[1]) * v)
+            lp.plot(*p, "o", color=UV, ms=7, mec="white", mew=0.5)
+            if stage >= 1:
+                y = samp[1] + (cam[1] - samp[1]) * u
+                lp.plot(dich[0] + 0.03, y, "o", color=BLUE, ms=7, mec="white", mew=0.5)
+            if stage >= 3 and k == 0:  # stray UV reflected back is blocked by the dichroic and filter
+                lp.plot(dich[0] - 0.05, 0.4 + 0.1 * u, "x", color=UV, ms=6)
+        lp.annotate("", xy=(0.43, 0.12), xytext=(0.43, 0.46), arrowprops=dict(arrowstyle="->", color=UV, lw=1.2))
+        if stage >= 1:
+            lp.annotate("", xy=(0.48, 0.88), xytext=(0.48, 0.12), arrowprops=dict(arrowstyle="->", color=BLUE, lw=1.2))
+        fig.text(0.5, 0.01, stages[stage][2], ha="center", fontsize=8.5,
+                 color=FG if stage < 3 else GOOD)
+        fig.suptitle("Fluorescence microscopy with DAPI (widefield / epifluorescence)", fontsize=11)
+        frames.append(_frame(fig))
+    _save(frames, "fluorescence.gif", ms=550, hold_last=4)
+
+
+# ------------------------------------------------------------------------------ magnification -> pixel
+def magnification():
+    """The camera pixel is fixed; the objective decides how much of the sample one pixel covers."""
+    from scipy import ndimage as ndi
+
+    cam_um = 6.5  # a common sCMOS pixel; check your camera's spec sheet
+    lam = 0.461  # DAPI emission, µm
+    objs = [(10, 0.30, "air"), (20, 0.75, "air"), (40, 1.30, "oil"), (63, 1.40, "oil"), (100, 1.45, "oil")]
+    fov, fine = 6.0, 0.02  # µm shown, µm per fine-grid pixel
+    n = int(fov / fine)
+    yy, xx = (np.mgrid[:n, :n] - n / 2) * fine
+    eb = (np.hypot(xx - 0.2, yy) < 1.1).astype(float) + 0.6 * (np.hypot(xx + 1.6, yy - 1.4) < 0.35)
+    frames = []
+    for M, na, imm in objs + objs[-1:]:
+        pix = cam_um / M
+        res = 0.61 * lam / na
+        blurred = ndi.gaussian_filter(eb, 0.21 * lam / na / fine)
+        k = max(1, int(round(pix / fine)))
+        m = n // k
+        sampled = blurred[:m * k, :m * k].reshape(m, k, m, k).mean((1, 3))
+        fig = plt.figure(figsize=(7.2, 3.8))
+        a = fig.add_axes([0.03, 0.14, 0.3, 0.62])
+        a.imshow(sampled, cmap="gray", vmin=0, vmax=1, extent=(0, m * k * fine, m * k * fine, 0),
+                 interpolation="nearest")
+        a.set_xlim(0, fov)
+        a.set_ylim(fov, 0)
+        a.set_xticks([])
+        a.set_yticks([])
+        a.set_title(f"same EB, {pix:.3f} µm pixels", fontsize=9)
+        a.add_patch(Rectangle((fov - 1.3, fov - 0.5), 1, 0.15, color=WARN))
+        a.text(fov - 0.8, fov - 0.6, "1 µm", ha="center", fontsize=7, color=WARN)
+        # chip: the magnified image lands on fixed camera pixels
+        c = fig.add_axes([0.37, 0.14, 0.26, 0.62])
+        G = 40
+        c.set_xlim(0, G)
+        c.set_ylim(G, 0)
+        c.set_aspect("equal")
+        rad = 1.1 * M / cam_um  # EB radius on the chip, in camera pixels
+        on = np.hypot(np.arange(G)[None] + 0.5 - G / 2, np.arange(G)[:, None] + 0.5 - G / 2) < rad
+        chip = np.zeros(on.shape + (3,))
+        chip[:] = matplotlib.colors.to_rgb("#30343c")
+        chip[on] = matplotlib.colors.to_rgb(ACCENT)
+        c.imshow(chip, extent=(0, G, G, 0))
+        for i in range(G + 1):
+            c.plot([i, i], [0, G], color="#555", lw=0.35)
+            c.plot([0, G], [i, i], color="#555", lw=0.35)
+        c.add_patch(Circle((G / 2, G / 2), rad, fc="none", ec=ACCENT, lw=1.2))
+        c.set_xticks([])
+        c.set_yticks([])
+        c.set_title(f"on the camera: EB is {2 * rad:.1f} pixels wide", fontsize=9)
+        c.text(G / 2, G * 1.06, f"each square = one {cam_um} µm camera pixel", ha="center", fontsize=7.5, va="top")
+        t = fig.add_axes([0.66, 0.1, 0.33, 0.7])
+        t.axis("off")
+        ok = pix <= res / 2.3
+        lines = [
+            (f"{M}x objective, NA {na:.2f} {imm}", FG, 11),
+            (f"pixel = {cam_um} µm / {M} = {pix:.3f} µm", ACCENT, 10),
+            (f"resolution ≈ 0.61·λ/NA = {res:.2f} µm", FG, 9.5),
+            (f"Nyquist: pixel ≤ resolution / 2.3 = {res / 2.3:.3f}", FG, 9),
+            ("✓ samples every detail the lens resolves" if ok else "✗ undersampled: finest detail is lost" +
+             ("\n   (enough pixels for EB area)" if 2 * rad >= 10 else "\n   (and too few pixels per EB)"), GOOD if ok else WARN, 9),
+            (f"field of view (2048 px): {2048 * pix:.0f} µm", FG, 9),
+        ]
+        for i, (txt, col, fs) in enumerate(lines):
+            t.text(0, 0.95 - i * 0.15, txt, fontsize=fs, color=col, va="top")
+        fig.text(0.5, 0.02, "Higher magnification = smaller pixels = more pixels per EB, but a smaller field of view. "
+                 "Your real NA is printed on the objective.", ha="center", fontsize=8)
+        fig.suptitle("Magnification sets the pixel size", fontsize=11.5)
+        frames.append(_frame(fig))
+    _save(frames[:-1], "magnification.gif", ms=1800, hold_last=1)
+
+
+# ---------------------------------------------------------------------------------------- pixel size
+def pixel_size():
+    r_um, true_area = 1.02, np.pi * 1.02 ** 2
+    sizes = [0.6, 0.5, 0.4, 0.34, 0.3, 0.25, 0.2, 0.17, 0.14, 0.1, 0.07, 0.05]
+    measured = []
+    for px in sizes:
+        c = (np.arange(-int(2 / px) - 1, int(2 / px) + 2) + 0.5) * px  # pixel centres, circle at a pixel corner
+        xx, yy = np.meshgrid(c, c)
+        measured.append(((xx ** 2 + yy ** 2) <= r_um ** 2).sum() * px * px)
+    frames = []
+    for k, px in enumerate(sizes):
+        fig, (a, b) = plt.subplots(1, 2, figsize=(7.2, 3.6), gridspec_kw={"width_ratios": [1, 1.15]})
+        c = (np.arange(-int(1.6 / px) - 1, int(1.6 / px) + 2) + 0.5) * px
+        for x in c:
+            for y in c:
+                inside = x * x + y * y <= r_um ** 2
+                a.add_patch(Rectangle((x - px / 2, y - px / 2), px, px, facecolor=ACCENT if inside else BG,
+                                      edgecolor="#555", lw=0.4, alpha=0.85 if inside else 1))
+        a.add_patch(Circle((0, 0), r_um, fill=False, ec=WARN, lw=2))
+        a.set_xlim(-1.5, 1.5)
+        a.set_ylim(-1.5, 1.5)
+        a.set_aspect("equal")
+        a.set_xticks([])
+        a.set_yticks([])
+        a.set_title(f"pixel = {px:.2f} µm   (EB radius {r_um} µm = {r_um / px:.1f} px)", fontsize=9)
+        b.axhline(true_area, color=WARN, lw=1.5, label=f"true area {true_area:.2f} µm²")
+        b.plot(sizes[: k + 1], measured[: k + 1], "o-", color=ACCENT, label="area counted from pixels")
+        b.set_xlim(0.65, 0.0)
+        b.set_ylim(1.5, 5.0)
+        b.set_xlabel("pixel size (µm)  →  smaller pixels")
+        b.set_ylabel("area (µm²)")
+        b.legend(loc="upper right", fontsize=8, facecolor=BG, edgecolor="#555", labelcolor=FG)
+        b.set_title(f"measured {measured[k]:.2f} µm²  ({100 * (measured[k] / true_area - 1):+.0f}%)", fontsize=9)
+        fig.suptitle("Pixel size: area = number of pixels × pixel width²", fontsize=11)
+        fig.tight_layout()
+        frames.append(_frame(fig))
+    _save(frames, "pixel_size.gif", ms=900)
+
+
+# ---------------------------------------------------------------------------------- numerical aperture
+def numerical_aperture():
+    """A wider front lens (at the same focal distance) catches a wider cone of the blue DAPI light;
+    oil instead of air lets the steepest rays in. NA = n · sin θ."""
+    lam = 0.461  # DAPI emission, µm
+    f = 0.8      # focal distance in the drawing
+    steps = [(1.0, a) for a in (0.15, 0.3, 0.5, 0.75, 1.1, 1.6, 2.3)] + [(1.515, a) for a in (1.6, 2.0, 2.4)]
+    yy, xx = np.mgrid[-1.2:1.2:241j, -1.2:1.2:241j]
+    rr = np.hypot(xx, yy)
+    frames = []
+    for n, a in steps:
+        theta = np.arctan(a / f)
+        na = min(n * np.sin(theta), 1.45 if n > 1.2 else 0.95)
+        res = 0.61 * lam / na
+        fig, (ax, b) = plt.subplots(1, 2, figsize=(7.2, 3.6))
+        y0, top = -0.2, -0.2 + f
+        medium = "#3a5d3a" if n > 1.2 else BG
+        ax.add_patch(Rectangle((-2.6, y0), 5.2, f, fc=medium, ec="none", alpha=0.6))
+        ax.add_patch(Polygon([[0, y0], [-a, top], [a, top]], closed=True, fc="#3d7bff", alpha=0.55, ec="#6ab0ff"))
+        ax.add_patch(matplotlib.patches.Ellipse((0, top + 0.04), 2 * a, 0.16, fc="#bcd6ff", ec="white", lw=1))
+        body = max(a, 0.5) + 0.25
+        ax.add_patch(Polygon([[-body, top + 0.12], [body, top + 0.12], [body + 0.2, top + 0.75], [-body - 0.2, top + 0.75]],
+                             closed=True, fc="#4a4f5a", ec="#888"))
+        ax.text(0, top + 0.45, "objective", ha="center", va="center", fontsize=9)
+        ax.annotate("", xy=(a, top + 0.22), xytext=(-a, top + 0.22),
+                    arrowprops=dict(arrowstyle="<->", color=WARN, lw=1.2))
+        ax.text(a + 0.08, top + 0.18, "front lens", color=WARN, fontsize=8)
+        ax.plot([0, 0], [y0, top], ":", color=FG, lw=0.8)
+        arc = np.linspace(np.pi / 2 - theta, np.pi / 2, 20)
+        ax.plot(0.28 * np.cos(arc), y0 + 0.28 * np.sin(arc), color=FG, lw=1)
+        ax.text(0.1, y0 + 0.32, "θ", color=FG, fontsize=11)
+        ax.add_patch(Rectangle((-2.6, y0 - 0.25), 5.2, 0.25, fc="#8a8f9a", ec="none"))
+        ax.plot(0, y0, "o", color="#9fc3ff", ms=6)
+        ax.text(-2.5, y0 - 0.18, "slide: one DAPI-stained point", fontsize=8, color=BG)
+        ax.text(-2.5, top - 0.15, "oil  n = 1.515" if n > 1.2 else "air  n = 1.0", fontsize=9, color=FG)
+        ax.set_xlim(-2.6, 2.6)
+        ax.set_ylim(-0.5, 1.45)
+        ax.axis("off")
+        ax.set_title(f"NA = n · sin θ = {n:.3g} × sin {np.degrees(theta):.0f}° = {na:.2f}", fontsize=10)
+        v = 2 * np.pi * na * rr / lam
+        with np.errstate(invalid="ignore", divide="ignore"):
+            I = np.where(v == 0, 1.0, (2 * j1(v) / v) ** 2)
+        b.imshow(I ** 0.5, extent=(-1.2, 1.2, -1.2, 1.2), cmap="Blues_r", vmin=0, vmax=1)
+        b.add_patch(Circle((0, 0), res, fill=False, ec=WARN, lw=1.5, ls="--"))
+        b.set_xticks([-1, 0, 1])
+        b.set_yticks([])
+        b.set_xlabel("µm")
+        b.set_title(f"the point's image: resolution 0.61·λ/NA = {res:.2f} µm", fontsize=9)
+        fig.suptitle("Numerical aperture: a bigger lens angle catches more light, so a sharper image", fontsize=11)
+        fig.tight_layout()
+        frames.append(_frame(fig))
+    _save(frames, "numerical_aperture.gif", ms=950)
+
+
+# ------------------------------------------------------------------------------------------ circularity
+def circularity():
+    """Circularity = 4π · area / perimeter² of the thresholded EB, as FIJIDTAcc (ImageJ) reports it.
+    Round, elongated, lumpy, star-shaped and granulated EBs, an EB beside a macronucleus, and one touching it."""
+    import cv2
+    from scipy import ndimage as ndi
+    from skimage.segmentation import watershed
+
+    px, P = 0.17, 48
+    yy, xx = (np.mgrid[:P, :P] - P / 2 + 0.5)
+    rng = np.random.default_rng(4)
+    r = np.hypot(xx, yy)
+    phi = np.arctan2(yy, xx)
+
+    def blur(a, s=1.0):
+        return ndi.gaussian_filter(a.astype(float), s)
+
+    def spots(n, rad, seed):  # granulated EB: DNA in clumps
+        g = np.random.default_rng(seed)
+        out = np.zeros((P, P))
+        for _ in range(n):
+            a_, d_ = g.uniform(0, 2 * np.pi), rad * np.sqrt(g.random())
+            out += np.exp(-((xx - d_ * np.cos(a_)) ** 2 + (yy - d_ * np.sin(a_)) ** 2) / (2 * 1.3 ** 2))
+        return out / out.max()
+
+    tex = 0.8 + 0.2 * blur(rng.random((P, P)), 2) / 0.5
+    mac_far = 0.65 * blur((np.hypot((xx + 17) / 7, (yy - 3) / 12) < 1) * tex, 1.2)
+    mac_near = 0.65 * blur((np.hypot((xx + 10) / 5.5, (yy - 1) / 16) < 1) * tex, 1.2)
+    eb = blur(r < 5)
+    # (title, image, mode, what it means)
+    cases = [
+        ("round EB", blur(r < 6), None, "a smooth round EB: the shortest edge for its area"),
+        ("elongated EB", blur(np.hypot(xx / 1.8, yy * 1.2) < 5.5), None, "stretched: the same area needs a longer edge"),
+        ("lumpy EB", blur(r < 6 * (1 + 0.2 * np.cos(4 * phi + 0.4))), None, "bumps add edge without adding much area"),
+        ("star-shaped EB", blur(r < 6 * (1 + 0.4 * np.cos(6 * phi))), None, "spikes: lots of edge, little area"),
+        ("granulated EB (clumped DNA)", blur(r < 6.5, 0.8) * (0.3 + 0.9 * spots(26, 6.5, 2)), None,
+         "clumps leave dents and gaps in the outline: less round than it looks"),
+        ("EB beside a macronucleus", np.maximum(eb, mac_far), None,
+         "dark pixels between them keep them apart: the EB is measured on its own"),
+        ("EB touching a macronucleus", np.maximum(eb, mac_near), "merged",
+         "the threshold joins them into one object: big area, low circularity"),
+        ("same EB after Watershed", np.maximum(eb, mac_near), "watershed",
+         "FIJIDTAcc runs Watershed to cut the EB off at the narrow neck"),
+    ]
+    results = []  # (circularity, thumbnail mask)
+    frames = []
+    for name, img, mode, note in cases:
+        img = img / img.max() + 0.05 * rng.standard_normal(img.shape)
+        mask = ndi.binary_opening(img > 0.42)
+        lab, _ = ndi.label(mask)
+        near = np.bincount(lab[r < 7].ravel(), minlength=lab.max() + 1)
+        near[0] = 0
+        keep = lab == near.argmax()  # the object at the clicked point
+        if mode == "watershed":
+            dist = ndi.distance_transform_edt(keep)
+            markers = np.zeros(keep.shape, np.int32)
+            markers[P // 2, P // 2] = 1
+            markers[P // 2 + 1, P // 2 - 10] = 2
+            keep = watershed(-dist, markers, mask=keep) == 1
+        cnts, _ = cv2.findContours(keep.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        holes, _ = cv2.findContours(keep.astype(np.uint8), cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
+        per = sum(cv2.arcLength(cn, True) for cn in holes) * px
+        area = keep.sum() * px * px
+        circ = min(1.0, 4 * np.pi * area / per ** 2) if per else 0
+        results.append((circ, keep))
+        col = GOOD if circ > 0.5 else WARN
+
+        fig = plt.figure(figsize=(7.2, 3.9))
+        a = fig.add_axes([0.02, 0.3, 0.34, 0.58])
+        a.imshow(img, cmap="gray", vmin=0, vmax=1.1)
+        for cn in holes:
+            pts = cn[:, 0, :]
+            a.plot(np.r_[pts[:, 0], pts[0, 0]], np.r_[pts[:, 1], pts[0, 1]], color=col, lw=1.6)
+        a.add_patch(Rectangle((P - 2 - 1 / px, P - 4), 1 / px, 1.2, color=FG))
+        a.text(P - 2 - 0.5 / px, P - 5, "1 µm", color=FG, fontsize=7, ha="center", va="bottom")
+        a.axis("off")
+        a.set_title(name, fontsize=10.5, color=col)
+        t = fig.add_axes([0.4, 0.3, 0.58, 0.58])
+        t.axis("off")
+        t.text(0, 0.95, "circularity = 4π · area / perimeter²", fontsize=11, va="top")
+        t.text(0, 0.72, f"area       {area:5.2f} µm²\nperimeter  {per:5.2f} µm", fontsize=10, va="top",
+               family="monospace")
+        t.text(0, 0.42, f"= {circ:.2f}", fontsize=20, va="top", color=col, weight="bold")
+        t.text(0.38, 0.38, "1.00 = perfect circle\nFIJIDTAcc's default minimum\nfor a good EB is 0.50",
+               fontsize=8, va="top", color="#aaa")
+        t.text(0, 0.02, note, fontsize=9, va="bottom", wrap=True)
+        # line-up: every shape so far placed on the 0..1 scale
+        s = fig.add_axes([0.05, 0.03, 0.9, 0.2])
+        s.set_xlim(-0.03, 1.08)
+        s.set_ylim(0, 1)
+        s.axis("off")
+        s.plot([0, 1], [0.25, 0.25], color="#777", lw=1)
+        for v in (0, 0.25, 0.5, 0.75, 1):
+            s.plot([v, v], [0.2, 0.3], color="#777", lw=1)
+            s.text(v, 0.02, f"{v:g}", ha="center", fontsize=7, color="#aaa")
+        s.axvline(0.5, ymin=0.15, ymax=0.35, color=WARN, lw=1.5)
+        s.text(0.5, 0.36, "min 0.5", ha="center", fontsize=6.5, color=WARN)
+        placed = []
+        for k, (cv, m) in enumerate(results):
+            ys, xs = np.nonzero(m)
+            cy, cx = int(ys.mean()), int(xs.mean())
+            crop = np.pad(m, 14)[cy:cy + 28, cx:cx + 28]
+            lvl = sum(abs(cv - q) < 0.06 for q in placed)
+            placed.append(cv)
+            w = 0.065
+            off = 0.07 * lvl * (-1 if cv > 0.9 else 1)
+            ia = s.inset_axes([cv - w / 2 + off, 0.42, w, 0.56], transform=s.transData)
+            rgb = np.zeros(crop.shape + (3,))
+            rgb[:] = np.array(matplotlib.colors.to_rgb(BG))
+            rgb[crop] = matplotlib.colors.to_rgb(GOOD if cv > 0.5 else WARN)
+            ia.imshow(rgb)
+            ia.set_xticks([])
+            ia.set_yticks([])
+            last = k == len(results) - 1
+            for sp in ia.spines.values():
+                sp.set_color(FG if last else "#555")
+                sp.set_linewidth(1.6 if last else 0.6)
+            s.plot([cv, cv], [0.25, 0.42], color=FG if last else "#555", lw=0.8)
+        fig.suptitle("Circularity: how round is the thresholded EB?", fontsize=11.5)
+        frames.append(_frame(fig))
+    _save(frames, "circularity.gif", ms=2300, hold_last=1)
+
+
+def _synthetic_cell(H=200, seed=3):
+    rng = np.random.default_rng(seed)
+    yy, xx = np.mgrid[:H, :H]
+    img = 0.08 + 0.03 * rng.standard_normal((H, H)) + 0.12 * (xx / H)       # uneven background
+    img += 0.55 * np.exp(-(((xx - 70) / 38) ** 2 + ((yy - 95) / 30) ** 2) ** 2)  # macronucleus
+    img += 0.45 * np.exp(-(((xx - 128) / 9) ** 2 + ((yy - 70) / 9) ** 2))      # micronucleus
+    ebs = [(150, 150), (40, 165), (170, 40), (104, 112)]                         # one EB next to the MAC
+    for x, y in ebs:
+        img += 0.5 * np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / 18)
+    return np.clip(img, 0, 1), ebs
+
+
+# ---------------------------------------------------------------------------------------------- filters
+def filters():
+    """The CNN's preprocessing, step by step, on a synthetic cell (same code as the app: ebmn.preprocess)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from ebmn.config import load_config
+    from ebmn.preprocess import extra_filter, preprocess_steps
+
+    img, ebs = _synthetic_cell()
+    img8 = (img * 120).astype(np.uint8)  # dim, like a 12-bit image scaled to 8 bits
+    cfg = load_config("tetrahymena_eb_40x")["preprocess"]
+    steps = preprocess_steps(img8, cfg)
+    notes = {"input": "max projection: dim, uneven background, a big macronucleus",
+             "top-hat": "top-hat (11 px disk): keeps bright things smaller than the disk, removes the rest",
+             "CLAHE": "CLAHE: local contrast boost, so faint EBs stand out",
+             "Gaussian blur": "Gaussian blur (σ 0.5): smooths pixel noise; this is what the CNN sees"}
+    extra = [("difference of Gaussians", preprocess_steps(img8, {**cfg, "dog": {**cfg["dog"], "enabled": True}})[1][1],
+              "DoG (σ 1 − σ 6): band-pass, an alternative to top-hat"),
+             ("Laplacian of Gaussian", extra_filter(img8, "log", 2.0), "LoG (σ 2): lights up round spots ≈ 3 px across"),
+             ("median", extra_filter(img8, "median", 5), "median (5 px): removes salt noise, keeps edges")]
+    row = 112  # the line through the macronucleus and the EB beside it
+    frames = []
+    for name, im, note in [(n, i, notes.get(n, n)) for n, i in steps] + extra:
+        fig, (a, b) = plt.subplots(1, 2, figsize=(7.2, 3.6), gridspec_kw={"width_ratios": [1, 1.1]})
+        a.imshow(im, cmap="gray", vmin=0, vmax=255)
+        a.axhline(row, color=ACCENT, lw=0.8, ls="--")
+        a.axis("off")
+        a.set_title(name, fontsize=10)
+        b.plot(im[row].astype(float), color=ACCENT)
+        b.set_ylim(0, 260)
+        b.set_xlabel("x (px) along the dashed line")
+        b.set_ylabel("value")
+        b.axvline(104, color=GOOD, lw=0.8, ls=":")
+        b.text(106, 240, "EB", color=GOOD, fontsize=8)
+        b.text(35, 240, "macronucleus", color=FG, fontsize=8)
+        b.set_title(note, fontsize=8.5, wrap=True)
+        fig.suptitle("Filters: making EBs stand out before the CNN looks", fontsize=11)
+        fig.tight_layout()
+        frames.append(_frame(fig))
+    _save(frames, "filters.gif", ms=1600, hold_last=1)
+
+
+# --------------------------------------------------------------------------------------------- pipeline
+def pipeline():
+    """CNN1 finds EBs → you review → FIJIDTAcc measures and makes masks (ground truth) → CNN2 (U-Net) learns to segment."""
+    img, ebs = _synthetic_cell()
+    yy, xx = np.mgrid[:50, :50]
+    boxes = []
+    for x, y in ebs:
+        box = img[y - 25:y + 25, x - 25:x + 25] if 25 <= y <= 175 and 25 <= x <= 175 else None
+        if box is not None:
+            boxes.append(box)
+    mask = (np.hypot(xx - 25, yy - 25) < 5).astype(float)
+    stages = [
+        ("1  CNN1 finds candidates", "50 px window scores every position;\nhits become candidate points"),
+        ("2  You review", "keep, delete or add marks,\non each EB's sharpest slice"),
+        ("3  FIJIDTAcc measures", "per EB: a box around the mark, threshold\n→ mask, area, intensity, circularity, G/B/S"),
+        ("4  Ground truth for CNN2", "the EB boxes (smallStack) and their\nmasks (_BW) become U-Net training data"),
+        ("5  CNN2 (U-Net) segments", "it learns to draw the mask itself;\nchecked against FIJIDTAcc (IoU), then measures"),
+    ]
+    frames = []
+    for k, (title, note) in enumerate(stages):
+        fig = plt.figure(figsize=(7.2, 3.6))
+        a = fig.add_axes([0.02, 0.05, 0.45, 0.78])
+        a.imshow(img, cmap="gray", vmin=0, vmax=1)
+        a.axis("off")
+        if k == 0:
+            for x, y in ebs + [(128, 70)]:
+                a.add_patch(Circle((x, y), 7, fill=False, ec=WARN, lw=1.5))
+        elif k == 1:
+            for x, y in ebs:
+                a.add_patch(Circle((x, y), 7, fill=False, ec="cyan", lw=1.5))
+            a.plot([128 - 8, 128 + 8], [70 - 8, 70 + 8], color="red", lw=2)
+            a.plot([128 - 8, 128 + 8], [70 + 8, 70 - 8], color="red", lw=2)
+        else:
+            for x, y in ebs:
+                a.add_patch(Rectangle((x - 25, y - 25), 50, 50, fill=False, ec=GOOD, lw=1))
+                a.add_patch(Circle((x, y), 5, fill=False, ec=GOOD, lw=1.5))
+        for j, (t, _) in enumerate(stages):
+            fig.text(0.52, 0.86 - j * 0.07, t, fontsize=9, color=FG if j == k else "#777",
+                     weight="bold" if j == k else "normal")
+        fig.text(0.52, 0.47, note, fontsize=9, color=FG, va="top")
+        if k >= 2:
+            for j, bx in enumerate(boxes[:3]):
+                ax = fig.add_axes([0.52 + j * 0.13, 0.05, 0.11, 0.22])
+                ax.imshow(bx, cmap="gray", vmin=0, vmax=1)
+                if k >= 3:
+                    ax.contour(mask, levels=[0.5], colors=[GOOD if k == 3 else ACCENT], linewidths=1.5)
+                ax.set_xticks([])
+                ax.set_yticks([])
+                if j == 0:
+                    ax.set_title({2: "EB boxes", 3: "boxes + FIJIDTAcc masks", 4: "U-Net masks"}[k], fontsize=8,
+                                 loc="left")
+        fig.suptitle("From CNN1 to CNN2: how FIJIDTAcc's measurements train the next model", fontsize=11)
+        frames.append(_frame(fig))
+    _save(frames, "pipeline.gif", ms=2200, hold_last=1)
+
+
+# ------------------------------------------------------------------------------------------------ CNN
+def cnn():
+    rng = np.random.default_rng(3)
+    H = W = 200
+    yy, xx = np.mgrid[:H, :W]
+    img = 0.08 + 0.03 * rng.standard_normal((H, W))
+    img += 0.55 * np.exp(-(((xx - 70) / 38) ** 2 + ((yy - 95) / 30) ** 2) ** 2)  # macronucleus
+    img += 0.45 * np.exp(-(((xx - 128) / 9) ** 2 + ((yy - 70) / 9) ** 2))      # micronucleus
+    ebs = [(150, 150), (40, 165), (170, 40)]
+    for x, y in ebs:
+        img += 0.8 * np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / 18)
+    img = np.clip(img, 0, 1)
+    P, S = 50, 30
+
+    def score(x0, y0):  # stands in for the trained CNN: is a small round EB near the patch centre?
+        cx, cy = x0 + P / 2, y0 + P / 2
+        d = min(np.hypot(cx - x, cy - y) for x, y in ebs)
+        return float(np.clip(1.05 - d / 22, 0.02, 0.97))
+
+    hits, frames = [], []
+    positions = [(x0, y0) for y0 in range(0, H - P + 1, S) for x0 in range(0, W - P + 1, S)]
+    for x0, y0 in positions:
+        p = score(x0, y0)
+        if p > 0.5:
+            hits.append((x0 + P / 2, y0 + P / 2, p))
+        fig = plt.figure(figsize=(7.2, 3.6))
+        a = fig.add_axes([0.02, 0.04, 0.45, 0.78])
+        a.imshow(img, cmap="gray", vmin=0, vmax=1)
+        a.add_patch(Rectangle((x0, y0), P, P, fill=False, ec=ACCENT, lw=2))
+        for hx, hy, hp in hits:
+            a.add_patch(Rectangle((hx - P / 2, hy - P / 2), P, P, fill=False, ec=GOOD, lw=0.8, alpha=0.6))
+        a.axis("off")
+        a.set_title("max projection, preprocessed", fontsize=9)
+        pa = fig.add_axes([0.52, 0.42, 0.18, 0.36])
+        pa.imshow(img[y0:y0 + P, x0:x0 + P], cmap="gray", vmin=0, vmax=1)
+        pa.set_xticks([])
+        pa.set_yticks([])
+        pa.set_title("50 × 50 px patch", fontsize=9)
+        fig.text(0.715, 0.6, "→ CNN →", fontsize=12, color=FG, va="center")
+        ba = fig.add_axes([0.9, 0.42, 0.05, 0.36])
+        ba.bar([0], [p], color=GOOD if p > 0.5 else "#777", width=0.8)
+        ba.axhline(0.5, color=WARN, lw=1, ls="--")
+        ba.set_ylim(0, 1)
+        ba.set_xticks([])
+        ba.set_yticks([0, 0.5, 1])
+        ba.set_title(f"EB? {p:.2f}", fontsize=9)
+        fig.text(0.52, 0.22, "The window slides 5 px at a time (30 px here).\nEvery patch gets a probability; above the "
+                 "minimum\nconfidence (dashed) it becomes a candidate.", fontsize=8.5, color=FG)
+        fig.suptitle("CNN1: a 50 px window scores every position for 'EB or not'", fontsize=11)
+        frames.append(_frame(fig))
+    # non-maximum suppression: overlapping candidates -> one point per EB
+    fig = plt.figure(figsize=(7.2, 3.6))
+    a = fig.add_axes([0.02, 0.04, 0.45, 0.78])
+    a.imshow(img, cmap="gray", vmin=0, vmax=1)
+    for x, y in ebs:
+        a.add_patch(Circle((x, y), 7, fill=False, ec="cyan", lw=2))
+    a.axis("off")
+    a.set_title("after merging overlaps (NMS)", fontsize=9)
+    fig.text(0.52, 0.55, "Overlapping candidates are merged into\none point per EB (non-maximum suppression).\n\n"
+             "Note: the large macronucleus and the\nmicronucleus are not EBs, so they score low.\n\n"
+             "You then review: keep, delete or add points,\nand FIJIDTAcc measures each one.", fontsize=9, color=FG,
+             va="center")
+    fig.suptitle("CNN1: candidates for you to review", fontsize=11)
+    frames.append(_frame(fig))
+    _save(frames, "cnn.gif", ms=520, hold_last=8)
+
+
+# ----------------------------------------------------------------------------------------------- slices
+def _blob3d(shape=(15, 64, 64), centres=((7, 32, 32),), sxy=2.0, sz=3.0):
+    z, y, x = np.mgrid[:shape[0], :shape[1], :shape[2]]
+    out = np.zeros(shape, np.float32)
+    for cz, cy, cx in centres:
+        out += np.exp(-((x - cx) ** 2 + (y - cy) ** 2) / (2 * sxy ** 2) - (z - cz) ** 2 / (2 * sz ** 2))
+    return out
+
+
+def slices():
+    """A z-stack: the focus steps through the cell; an EB is sharpest on one slice (mark it there)."""
+    dz = 0.3
+    vol = _blob3d(centres=((6, 30, 22), (9, 36, 44)), sxy=2.2, sz=2.4)
+    vol += 0.04 * np.random.default_rng(2).standard_normal(vol.shape)
+    frames = []
+    for k in range(vol.shape[0]):
+        fig, (a, b) = plt.subplots(1, 2, figsize=(7.2, 3.6), gridspec_kw={"width_ratios": [1, 1]})
+        side = vol[:, 30, :] + vol[:, 36, :]
+        a.imshow(side, cmap="gray", aspect=dz / 0.17, origin="lower", vmin=0, vmax=1.2)
+        a.axhline(k, color=WARN, lw=2)
+        a.set_xlabel("x (pixels)")
+        a.set_ylabel(f"slice (z step {dz} µm)")
+        a.set_title("side view (x-z) of two EBs", fontsize=9)
+        b.imshow(vol[k], cmap="gray", vmin=0, vmax=1.1)
+        b.axis("off")
+        sharp = {6: "left EB sharpest: mark it on this slice", 9: "right EB sharpest: mark it on this slice"}
+        b.set_title(f"slice {k + 1} of {vol.shape[0]}  (z = {k * dz:.1f} µm)", fontsize=9)
+        if k in sharp:
+            b.text(32, 60, sharp[k], color=GOOD, ha="center", fontsize=9)
+        fig.suptitle("Slices: the microscope images one focal plane at a time", fontsize=11)
+        fig.tight_layout()
+        frames.append(_frame(fig))
+    _save(frames, "slices.gif", ms=750, hold_last=3)
+
+
+# -------------------------------------------------------------------------------------------------- PSF
+def psf():
+    """The point spread function (calculated with ebmn.psf, NA 1.3 oil, DAPI), and what deconvolution does."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from ebmn.psf import richardson_lucy, widefield_psf
+
+    px, dz = 0.1, 0.2
+    h = widefield_psf(px, dz, na=1.3, nz=31, nxy=31)
+    hz = h / h.max()
+    frames = []
+    c = h.shape[0] // 2
+    for k in list(range(2, h.shape[0] - 2, 2)):
+        fig, (a, b) = plt.subplots(1, 2, figsize=(7.2, 3.6))
+        a.imshow(hz[:, c, :] ** 0.4, cmap="inferno", aspect=dz / px, origin="lower")
+        a.axhline(k, color=ACCENT, lw=1.5)
+        a.set_xticks([])
+        a.set_yticks([])
+        a.set_title("one point, side view (x-z): an hourglass", fontsize=9)
+        b.imshow((hz[k] / hz[k].max()) ** 0.6, cmap="inferno", vmin=0, vmax=1)
+        b.axis("off")
+        b.set_title(f"x-y at {(k - c) * dz:+.1f} µm from focus ({100 * hz[k].max():.0f}% as bright)", fontsize=9)
+        fig.suptitle("PSF: how the microscope spreads one point of light (widefield, NA 1.3)", fontsize=11)
+        fig.tight_layout()
+        frames.append(_frame(fig))
+    # blur and deconvolution, side view
+    truth = np.zeros((31, 48, 48), np.float32)
+    for z, y, x in ((15, 24, 14), (15, 24, 22), (12, 24, 34)):
+        truth[z - 1:z + 1, y - 1:y + 2, x - 1:x + 2] = 1
+    from scipy.signal import fftconvolve
+
+    blurred = np.clip(fftconvolve(truth, h, mode="same"), 0, None)
+    blurred += 0.002 * np.random.default_rng(0).random(blurred.shape)
+    decon = richardson_lucy(blurred, h, iterations=30)
+    for title, vol in (("true EBs (sharp)", truth), ("recorded = true blurred by the PSF", blurred),
+                       ("deconvolved (Richardson-Lucy, 30 iterations)", decon)):
+        fig, (a, b) = plt.subplots(1, 2, figsize=(7.2, 3.6))
+        a.imshow(vol[:, 24, :], cmap="inferno", aspect=dz / px, origin="lower")
+        a.set_title("side view (x-z)", fontsize=9)
+        a.axis("off")
+        b.imshow(vol[15], cmap="inferno")
+        b.set_title("x-y at focus", fontsize=9)
+        b.axis("off")
+        fig.suptitle(title, fontsize=11)
+        fig.tight_layout()
+        frames += [_frame(fig)] * 4
+    _save(frames, "psf.gif", ms=620, hold_last=3)
+
+
+# -------------------------------------------------------------------------------------- CNN training
+def _patches(n, rng, P=50):
+    yy, xx = np.mgrid[:P, :P]
+    X, y = [], []
+    for i in range(n):
+        img = 0.1 + 0.08 * rng.standard_normal((P, P))
+        kind = i % 4
+        if kind in (0, 1):  # EB: small round spot near the centre
+            cx, cy = 25 + rng.normal(0, 2, 2)
+            img += rng.uniform(0.15, 0.6) * np.exp(-((xx - cx) ** 2 + (yy - cy) ** 2) / (2 * rng.uniform(1.5, 2.5) ** 2))
+            label = 1
+        elif kind == 2:  # piece of a macronucleus: big and bright
+            cx, cy = rng.uniform(-10, 60, 2)
+            img += 0.6 * np.exp(-((xx - cx) ** 2 + (yy - cy) ** 2) / (2 * 15 ** 2))
+            label = 0
+        else:  # background, maybe an off-centre spot
+            if rng.random() < 0.6:
+                cx, cy = rng.choice([5, 45]), rng.uniform(0, 50)
+                img += 0.5 * np.exp(-((xx - cx) ** 2 + (yy - cy) ** 2) / 8)
+            label = 0
+        X.append(np.clip(img, 0, 1))
+        y.append(label)
+    return np.array(X, np.float32), np.array(y)
+
+
+def training():
+    """A real (tiny) training run of the app's CNN on synthetic patches: your examples, the loss and
+    accuracy going down and up, what the first layer learns, and the trained model scoring a whole image."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    import torch
+
+    from ebmn.detect_cnn import SimplePatchClassifier
+
+    rng = np.random.default_rng(0)
+    torch.manual_seed(0)
+    X, y = _patches(160, rng)
+    Xv, yv = _patches(48, np.random.default_rng(7))  # held-out check set
+    Xt, yt = _patches(8, np.random.default_rng(42))
+    order = [0, 2, 1, 3, 4, 6, 5, 7]
+    Xt, yt = Xt[order], yt[order]
+    frames = []
+
+    # 1-2: the training set is your own review
+    for step in range(2):
+        fig = plt.figure(figsize=(7.2, 3.6))
+        for j in range(16):
+            ax = fig.add_axes([0.03 + (j % 8) * 0.118, 0.5 - (j // 8) * 0.37, 0.1, 0.27])
+            ax.imshow(X[j], cmap="gray", vmin=0, vmax=1)
+            ax.set_xticks([])
+            ax.set_yticks([])
+            if step:
+                col = GOOD if y[j] else WARN
+                for sp in ax.spines.values():
+                    sp.set_color(col)
+                    sp.set_linewidth(2.5)
+                ax.set_title("EB = 1" if y[j] else "not = 0", fontsize=8, color=col)
+        msg = ("Your training set: 50 px patches cut where you clicked, and where the CNN suggested something"
+               if not step else "Label 1 = EB you reviewed (FIJIDTAcc-good).  Label 0 = a suggestion you deleted.")
+        fig.text(0.5, 0.06, msg, ha="center", fontsize=8.5, color=FG if not step else GOOD)
+        fig.suptitle("Training the CNN: it learns from your examples", fontsize=11)
+        frames.append(_frame(fig))
+
+    model = SimplePatchClassifier(50)
+    opt = torch.optim.SGD(model.parameters(), lr=0.004, momentum=0.5)
+    norm = lambda a: torch.from_numpy((a - 0.5) / 0.5)[:, None]  # noqa: E731
+    tx, ttx, vx = norm(X), norm(Xt), norm(Xv)
+    ty = torch.from_numpy(y).long()
+    E = 16
+    losses, accs = [], []
+    for epoch in range(0, E + 1):
+        if epoch:
+            model.train()
+            perm = torch.randperm(len(tx))
+            tot = 0.0
+            for i in range(0, len(tx), 32):
+                idx = perm[i:i + 32]
+                opt.zero_grad()
+                loss = torch.nn.functional.cross_entropy(model(tx[idx]), ty[idx])
+                loss.backward()
+                opt.step()
+                tot += float(loss.detach()) * len(idx)
+            losses.append(tot / len(tx))
+        model.eval()
+        with torch.no_grad():
+            p = torch.softmax(model(ttx), 1)[:, 1].numpy()
+            if epoch:
+                accs.append(float(((torch.softmax(model(vx), 1)[:, 1].numpy() > 0.5) == yv).mean()))
+        w = model.features[0].weight.detach().numpy()[:, 0]
+        fig = plt.figure(figsize=(7.2, 3.6))
+        for j in range(8):
+            ax = fig.add_axes([0.02 + (j % 4) * 0.105, 0.44 - (j // 4) * 0.4, 0.095, 0.3])
+            ax.imshow(Xt[j], cmap="gray", vmin=0, vmax=1)
+            ax.set_xticks([])
+            ax.set_yticks([])
+            ok = (p[j] > 0.5) == bool(yt[j])
+            ax.set_title(f"{'EB' if yt[j] else 'not'}: {p[j]:.2f}", fontsize=8, color=GOOD if ok else WARN)
+        fig.text(0.02, 0.84, "new patches it never saw: P(EB)", fontsize=8.5, color=FG)
+        la = fig.add_axes([0.5, 0.16, 0.22, 0.62])
+        la.plot(range(1, len(losses) + 1), losses, "o-", color=ACCENT, ms=3, label="loss")
+        la.plot(range(1, len(accs) + 1), accs, "s-", color=GOOD, ms=3, label="accuracy")
+        la.set_xlim(0.5, E + 0.5)
+        la.set_ylim(0, 1.05)
+        la.set_xlabel("epoch (one pass over all patches)", fontsize=8)
+        la.legend(fontsize=7, loc="center right", frameon=False)
+        la.set_title("loss down, accuracy up", fontsize=8.5)
+        for j in range(16):
+            ax = fig.add_axes([0.76 + (j % 4) * 0.055, 0.6 - (j // 4) * 0.13, 0.05, 0.1])
+            ax.imshow(w[j], cmap="RdBu_r", vmin=-0.6, vmax=0.6)
+            ax.set_xticks([])
+            ax.set_yticks([])
+        fig.text(0.76, 0.76, "first-layer filters\n(what it learned to look for)", fontsize=8, color=FG)
+        fig.suptitle(f"Training the CNN: epoch {epoch} of {E}", fontsize=11)
+        frames.append(_frame(fig))
+
+    # last: the trained model slides over a whole image
+    img, ebs = _synthetic_cell()
+    H, S = img.shape[0], 10
+    pad = np.pad(img, 25, mode="constant", constant_values=float(np.median(img)))
+    cs = list(range(0, H, S))
+    win = np.stack([pad[r:r + 50, c:c + 50] for r in cs for c in cs]).astype(np.float32)
+    with torch.no_grad():
+        heat = torch.softmax(model(norm(win)), 1)[:, 1].numpy().reshape(len(cs), len(cs))
+    for reveal in (False, True):
+        fig = plt.figure(figsize=(7.2, 3.6))
+        a = fig.add_axes([0.04, 0.12, 0.4, 0.74])
+        a.imshow(img, cmap="gray", vmin=0, vmax=1)
+        a.set_title("a whole image", fontsize=9)
+        a.axis("off")
+        b = fig.add_axes([0.52, 0.12, 0.4, 0.74])
+        b.imshow(img, cmap="gray", vmin=0, vmax=1)
+        if reveal:
+            b.imshow(np.ma.masked_less(heat, 0.5), cmap="inferno", alpha=0.75, vmin=0, vmax=1, extent=(-S / 2, H - S / 2, H - S / 2, -S / 2))
+            for x, y_ in ebs:
+                b.add_patch(Circle((x, y_), 9, fill=False, ec=GOOD, lw=1.2))
+        b.set_title("P(EB) at every window position" if reveal else "the trained CNN slides over it ...", fontsize=9)
+        b.axis("off")
+        fig.text(0.5, 0.02, "bright = likely EB, green circles = real EBs. It misses the EB touching the macronucleus:\n"
+                 "review its suggestions, add examples like that one, and train again" if reveal else "",
+                 ha="center", fontsize=8.5, color=GOOD if reveal else FG)
+        fig.suptitle("After training: finding EBs in a new image", fontsize=11)
+        frames.append(_frame(fig))
+    _save(frames, "training.gif", ms=900, hold_last=2, colors=128)
+
+
+# ------------------------------------------------------------------------------------------------ U-Net
+def unet():
+    """CNN2 (U-Net) drawn as dots: each dot is a pixel or a neuron; layers light up one after another.
+    Hidden layers use ReLU, the last one a sigmoid that turns each pixel into a probability of 'EB'."""
+    from scipy import ndimage as ndi
+
+    N = 12
+    yy, xx = np.mgrid[:N, :N]
+    rng = np.random.default_rng(1)
+    box = np.clip(0.08 + 0.06 * rng.standard_normal((N, N)) + np.exp(-(((xx - 6.2) / 2.4) ** 2 + ((yy - 5.6) / 2.0) ** 2) * 1.5), 0, 1)
+    box[1:4, 9:12] += 0.35  # a bit of a neighbouring macronucleus in the corner
+    box = np.clip(box, 0, 1)
+    sm = ndi.gaussian_filter(box, 0.8)
+    enc = np.maximum(0, sm.reshape(6, 2, 6, 2).max((1, 3)) - 0.3)  # conv + ReLU + pool
+    bott = np.maximum(0, ndi.gaussian_filter(enc, 0.7).reshape(3, 2, 3, 2).mean((1, 3)) - 0.1)
+    dec = np.maximum(0, np.kron(bott, np.ones((2, 2))) * 1.2 + 0.4 * enc - 0.15)  # up + skip
+    logit = 9 * (np.kron(dec / dec.max(), np.ones((2, 2))) * 0.6 + 0.4 * sm / sm.max() - 0.45)
+    prob = 1 / (1 + np.exp(-logit))
+    truth = np.hypot((xx - 6.2) / 2.6, (yy - 5.6) / 2.2) < 1
+    # layer: (name, values, centre x, grid width in figure units)
+    L = [("input pixels\n(EB box)", box, 0.08, 0.12), ("encoder\nconv + ReLU", enc / enc.max(), 0.255, 0.08),
+         ("bottleneck", bott / bott.max(), 0.39, 0.05), ("decoder\nup + skip", dec / dec.max(), 0.525, 0.08),
+         ("output\nbefore sigmoid", (logit - logit.min()) / np.ptp(logit), 0.69, 0.12),
+         ("mask\nsigmoid > 0.5", prob, 0.88, 0.12)]
+    yc = 0.6
+
+    def pos(li, i, j):
+        name, v, cx, w = L[li]
+        n = v.shape[0]
+        step = w / max(n - 1, 1)
+        return cx - w / 2 + j * step, yc + w / 2 * 1.9 - i * step * 1.9
+
+    steps = []  # (layer lit, focus dot in that layer or None, caption)
+    steps.append((0, None, "Each dot is one pixel of the EB box: bright = on, dark = off"))
+    steps.append((1, (1, 2), "A neuron adds up a 3x3 patch of dots below, each times a learned weight ..."))
+    steps.append((1, (2, 3), "... then ReLU: negative sums become 0 (off), positive ones pass (on)"))
+    steps.append((2, (1, 1), "Pooling squeezes the image: fewer dots, each seeing a bigger area (finds the EB)"))
+    steps.append((3, (2, 3), "The decoder grows it back; skip connections (dashed) bring back fine edges"))
+    steps.append((4, (5, 6), "The last layer gives each pixel a score from -∞ to +∞"))
+    steps.append((5, (5, 6), "Sigmoid turns the score into a probability 0..1; above 0.5 the pixel is EB"))
+    steps.append((5, None, "Training: compare with FIJIDTAcc's mask (outline), nudge every weight, repeat"))
+    frames = []
+    for k, (lit, focus, cap) in enumerate(steps):
+        fig = plt.figure(figsize=(7.2, 4.0))
+        bg = fig.add_axes([0, 0, 1, 1])
+        bg.set_xlim(0, 1)
+        bg.set_ylim(0, 1)
+        bg.axis("off")
+        for li, (name, v, cx, w) in enumerate(L):
+            n = v.shape[0]
+            on = li <= lit
+            pts = [(pos(li, i, j), v[i, j]) for i in range(n) for j in range(n)]
+            xs = [p[0][0] for p in pts]
+            ys = [p[0][1] for p in pts]
+            if li == 5:
+                cols = [(GOOD if val > 0.5 else "#30343c") for _, val in pts] if on else ["#30343c"] * len(pts)
+            else:
+                cmap = plt.get_cmap("magma" if li == 4 else "gray" if li == 0 else "viridis")
+                cols = [cmap(0.15 + 0.85 * val) if on else "#30343c" for _, val in pts]
+            size = {12: 16, 6: 34, 3: 60}[n]
+            bg.scatter(xs, ys, s=size, c=cols, edgecolors="#555", linewidths=0.3)
+            if li == 5 and k == len(steps) - 1:
+                for i in range(n):
+                    for j in range(n):
+                        if truth[i, j]:
+                            for di, dj in ((0, 1), (1, 0), (0, -1), (-1, 0)):
+                                ii, jj = i + di, j + dj
+                                if not (0 <= ii < n and 0 <= jj < n) or not truth[ii, jj]:
+                                    x0, y0 = pos(li, i, j)
+                                    st = w / (n - 1)
+                                    hx, hy = st / 2, st * 0.95
+                                    if di:
+                                        bg.plot([x0 - hx, x0 + hx], [y0 - di * hy] * 2, color=WARN, lw=1.2)
+                                    else:
+                                        bg.plot([x0 + dj * hx] * 2, [y0 - hy, y0 + hy], color=WARN, lw=1.2)
+            bg.text(cx, yc - w / 2 * 1.9 - 0.06, name, ha="center", va="top", fontsize=7.5,
+                    color=FG if on else "#777")
+        # skip connections
+        for a_, b_ in ((0, 4), (1, 3)):
+            xa, xb = L[a_][2], L[b_][2]
+            top = yc + L[0][3] / 2 * 1.9 + (0.07 if a_ == 0 else 0.03)
+            bg.plot([xa, xa, xb, xb], [top - 0.02, top, top, top - 0.02], color=WARN if lit >= b_ else "#555",
+                    lw=1, ls="--")
+        # connections from the receptive field below to the focus neuron
+        if focus is not None:
+            i, j = focus
+            src = lit - 1
+            ns = L[src][1].shape[0]
+            n = L[lit][1].shape[0]
+            if lit == 5:
+                src, ns = 4, n
+                pairs = [(i, j)]
+            else:
+                f = ns / n
+                ci, cj = int((i + 0.5) * f), int((j + 0.5) * f)
+                pairs = [(a, b) for a in range(ci - 1, ci + 2) for b in range(cj - 1, cj + 2)
+                         if 0 <= a < ns and 0 <= b < ns]
+            x1, y1 = pos(lit, i, j)
+            for a, b in pairs:
+                x0, y0 = pos(src, a, b)
+                bg.plot([x0, x1], [y0, y1], color=ACCENT, lw=0.7, alpha=0.8)
+                bg.scatter([x0], [y0], s=40, facecolors="none", edgecolors=ACCENT, linewidths=1)
+            bg.scatter([x1], [y1], s=90, facecolors="none", edgecolors="white", linewidths=1.5)
+        # activation function inset
+        if 1 <= lit <= 3 and focus is not None:
+            ax = fig.add_axes([0.08, 0.06, 0.15, 0.15])
+            z = np.linspace(-3, 3, 50)
+            ax.plot(z, np.maximum(0, z), color=ACCENT)
+            ax.set_title("ReLU: max(0, sum)", fontsize=8)
+            ax.set_xticks([0])
+            ax.set_yticks([0])
+        if lit >= 5 or (lit == 4 and focus is not None):
+            ax = fig.add_axes([0.08, 0.06, 0.15, 0.15])
+            z = np.linspace(-6, 6, 80)
+            ax.plot(z, 1 / (1 + np.exp(-z)), color=GOOD)
+            ax.axhline(0.5, color="#888", ls=":", lw=0.8)
+            if focus is not None:
+                zz = float(np.clip(logit[focus], -6, 6))
+                ax.plot([zz], [1 / (1 + np.exp(-zz))], "o", color=WARN, ms=5)
+            ax.set_title("sigmoid: 1 / (1 + e^-score)", fontsize=8)
+            ax.set_xticks([0])
+            ax.set_yticks([0, 0.5, 1])
+            ax.tick_params(labelsize=7)
+        if lit == 5:
+            fig.text(0.28, 0.1, "CNN1 ends the same way but with softmax over 2 classes\n"
+                     "(EB / not EB) for the whole patch instead of one value per pixel", fontsize=7.5, color="#aaa")
+        bg.text(0.5, 0.33, cap, ha="center", fontsize=9, color=GOOD if lit == 5 else FG)
+        fig.suptitle("CNN2 (U-Net) as dots: pixels in, a mask out", fontsize=11.5)
+        frames.append(_frame(fig))
+    _save(frames, "unet.gif", ms=1900, hold_last=1)
+
+
+if __name__ == "__main__":
+    which = sys.argv[1:] or ["fluorescence", "magnification", "pixel_size", "numerical_aperture", "circularity", "filters", "pipeline", "cnn", "slices",
+                             "psf", "training", "unet"]
+    for name in which:
+        globals()[name]()

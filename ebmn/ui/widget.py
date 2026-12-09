@@ -18,7 +18,7 @@ import numpy as np
 import pandas as pd
 from qtpy.QtWidgets import (
     QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QGroupBox, QHBoxLayout, QLabel,
-    QLineEdit, QListWidget, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox,
+    QAbstractItemView, QLineEdit, QListWidget, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 from qtpy.QtCore import QObject, Qt, QTimer, Signal
@@ -28,7 +28,9 @@ from ..jobs import Cancelled
 from ..psf import IMMERSION, PSFSettings
 from ..workspace import Workspace
 from ..config import CONFIG_DIR, DEFAULTS, PARTS, choices, compose
+from ..groups import Groups
 from . import convert
+from .help import HelpDialog, LearnWindow, tooltip
 
 MARKS = "EB marks"
 CANDIDATES = "CNN candidates"
@@ -40,11 +42,60 @@ OUTPUT_FOLDER = "ebmn_output"   # default workspace name, inside the data folder
 LAZY_GB = 1.0                   # DAPI channels bigger than this are read slice by slice
 PANEL_WIDTH = 480               # px; the dock is never narrower than this
 UNDO_LIMIT = 200                # mark edits kept for Ctrl+Z
+CHANNEL_COLORS = ["green", "magenta", "yellow", "red", "cyan", "blue"]  # other channels, in order
+LUTS = ["gray", "fire", "HiLo", "ice", "inferno", "magma", "viridis", "turbo", "green", "magenta", "cyan",
+        "yellow", "red", "blue", "I Orange", "I Purple", "I Forest", "I Blue", "I Bordeaux"]
 STATUS_MARK = {"new": "○", "candidates": "◔", "reviewed": "◑", "measured": "●", "in_training": "★"}
 
 
 class _JobSignals(QObject):
     progress = Signal(int, int)  # emitted from the worker thread, handled in the Qt thread
+
+
+class InfoRow(QWidget):
+    """One image or objective property: "known: 0.1705 µm (from the file) · change" or
+    "unknown: set". The link opens an editor next to it."""
+
+    def __init__(self, editor, unit: str = "", on_done=None):
+        super().__init__()
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.unit = unit
+        self.label = QLabel()
+        self.label.setTextFormat(Qt.RichText)
+        self.label.linkActivated.connect(self.edit)
+        self.editor = editor
+        self.ok = QPushButton("OK")
+        self.ok.setMaximumWidth(48)
+        self.ok.clicked.connect(self.finish)
+        self.on_done = on_done
+        lay.addWidget(self.label, 1)
+        lay.addWidget(editor)
+        lay.addWidget(self.ok)
+        editor.hide()
+        self.ok.hide()
+        self.known = False
+
+    def set_state(self, value, source: str = ""):
+        """``value`` None: unknown."""
+        self.known = value is not None
+        link = '<a href="set" style="color:#6ab0ff">{}</a>'
+        if value is None:
+            self.label.setText('<b style="color:#f0a030">unknown:</b> ' + link.format("set"))
+        else:
+            src = f" <span style='color:gray'>({source})</span>" if source else ""
+            self.label.setText(f"<b>known:</b> {value}{self.unit}{src} · " + link.format("change"))
+
+    def edit(self, *_):
+        self.editor.show()
+        self.ok.show()
+        self.editor.setFocus()
+
+    def finish(self):
+        self.editor.hide()
+        self.ok.hide()
+        if self.on_done is not None:
+            self.on_done(self.editor.value())
 
 
 class EBMNWidget(QWidget):
@@ -71,6 +122,9 @@ class EBMNWidget(QWidget):
         self._job_timer = QTimer(self)
         self._job_timer.timeout.connect(self._job_tick)
         self.result_variant = "raw"
+        self.calib: dict = {}       # pixel_um / z_um -> (value or None, where it came from)
+        self.groups: Groups | None = None
+        self.compare_window = None
 
         # Everything sits in a scroll area, so a short screen scrolls the panel instead of
         # squeezing napari's canvas (which hid its slice slider).
@@ -100,9 +154,13 @@ class EBMNWidget(QWidget):
         outer.addWidget(scroll)
         self.setMinimumWidth(PANEL_WIDTH)
         lay = QVBoxLayout(inner)
+        self.learn_btn = QPushButton("Learn: how it works (animations)…")
+        self.learn_btn.setToolTip(tooltip("learn"))
+        self.learn_btn.clicked.connect(self.open_learn)
+        lay.addWidget(self.learn_btn)
 
         # --- settings
-        box = QGroupBox("Settings")
+        box = self._box("Settings", "body")
         form = QFormLayout(box)
         # three independent choices (configs/bodies, objectives, microscopes)
         self.part_boxes = {}
@@ -112,29 +170,83 @@ class EBMNWidget(QWidget):
                 box_.addItem(text, name)
             box_.setCurrentIndex(max(box_.findData(DEFAULTS[part]), 0))
             box_.currentIndexChanged.connect(self._config_changed)
-            form.addRow(label, box_)
+            form.addRow(self._label(label, part), box_)
             self.part_boxes[part] = box_
         self.body, self.objective, self.microscope = (self.part_boxes[p] for p in PARTS)
         self.channel = QSpinBox(minimum=1, maximum=8)
-        form.addRow("DAPI channel", self.channel)
+        form.addRow(self._label("DAPI channel", "channel"), self.channel)
         self.channel.valueChanged.connect(self._channel_changed)
-        self.weights = self._path_row(form, "CNN weights", "Model weights (*.pth *.pt)")
-        self.fiji = self._path_row(form, "Fiji launcher", "Fiji (*)")
+        self.weights = self._path_row(form, self._label("CNN weights", "weights"), "Model weights (*.pth *.pt)")
+        self.fiji = self._path_row(form, self._label("Fiji launcher", "fiji"), "Fiji (*)")
         self.fiji.setText(os.environ.get("FIJI_EXE", ""))
-        self.training_csv = self._path_row(form, "Training set", "CSV (*.csv)")
+        self.training_csv = self._path_row(form, self._label("Training set", "training_set"), "CSV (*.csv)")
         self.training_csv.setText(str(DEFAULT_TRAINING))
         lay.addWidget(box)
 
-        # --- point spread function / deconvolution
-        box = QGroupBox("PSF / deconvolution (optional)")
+        # --- what is known about the image and objective: from the file, set by the user, or unknown
+        box = self._box("Image info", "pixel_size")
         form = QFormLayout(box)
-        self.psf_na = QDoubleSpinBox(minimum=0.0, maximum=1.7, singleStep=0.05, decimals=2)
+        self.pixel_edit = QDoubleSpinBox(minimum=0.0, maximum=100.0, singleStep=0.01, decimals=4, suffix=" µm")
+        self.pixel_edit.setSpecialValueText("forget")
+        self.pixel_row = InfoRow(self.pixel_edit, " µm", lambda v: self.set_calibration("pixel_um", v))
+        form.addRow(self._label("Pixel size", "pixel_size"), self.pixel_row)
+        self.z_edit = QDoubleSpinBox(minimum=0.0, maximum=100.0, singleStep=0.1, decimals=3, suffix=" µm")
+        self.z_edit.setSpecialValueText("forget")
+        self.z_row = InfoRow(self.z_edit, " µm", lambda v: self.set_calibration("z_um", v))
+        form.addRow(self._label("Z step", "z_step"), self.z_row)
+        self.psf_na = QDoubleSpinBox(minimum=0.0, maximum=1.7, singleStep=0.01, decimals=2)
         self.psf_na.setSpecialValueText("not set")
-        form.addRow("Objective NA", self.psf_na)
+        self.na_row = InfoRow(self.psf_na, "", lambda _v: self._show_info())
+        form.addRow(self._label("Objective NA", "na"), self.na_row)
         self.psf_immersion = QComboBox()
         self.psf_immersion.addItems(list(IMMERSION))
         self.psf_immersion.setCurrentText("oil")
-        form.addRow("Immersion", self.psf_immersion)
+        form.addRow(self._label("Immersion", "immersion"), self.psf_immersion)
+        lay.addWidget(box)
+
+        # --- point spread function / deconvolution
+        # --- filters: what the CNN sees (preprocessing), shown as layers; optional settings for new models
+        box = self._box("Filters (what the CNN sees)", "filters")
+        form = QFormLayout(box)
+        self.f_tophat = QCheckBox("Top-hat")
+        self.f_tophat_size = QSpinBox(minimum=3, maximum=101, singleStep=2, suffix=" px")
+        self.f_dog = QCheckBox("Difference of Gaussians")
+        self.f_dog_s1 = QDoubleSpinBox(minimum=0.3, maximum=20, singleStep=0.5, decimals=1, prefix="σ1 ")
+        self.f_dog_s2 = QDoubleSpinBox(minimum=0.5, maximum=50, singleStep=0.5, decimals=1, prefix="σ2 ")
+        self.f_clahe = QCheckBox("CLAHE")
+        self.f_clahe_clip = QDoubleSpinBox(minimum=0.5, maximum=40, singleStep=0.5, decimals=1, prefix="clip ")
+        self.f_gauss = QCheckBox("Gaussian blur")
+        self.f_gauss_sigma = QDoubleSpinBox(minimum=0.1, maximum=10, singleStep=0.1, decimals=1, prefix="σ ")
+        for check, *params in ((self.f_tophat, self.f_tophat_size), (self.f_dog, self.f_dog_s1, self.f_dog_s2),
+                               (self.f_clahe, self.f_clahe_clip), (self.f_gauss, self.f_gauss_sigma)):
+            row = QHBoxLayout()
+            for w in params:
+                row.addWidget(w)
+            form.addRow(check, row)
+        row = QHBoxLayout()
+        self.f_extra = QComboBox()
+        for text, key in (("none", None), ("median", "median"), ("Laplacian of Gaussian (round spots)", "log")):
+            self.f_extra.addItem(text, key)
+        self.f_extra_size = QDoubleSpinBox(minimum=0.5, maximum=25, value=2.0, singleStep=0.5, decimals=1, suffix=" px")
+        row.addWidget(self.f_extra, 1)
+        self.f_extra_size.setMinimumWidth(90)
+        row.addWidget(self.f_extra_size)
+        form.addRow(self._label("Look-only filter", "filters"), row)
+        row = QHBoxLayout()
+        self._button(row, "Show filtered", lambda: self.show_filtered(steps=False))
+        self._button(row, "Show each step", lambda: self.show_filtered(steps=True))
+        self.f_for_training = QCheckBox("Use for new CNN training")
+        row.addWidget(self.f_for_training)
+        form.addRow(row)
+        self._set_filters((self._base_preprocess()))
+        for w in (self.f_tophat, self.f_dog, self.f_clahe, self.f_gauss, self.f_for_training):
+            w.toggled.connect(self._filters_changed)
+        for w in (self.f_tophat_size, self.f_dog_s1, self.f_dog_s2, self.f_clahe_clip, self.f_gauss_sigma):
+            w.valueChanged.connect(self._filters_changed)
+        lay.addWidget(box)
+
+        box = self._box("PSF / deconvolution (optional)", "psf")
+        form = QFormLayout(box)
         self.psf_emission = QSpinBox(minimum=350, maximum=800, value=461, suffix=" nm")
         form.addRow("Emission", self.psf_emission)
         self.psf_iter = QSpinBox(minimum=1, maximum=200, value=20)
@@ -156,7 +268,7 @@ class EBMNWidget(QWidget):
         lay.addWidget(box)
 
         # --- what is written to disk besides marks and result tables
-        box = QGroupBox("Saving")
+        box = self._box("Saving", "saving")
         vb = QVBoxLayout(box)
         self.keep_decon = QCheckBox("Keep deconvolved stacks on disk (about one channel's size each)")
         self.keep_fiji_images = QCheckBox("Keep FIJIDTAcc's EB images (needed later for U-Net training)")
@@ -166,15 +278,26 @@ class EBMNWidget(QWidget):
         lay.addWidget(box)
 
         # --- data and outputs
-        box = QGroupBox("Data")
+        box = self._box("Data", "data_folder")
         form = QFormLayout(box)
-        self.data_dir = self._dir_row(form, "Data folder", self.open_folder)
-        self.workspace_dir = self._dir_row(form, "Save outputs in", self.set_workspace)
+        self.data_dir = self._dir_row(form, self._label("Data folder", "data_folder"), self.open_folder)
+        self.workspace_dir = self._dir_row(form, self._label("Save outputs in", "outputs"), self.set_workspace)
         self.recursive = QCheckBox("Include subfolders")
         self.recursive.setChecked(True)
-        form.addRow("", self.recursive)
+        row = QHBoxLayout()
+        row.addWidget(self.recursive)
+        self._button(row, "Add another folder…", self.add_folder)
+        form.addRow(row)
+        self.list_filter = QLineEdit()
+        self.list_filter.setPlaceholderText("Filter: part of a name, a status (measured) or a group (N2KO)")
+        self.list_filter.setClearButtonEnabled(True)
+        self.list_filter.textChanged.connect(self._apply_filter)
+        form.addRow(self.list_filter)
         self.image_list = QListWidget()
+        self.image_list.setToolTip(tooltip("image_list"))
+        self.list_filter.setToolTip(tooltip("filter"))
         self.image_list.setMinimumHeight(150)
+        self.image_list.setSelectionMode(QAbstractItemView.ExtendedSelection)  # Ctrl/Shift-click to group
         self.image_list.currentRowChanged.connect(self._pick_image)
         form.addRow(self.image_list)
         row = QHBoxLayout()
@@ -182,10 +305,34 @@ class EBMNWidget(QWidget):
         self._button(row, "Next ▶", lambda: self.step_image(1))
         self._button(row, "Package outputs (.zip)", self.package)
         form.addRow(row)
+        row = QHBoxLayout()
+        self.batch_scope = QComboBox()
+        self.batch_scope.addItem("Selected images", "selected")
+        self.batch_scope.addItem("All images shown", "shown")
+        row.addWidget(self.batch_scope)
+        self.batch_detect_btn = self._button(row, "Find candidates", self.batch_detect)
+        self.batch_measure_btn = self._button(row, "Measure reviewed", self.batch_measure)
+        form.addRow(self._label("Batch", "batch"), row)
+        lay.addWidget(box)
+
+        # --- groups (strains, conditions, working sets) and groups of groups
+        box = self._box("Groups (strains, working sets)", "groups")
+        vb = QVBoxLayout(box)
+        self.group_label = QLabel("This image is in: –")
+        self.group_label.setWordWrap(True)
+        vb.addWidget(self.group_label)
+        row = QHBoxLayout()
+        self.group_pick = QComboBox()
+        self.group_pick.setEditable(True)
+        self.group_pick.lineEdit().setPlaceholderText("group, e.g. WT or WT/replicate 1")
+        row.addWidget(self.group_pick, 1)
+        self._button(row, "Add selected images", self.add_to_group)
+        vb.addLayout(row)
+        self._button(vb, "Compare groups…", self.open_compare)
         lay.addWidget(box)
 
         # --- view: always-visible slice slider, 2D/3D, reset, undo
-        box = QGroupBox("View")
+        box = self._box("View", "view")
         vlay = QVBoxLayout(box)
         row = QHBoxLayout()
         row.addWidget(QLabel("Slice"))
@@ -204,7 +351,25 @@ class EBMNWidget(QWidget):
         self.undo_btn = self._button(row, "Undo (Ctrl+Z)", self.undo)
         self.redo_btn = self._button(row, "Redo (Ctrl+Y)", self.redo)
         vlay.addLayout(row)
+        row = QHBoxLayout()
+        self.other_channels_btn = QPushButton("Load other channels")
+        self.other_channels_btn.setCheckable(True)
+        self.other_channels_btn.setToolTip(tooltip("channels"))
+        self.other_channels_btn.toggled.connect(self.show_other_channels)
+        row.addWidget(self.other_channels_btn)
+        row.addWidget(self._label("Color (LUT)", "lut"))
+        self.lut_layer = QComboBox()
+        self.lut_layer.setMinimumWidth(110)
+        self.lut_layer.currentIndexChanged.connect(self._lut_layer_picked)
+        row.addWidget(self.lut_layer, 1)
+        self.lut = QComboBox()
+        self.lut.addItems(LUTS)
+        self.lut.currentTextChanged.connect(self.set_lut)
+        row.addWidget(self.lut)
+        vlay.addLayout(row)
         lay.addWidget(box)
+        self.viewer.layers.events.inserted.connect(self._refresh_lut_layers)
+        self.viewer.layers.events.removed.connect(self._refresh_lut_layers)
         self.viewer.dims.events.current_step.connect(self._sync_slider)
         self.viewer.dims.events.ndisplay.connect(self._sync_slider)
         for key, slot in (("Control-Z", self.undo), ("Control-Shift-Z", self.redo), ("Control-Y", self.redo)):
@@ -212,9 +377,12 @@ class EBMNWidget(QWidget):
 
         # --- workflow buttons
         self.open_btn = self._button(lay, "1. Open one stack…", self.open_stack)
-        self.detect_btn = self._button(lay, "2. Find candidates (CNN)", self.detect)
         row = QHBoxLayout()
-        row.addWidget(QLabel("Min confidence"))
+        self.detect_btn = self._button(row, "2. Find candidates (CNN)", self.detect)
+        row.addWidget(self._info("detect", "Find candidates (CNN)"))
+        lay.addLayout(row)
+        row = QHBoxLayout()
+        row.addWidget(self._label("Min confidence", "min_conf"))
         self.min_conf = QDoubleSpinBox(minimum=0.0, maximum=1.0, singleStep=0.05, value=0.5)
         self.min_conf.valueChanged.connect(self._filter_candidates)
         row.addWidget(self.min_conf)
@@ -223,15 +391,25 @@ class EBMNWidget(QWidget):
         row.addWidget(self.accept_btn)
         lay.addLayout(row)
         lay.addWidget(QLabel("3. Review: add/delete points on the 'EB marks' layer (on each EB's slice)."))
-        self.measure_btn = self._button(lay, "4. Measure with FIJIDTAcc", self.measure)
+        row = QHBoxLayout()
+        self.measure_btn = self._button(row, "4. Measure with FIJIDTAcc", self.measure)
+        row.addWidget(self._info("measure", "Measure with FIJIDTAcc"))
+        lay.addLayout(row)
         row = QHBoxLayout()
         self._button(row, "Save premarked TIFF…", self.save_premarked)
         self._button(row, "Export marks CSV…", self.export_marks)
         self._button(row, "Export results CSV…", self.export_results)
         lay.addLayout(row)
+        row = QHBoxLayout()
+        self.eb_boxes_btn = self._button(row, "Show EB boxes, stacks and masks", self.show_eb_boxes)
+        row.addWidget(self._info("eb_boxes", "EB boxes, stacks and masks"))
+        lay.addLayout(row)
 
         # --- teach the CNN
-        self.add_train_btn = self._button(lay, "5. Add this image to the training set", self.add_to_training)
+        row = QHBoxLayout()
+        self.add_train_btn = self._button(row, "5. Add this image to the training set", self.add_to_training)
+        row.addWidget(self._info("train", "Teaching the CNN"))
+        lay.addLayout(row)
         row = QHBoxLayout()
         row.addWidget(QLabel("Epochs"))
         self.epochs = QSpinBox(minimum=1, maximum=500, value=30)
@@ -250,7 +428,12 @@ class EBMNWidget(QWidget):
         self.table.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         lay.addWidget(self.table, 1)
 
+        for w, key in ((self.detect_btn, "detect"), (self.measure_btn, "measure"), (self.add_train_btn, "train"),
+                       (self.train_btn, "train"), (self.min_conf, "min_conf"), (self.batch_detect_btn, "batch"),
+                       (self.batch_measure_btn, "batch"), (self.decon_btn, "psf"), (self.group_pick, "groups")):
+            w.setToolTip(tooltip(key))
         self._config_changed()
+        self._show_info()
 
     # ------------------------------------------------------------------ helpers
     def _button(self, layout, text, slot):
@@ -258,6 +441,47 @@ class EBMNWidget(QWidget):
         b.clicked.connect(slot)
         layout.addWidget(b)
         return b
+
+    # ------------------------------------------------------------------ help: tooltips and ⓘ windows
+    def _label(self, text: str, key: str) -> QLabel:
+        """A form label with an ⓘ link: hover for a short tip, click for the explanation (and animation)."""
+        lab = QLabel(f'{text} <a href="{key}" style="color:#6ab0ff; text-decoration:none">ⓘ</a>')
+        lab.setTextFormat(Qt.RichText)
+        lab.setToolTip(tooltip(key))
+        lab.linkActivated.connect(lambda _k, k=key, t=text: self.show_help(k, t))
+        return lab
+
+    def _info(self, key: str, title: str) -> QPushButton:
+        b = QPushButton("ⓘ")
+        b.setMaximumWidth(30)
+        b.setToolTip(tooltip(key))
+        b.clicked.connect(lambda: self.show_help(key, title))
+        return b
+
+    def _box(self, title: str, key: str) -> QGroupBox:
+        box = QGroupBox(title)
+        box.setToolTip(tooltip(key))
+        return box
+
+    def open_learn(self, topic: int = 0):
+        """The gallery of every explainer animation."""
+        win = LearnWindow(self)
+        try:  # match napari's theme, as the Compare window does
+            from napari.qt import get_stylesheet
+
+            win.setStyleSheet(get_stylesheet(str(self.viewer.theme)))
+        except Exception:  # noqa: BLE001
+            pass
+        win.show_topic(topic)
+        win.show()
+        self._learn_window = win
+        return win
+
+    def show_help(self, key: str, title: str):
+        dlg = HelpDialog(key, title, self)
+        dlg.show()
+        self._help_dialog = dlg  # keep a reference while it is open
+        return dlg
 
     def _path_row(self, form, label, filt):
         edit = QLineEdit()
@@ -314,11 +538,8 @@ class EBMNWidget(QWidget):
         if w:
             w = Path(w)
             self.weights.setText(str(w if w.is_absolute() else CONFIG_DIR.parent / w))
-        if self.cfg.get("psf"):
-            ps = PSFSettings.from_dict(self.cfg["psf"])
-            if self.psf_bead.text():
-                ps.bead_psf = self.psf_bead.text()  # keep a measured bead PSF the user picked
-            self._apply_psf(ps)
+        if first and self.cfg.get("psf"):  # later the PSF fields (NA, immersion, ...) are the user's
+            self._apply_psf(PSFSettings.from_dict(self.cfg["psf"]))
         if getattr(self, "ws", None) is not None:
             self.ws.save_settings(uses=self.uses(), config=self.settings_name())
             self._psf_changed()
@@ -362,12 +583,45 @@ class EBMNWidget(QWidget):
         self.data_dir.setText(str(folder))
         chosen = self.ws is not None and not self._auto_ws and self.ws.data_dir in (None, folder.resolve())
         self.set_workspace(str(self.ws.root) if chosen else str(folder / OUTPUT_FOLDER))
-        self.images = stack.list_images(folder, self.recursive.isChecked())
-        self.ws.register(self.images)
-        self._refresh_list()
-        self._say(f"{len(self.images)} stacks in {folder}. Outputs go to {self.ws.root}.")
+        self._list_all_images()
+        extra = f" and {len(self.ws.extra_data_dirs)} more folder(s)" if self.ws.extra_data_dirs else ""
+        self._say(f"{len(self.images)} stacks in {folder}{extra}. Outputs go to {self.ws.root}.")
         if self.images:
             self.image_list.setCurrentRow(0)
+
+    def add_folder(self, folder: str | None = None):
+        """Take images from another folder as well (same outputs, same groups)."""
+        if self.ws is None or self.ws.data_dir is None:
+            return self.open_folder(folder)
+        if not folder:
+            folder = QFileDialog.getExistingDirectory(self, "Another data folder (stays unchanged)", self.data_dir.text())
+            if not folder:
+                return
+        self.ws.add_data_dir(folder)
+        n = len(self.images)
+        self._list_all_images()
+        self._say(f"Added {len(self.images) - n} stacks from {folder}; {len(self.images)} in all.")
+
+    def _list_all_images(self):
+        """Every stack in the data folder(s); new ones are registered and grouped by the name rules."""
+        seen, images = set(), []
+        for d in self.ws.data_dirs:
+            if d.exists():
+                for p in stack.list_images(d, self.recursive.isChecked()):
+                    if p.resolve() not in seen:
+                        seen.add(p.resolve())
+                        images.append(p)
+        self.images = images
+        known = set(self.ws.manifest()["image_id"])
+        self.ws.register(self.images)
+        new = [self.ws.image_id(p) for p in self.images if self.ws.image_id(p) not in known]
+        if new and self.groups is not None and self.groups.rules:
+            before = set(self.groups.children(None))
+            self.groups.apply_rules(new)
+            for top in set(self.groups.children(None)) - before:  # a new strain: ticked for comparing
+                self.groups.hold(top)
+            self._groups_changed()
+        self._refresh_list()
 
     def set_workspace(self, folder: str | None = None, auto: bool = False):
         """Folder for all outputs (one subfolder per image). Default: ``ebmn_output`` in the data folder."""
@@ -385,11 +639,18 @@ class EBMNWidget(QWidget):
         else:
             self.ws.save_settings(uses=self.uses(), config=self.settings_name())
         self.workspace_dir.setText(str(self.ws.root))
+        self.groups = Groups(self.ws.root)
+        self._groups_changed()
         if self.training_csv.text() in old:  # keep a training set the user picked themselves
             self.training_csv.setText(str(self.ws.training_csv))
         if saved_psf:
             self._apply_psf(PSFSettings.from_dict(saved_psf))
             self._psf_changed()
+        if self.ws.settings.get("filters"):
+            self._set_filters(self.ws.settings["filters"].get("preprocess", self._base_preprocess()))
+            self.f_for_training.blockSignals(True)
+            self.f_for_training.setChecked(bool(self.ws.settings["filters"].get("for_training")))
+            self.f_for_training.blockSignals(False)
         saving = self.ws.settings.get("saving", {})
         for c, key in ((self.keep_decon, "deconvolved_stacks"), (self.keep_fiji_images, "fijidtacc_images")):
             c.blockSignals(True)
@@ -408,15 +669,32 @@ class EBMNWidget(QWidget):
         if self.ws is not None:
             m = self.ws.manifest()
             status = dict(zip(m["image_id"], m["status"]))
-        current = self.image_list.currentRow()
+        groups_of = {}
+        if self.groups is not None:
+            for g, ids in self.groups.members.items():
+                for i in ids:
+                    groups_of.setdefault(i, []).append(g)
         self.image_list.blockSignals(True)
-        self.image_list.clear()
-        for p in self.images:
+        if self.image_list.count() != len(self.images):  # new list; otherwise texts change in place
+            self.image_list.clear()
+            self.image_list.addItems([""] * len(self.images))
+        for row, p in enumerate(self.images):
             iid = self.ws.image_id(p) if self.ws else p.name
             st = status.get(iid, "new")
-            self.image_list.addItem(f"{STATUS_MARK.get(st, '○')} {iid}  ({st})")
-        self.image_list.setCurrentRow(current)
+            gs = groups_of.get(iid)
+            self.image_list.item(row).setText(f"{STATUS_MARK.get(st, '○')} {iid}  ({st})"
+                                              + (f"  [{', '.join(sorted(gs))}]" if gs else ""))
         self.image_list.blockSignals(False)
+        self._apply_filter()
+
+    def _apply_filter(self, *_):
+        words = self.list_filter.text().lower().split()
+        for row in range(self.image_list.count()):
+            text = self.image_list.item(row).text().lower()
+            self.image_list.setRowHidden(row, not all(w in text for w in words))
+
+    def shown_images(self) -> list[Path]:
+        return [p for row, p in enumerate(self.images) if not self.image_list.isRowHidden(row)]
 
     def _pick_image(self, row):
         if 0 <= row < len(self.images) and self.images[row] != self.path:
@@ -424,8 +702,18 @@ class EBMNWidget(QWidget):
             self.load(self.images[row])
 
     def step_image(self, d):
-        if self.images and self._job is None:
-            self.image_list.setCurrentRow(max(0, min(len(self.images) - 1, self.image_list.currentRow() + d)))
+        """Previous / next image among those shown (the filter hides the others)."""
+        if not self.images or self._job is not None:
+            return
+        rows = [r for r in range(len(self.images)) if not self.image_list.isRowHidden(r)]
+        if not rows:
+            return
+        cur = self.image_list.currentRow()
+        later = [r for r in rows if (r > cur if d > 0 else r < cur)]
+        if d == 0:
+            later = [cur] if cur in rows else rows[:1]
+        if later:
+            self.image_list.setCurrentRow(later[0] if d >= 0 else later[-1])
 
     def save_marks(self):
         """Write the current marks to the workspace (also done before switching images)."""
@@ -453,18 +741,23 @@ class EBMNWidget(QWidget):
         self.path = Path(path)
         si = stack.stack_info(self.path)
         self.info = {**si.as_dict(), "n_channels": si.shape[1]}
-        nominal = (self.cfg.get("objective") or {}).get("pixel_um")
-        uncalibrated = str(si.unit).lower() in ("pixel", "pixels", "") and si.pixel_um == 1.0
-        if uncalibrated and nominal:  # no pixel size in the file: use the objective's nominal one
-            self.info.update(pixel_um=float(nominal), pixel_um_y=float(nominal))
+        self._ensure_workspace()
+        self.calib = self._calibration(si)
+        px, z = self.calib["pixel_um"][0], self.calib["z_um"][0]
+        if px:
+            self.info.update(pixel_um=px, pixel_um_y=px if self.calib["pixel_um"][1] != "from the file" else si.pixel_um_y)
+        if z:
+            self.info["z_um"] = z
         for name in [l.name for l in self.viewer.layers]:
             self.viewer.layers.remove(name)
         ch = self.channel.value()
         big = si.gigabytes / si.shape[1] > LAZY_GB
         self.dapi = stack.lazy_dapi(self.path, ch) if big else stack.read_dapi(self.path, ch)
-        self.viewer.add_image(self.dapi, name=f"DAPI ({self.path.name})", scale=self._scale(), colormap="gray",
+        self.viewer.add_image(self.dapi, name=f"DAPI ({self.path.name})", scale=self._scale(),
+                              colormap=self._saved_lut("DAPI", "gray"),
                               contrast_limits=None if not big else _limits(self.dapi))
-        self._ensure_workspace()
+        if self.other_channels_btn.isChecked():
+            self._add_other_channels(big)
         saved = self.ws.load_marks(self.path)
         pts = saved if saved is not None else stack.read_marks(self.path)
         self.viewer.add_points(convert.points_to_layer(pts), name=MARKS, scale=self._scale(), size=12,
@@ -488,13 +781,259 @@ class EBMNWidget(QWidget):
         self._loaded_marks = pts
         self.ws.update(self.path, n_marks=len(pts))
         self._refresh_list()
-        if uncalibrated:
-            self._say(f"{self.path.name} has no pixel size in the file; using "
-                      + (f"the objective's {nominal} µm/px." if nominal else "1 px = 1 µm. Calibrate it in Fiji."))
+        self._show_info()
+        self._groups_changed()
+        if px is None:
+            self._say(f"{self.path.name} has no pixel size in the file: set it under Image info "
+                      "(FIJIDTAcc's sizes and areas are in µm). Shown as 1 px = 1 µm until then.")
             return
         self._say(f"{self.path.name}: {si.shape[0]} slices, {si.shape[1]} channels ({si.gigabytes:.2f} GB, "
                   f"DAPI only loaded{', slice by slice' if big else ''}), {self.info['pixel_um']:.4f} µm/px, "
                   f"{len(pts)} {'saved' if saved is not None else 'existing'} marks.")
+
+    # ------------------------------------------------------------------ other channels and colors
+    def _channel_layers(self):
+        return [l for l in self.viewer.layers if l.name.startswith("Ch ")]
+
+    def _add_other_channels(self, big: bool):
+        """Every channel except DAPI as its own layer (additive colors). DAPI stays what is analysed."""
+        n = int(self.info.get("n_channels", 1))
+        others = [c for c in range(1, n + 1) if c != self.channel.value()]
+        for i, c in enumerate(others):
+            data = stack.lazy_dapi(self.path, c) if big else stack.read_dapi(self.path, c)
+            self.viewer.add_image(data, name=f"Ch {c}", scale=self._scale(), blending="additive",
+                                  colormap=self._saved_lut(f"Ch {c}", CHANNEL_COLORS[i % len(CHANNEL_COLORS)]),
+                                  contrast_limits=None if not big else _limits(data))
+        for name in (RESULTS, MARKS):  # points stay on top
+            if name in self.viewer.layers:
+                self.viewer.layers.move(self.viewer.layers.index(name), len(self.viewer.layers))
+        if MARKS in self.viewer.layers:
+            self.viewer.layers.selection.active = self.viewer.layers[MARKS]
+        return len(others)
+
+    def show_other_channels(self, on: bool = True):
+        """Load (or hide) the image's other channels, now and for each image opened afterwards."""
+        for l in self._channel_layers():
+            self.viewer.layers.remove(l)
+        if not on or self.path is None:
+            return
+        n = self._add_other_channels(self.dapi is not None and not isinstance(self.dapi, np.ndarray))
+        dapi = self.channel.value()
+        self._say(f"Loaded {n} more channel{'s' if n != 1 else ''} as colored layers. DAPI (channel {dapi}) is still "
+                  "the one the CNN and FIJIDTAcc use." if n else "This image has only the DAPI channel.")
+
+    @staticmethod
+    def _lut_key(name: str) -> str:
+        return "DAPI" if name.startswith("DAPI (") else name
+
+    def _saved_lut(self, key: str, default: str) -> str:
+        luts = (self.ws.settings.get("luts") or {}) if self.ws is not None else {}
+        return luts.get(key, default)
+
+    def _refresh_lut_layers(self, *_):
+        names = [l.name for l in self.viewer.layers if l.__class__.__name__ == "Image"]
+        current = self.lut_layer.currentText()
+        self.lut_layer.blockSignals(True)
+        self.lut_layer.clear()
+        self.lut_layer.addItems(names)
+        if current in names:
+            self.lut_layer.setCurrentText(current)
+        self.lut_layer.blockSignals(False)
+        self._lut_layer_picked()
+
+    def _lut_layer_picked(self, *_):
+        name = self.lut_layer.currentText()
+        if name in self.viewer.layers:
+            self.lut.blockSignals(True)
+            self.lut.setCurrentText(self.viewer.layers[name].colormap.name)
+            self.lut.blockSignals(False)
+
+    def set_lut(self, lut: str, layer: str | None = None):
+        """Color lookup table (e.g. fire) for an image layer; remembered per channel in this output folder."""
+        name = layer or self.lut_layer.currentText()
+        if name not in self.viewer.layers or not lut:
+            return
+        self.viewer.layers[name].colormap = lut
+        if self.ws is not None and not name.startswith(("Filtered: ",)):
+            luts = dict(self.ws.settings.get("luts") or {})
+            luts[self._lut_key(name)] = lut
+            self.ws.save_settings(luts=luts)
+        self._lut_layer_picked()
+
+    # ------------------------------------------------------------------ image info
+    def _calibration(self, si, path=None) -> dict:
+        """Pixel size and z step: set by the user for this image, else from the file, else the
+        value the user set for images without one, else unknown (None)."""
+        path = path or self.path
+        own = self.ws.image_info(path) if self.ws is not None else {}
+        default = (self.ws.settings.get("image_defaults") or {}) if self.ws is not None else {}
+        in_file = self._file_calibration(si, path)
+        out = {}
+        for key in ("pixel_um", "z_um"):
+            if own.get(key):
+                out[key] = (float(own[key]), "set by you")
+            elif in_file[key]:
+                out[key] = (float(in_file[key]), "from the file")
+            elif default.get(key):
+                out[key] = (float(default[key]), "set by you for images without one")
+            else:
+                out[key] = (None, "")
+        return out
+
+    def _show_info(self):
+        for key, row, edit in (("pixel_um", self.pixel_row, self.pixel_edit), ("z_um", self.z_row, self.z_edit)):
+            value, src = self.calib.get(key, (None, ""))
+            if self.path is None:
+                row.label.setText("<span style='color:gray'>– (open an image)</span>")
+                continue
+            row.set_state(None if value is None else f"{value:.4g}", src)
+            edit.blockSignals(True)
+            edit.setValue(value or 0.0)
+            edit.blockSignals(False)
+        na = self.psf_na.value()
+        self.na_row.set_state(f"{na:.2f}" if na else None, "set by you" if na else "")
+
+    def set_calibration(self, key: str, value: float | None):
+        """Set (value > 0) or forget (0 / None) this image's pixel size or z step. If the file has
+        none, the value is also used for other images without one in this output folder."""
+        if self.path is None or self._ensure_workspace() is None:
+            return self._say("Open a stack first.")
+        value = float(value) if value else None
+        si = stack.stack_info(self.path)
+        file_has = self._file_calibration(si)[key] is not None
+        self.ws.save_image_info(self.path, **{key: None if file_has and value is None else value})
+        if not file_has:
+            defaults = dict(self.ws.settings.get("image_defaults") or {})
+            if value is None:
+                defaults.pop(key, None)
+            else:
+                defaults[key] = value
+            self.ws.save_settings(image_defaults=defaults)
+        self.save_marks()
+        self.load(self.path)
+
+    def _file_calibration(self, si, path=None) -> dict:
+        """What the file itself says (None where it says nothing)."""
+        no_unit = str(si.unit).lower() in ("pixel", "pixels", "")
+        return {"pixel_um": None if no_unit and si.pixel_um == 1.0 else si.pixel_um,
+                "z_um": si.z_um if ("spacing" in si.imagej or (stack.is_zarr(path or self.path) and si.z_um != 1.0)) else None}
+
+    def _calibration_overrides(self) -> dict:
+        """Pixel size / z step to write into the copy FIJIDTAcc measures, when the file lacks them."""
+        return {k: v for k, (v, src) in self.calib.items() if v is not None and src != "from the file"}
+
+    # ------------------------------------------------------------------ batch (many images)
+    def batch_images(self) -> list[Path]:
+        if self.batch_scope.currentData() == "shown":
+            return self.shown_images()
+        rows = sorted({i.row() for i in self.image_list.selectedIndexes()})
+        return [self.images[r] for r in rows if r < len(self.images)]
+
+    def batch_detect(self):
+        """CNN candidates for many images; review them one by one afterwards."""
+        paths = self.batch_images()
+        if not paths or self._ensure_workspace() is None:
+            return self._say("Select images in the list (or choose 'All images shown') first.")
+        weights = Path(self.weights.text())
+        if not weights.exists():
+            return self._say(f"Weights not found: {weights}")
+        from ..batch import detect_images
+
+        self.save_marks()
+        ws, cfg, ch = self.ws, self.cfg, self.channel.value()
+        self._start_job(f"Finding candidates in {len(paths)} images (CNN)",
+                        lambda progress: detect_images(ws, paths, weights, cfg, ch, progress),
+                        lambda r: self._batch_done(r, "Found candidates in"),
+                        cancelled_note="Images finished before the cancel are saved.")
+
+    def batch_measure(self):
+        """FIJIDTAcc on the reviewed marks of many images, a chunk of images per Fiji run."""
+        paths = self.batch_images()
+        if not paths or self._ensure_workspace() is None:
+            return self._say("Select images in the list (or choose 'All images shown') first.")
+        if not self.fiji.text():
+            return self._say("Set the Fiji launcher (ImageJ-win64.exe / ImageJ-linux64) first.")
+        from ..batch import measure_images
+
+        self.save_marks()
+        ws, fiji, keep = self.ws, self.fiji.text(), self.keep_fiji_images.isChecked()
+        cfg = {**self.cfg, "image": {**self.cfg["image"], "dapi_channel": self.channel.value()}}
+
+        def calibration(p):
+            c = self._calibration(stack.stack_info(p), p)
+            if c["pixel_um"][0] is None:
+                raise ValueError("pixel size unknown")
+            return {k: v for k, (v, src) in c.items() if v is not None and src != "from the file"}
+
+        self._start_job(f"Measuring {len(paths)} images with FIJIDTAcc",
+                        lambda progress: measure_images(ws, paths, cfg, fiji, calibration, keep, progress=progress),
+                        lambda r: self._batch_done(r, "Measured"),
+                        cancelled_note="Chunks of images finished before the cancel are saved.")
+
+    def _batch_done(self, report, what):
+        self._refresh_list()
+        if self.path is not None:
+            for variant in ("raw",):
+                prev = self.ws.load_results(self.path, variant)
+                if prev is not None and self.ws.image_id(self.path) in report.done and what == "Measured":
+                    self.show_results(prev, save=False, variant=variant)
+        if self.compare_window is not None and self.compare_window.isVisible():
+            self.compare_window.reload()
+        self._say(report.text(what))
+
+    # ------------------------------------------------------------------ groups
+    def selected_image_ids(self) -> list[str]:
+        rows = sorted({i.row() for i in self.image_list.selectedIndexes()})
+        if not rows and self.path is not None:
+            return [self.ws.image_id(self.path)] if self.ws is not None else []
+        return [self.ws.image_id(self.images[r]) for r in rows if r < len(self.images)] if self.ws else []
+
+    def add_to_group(self, name: str | None = None):
+        """Put the selected images (or the open one) into the group typed or picked above."""
+        if self._ensure_workspace() is None:
+            return self._say("Choose a data folder or open a stack first.")
+        name = (name or self.group_pick.currentText()).strip()
+        if not name:
+            return self._say("Type a group name first, e.g. WT, or WT/replicate 1 for a subgroup.")
+        ids = self.selected_image_ids()
+        if not ids:
+            return self._say("Select images in the list first.")
+        try:
+            path = self.groups.assign(name, ids)
+        except ValueError as e:
+            return self._say(str(e))
+        self.groups.hold(path)
+        self._groups_changed()
+        self._say(f"Added {len(ids)} image{'s' if len(ids) != 1 else ''} to {path}.")
+
+    def open_compare(self):
+        from .compare import CompareWindow
+
+        self._ensure_workspace()
+        if self.compare_window is None:
+            self.compare_window = CompareWindow(self)
+        else:
+            self.compare_window.reload()
+        self.compare_window.show()
+        self.compare_window.raise_()
+        return self.compare_window
+
+    def _groups_changed(self):
+        """Groups were edited (here or in the compare window): update the picker and label."""
+        g = self.groups
+        text = self.group_pick.currentText()
+        self.group_pick.blockSignals(True)
+        self.group_pick.clear()
+        if g is not None:
+            self.group_pick.addItems(g.paths)
+        self.group_pick.setEditText(text)
+        self.group_pick.blockSignals(False)
+        mine = g.groups_of(self.ws.image_id(self.path)) if g is not None and self.path is not None else []
+        self.group_label.setText("This image is in: " + (", ".join(mine) if mine else "–"))
+        if self.images and self.ws is not None:
+            self._refresh_list()
+        if self.compare_window is not None and self.compare_window.isVisible():
+            self.compare_window.reload()
 
     def detect(self):
         if self.path is None:
@@ -571,7 +1110,7 @@ class EBMNWidget(QWidget):
             dst, _ = QFileDialog.getSaveFileName(self, "Save premarked TIFF", str(self.path.with_name(self.path.stem + "_marked.tif")), "TIFF (*.tif)")
             if not dst:
                 return
-        overlay.write_premarked(self.path, dst, self.marks(), self.channel.value())
+        overlay.write_premarked(self.path, dst, self.marks(), self.channel.value(), **self._calibration_overrides())
         self._say(f"Saved {len(self.marks())} marks into {dst}. FIJIDTAcc can open it as a premarked image.")
 
     def measure(self):
@@ -579,6 +1118,8 @@ class EBMNWidget(QWidget):
             return self._say("Open a stack first.")
         if not self.fiji.text():
             return self._say("Set the Fiji launcher (ImageJ-win64.exe / ImageJ-linux64) first.")
+        if self.calib.get("pixel_um", (None,))[0] is None:
+            return self._say("Pixel size is unknown: set it under Image info first (FIJIDTAcc measures in µm).")
         marks = self.marks()
         if marks.empty:
             return self._say("No marks to measure.")
@@ -594,6 +1135,7 @@ class EBMNWidget(QWidget):
             cfg["fijidtacc"] = {**cfg.get("fijidtacc", {}), "saturated_value": 65535}
         fiji, ws, src, ch, decon = self.fiji.text(), self.ws, self.path, self.channel.value(), self.decon
         keep_images = self.keep_fiji_images.isChecked()
+        calib = self._calibration_overrides()  # a pixel size the user set goes into the measured copy
 
         def run(progress):
             work = Path(tempfile.mkdtemp(prefix="ebmn_"))  # local temp: Fiji never writes to the network drive
@@ -602,9 +1144,9 @@ class EBMNWidget(QWidget):
                 if variant == "deconvolved":
                     from ..psf import write_stack_with_dapi
 
-                    write_stack_with_dapi(src, img_dir / name, decon, ch, marks)
+                    write_stack_with_dapi(src, img_dir / name, decon, ch, marks, **calib)
                 else:
-                    overlay.write_premarked(src, img_dir / name, marks, ch)
+                    overlay.write_premarked(src, img_dir / name, marks, ch, **calib)
                 r = run_fijidtacc(cfg, img_dir, out_dir, fiji, progress=progress)
                 tables = sorted(out_dir.glob("*.csv"))
                 if not tables:
@@ -716,6 +1258,8 @@ class EBMNWidget(QWidget):
         ws = self.ws if self.ws is not None and Path(csv).resolve() == self.ws.training_csv.resolve() else None
         out = ws.new_model_path() if ws else csv.parent / f"ebmn_cnn_{pd.Timestamp.now():%Y%m%d_%H%M%S}.pth"
         cfg, epochs = self.cfg, self.epochs.value()
+        if self.f_for_training.isChecked():  # stored in the new model, so detection uses the same filters
+            cfg = {**cfg, "preprocess": self.filter_settings()}
 
         def run(progress):
             return train(table, cfg, out, epochs=epochs, log=lambda m: None, progress=progress)
@@ -738,7 +1282,8 @@ class EBMNWidget(QWidget):
                         f"{epochs} epochs", run, done)
 
     # ------------------------------------------------------------------ long steps: progress and Cancel
-    def _start_job(self, label: str, fn, on_done, indeterminate: bool = False):
+    def _start_job(self, label: str, fn, on_done, indeterminate: bool = False,
+                   cancelled_note: str = "Nothing was saved."):
         """Run ``fn(progress)`` in a background thread with a progress bar and a Cancel button."""
         if self._job is not None:
             return self._say(f"Wait for '{self._job[0]}' to finish, or cancel it.")
@@ -770,7 +1315,9 @@ class EBMNWidget(QWidget):
 
         def ok(result):
             if result is Cancelled:
-                self._say(f"Cancelled: {label}. Nothing was saved.")
+                self._say(f"Cancelled: {label}. {cancelled_note}")
+                if cancelled_note != "Nothing was saved.":
+                    self._refresh_list()
             else:
                 on_done(result)
 
@@ -812,8 +1359,119 @@ class EBMNWidget(QWidget):
     def _lock(self, busy: bool):
         """While a long step runs, steps that would clash with it are greyed out."""
         for w in (self.detect_btn, self.measure_btn, self.train_btn, self.decon_btn, self.add_train_btn,
-                  self.open_btn, self.image_list, self.channel, *self.part_boxes.values()):
+                  self.open_btn, self.image_list, self.batch_detect_btn, self.batch_measure_btn, self.channel, *self.part_boxes.values()):
             w.setEnabled(not busy)
+
+    # ------------------------------------------------------------------ filters (CNN preprocessing)
+    def _base_preprocess(self) -> dict:
+        from ..config import load_config
+
+        return load_config("tetrahymena_eb_40x")["preprocess"] if not hasattr(self, "cfg") else self.cfg["preprocess"]
+
+    def _set_filters(self, p: dict):
+        widgets = (self.f_tophat, self.f_tophat_size, self.f_dog, self.f_dog_s1, self.f_dog_s2, self.f_clahe,
+                   self.f_clahe_clip, self.f_gauss, self.f_gauss_sigma)
+        for w in widgets:
+            w.blockSignals(True)
+        self.f_tophat.setChecked(bool(p["tophat"]["enabled"]))
+        self.f_tophat_size.setValue(int(p["tophat"]["se_size"]))
+        self.f_dog.setChecked(bool(p["dog"]["enabled"]))
+        self.f_dog_s1.setValue(float(p["dog"]["sigma1"]))
+        self.f_dog_s2.setValue(float(p["dog"]["sigma2"]))
+        self.f_clahe.setChecked(bool(p["clahe"]["enabled"]))
+        self.f_clahe_clip.setValue(float(p["clahe"]["clip_limit"]))
+        self.f_gauss.setChecked(bool(p["gaussian"]["enabled"]))
+        self.f_gauss_sigma.setValue(float(p["gaussian"]["sigma"]))
+        self._filter_extra = {k: p[k] for k in p if k not in ("tophat", "dog", "clahe", "gaussian")}
+        self._filter_rest = {"clahe": p["clahe"].get("tile_grid_size", [4, 4]), "gaussian": p["gaussian"].get("ksize", 3)}
+        for w in widgets:
+            w.blockSignals(False)
+
+    def filter_settings(self) -> dict:
+        """The Filters box as a ``preprocess`` config section (same format as configs/base.yaml)."""
+        return {**self._filter_extra, "enabled": True,
+                "tophat": {"enabled": self.f_tophat.isChecked(), "se_size": self.f_tophat_size.value()},
+                "dog": {"enabled": self.f_dog.isChecked(), "sigma1": self.f_dog_s1.value(), "sigma2": self.f_dog_s2.value()},
+                "clahe": {"enabled": self.f_clahe.isChecked(), "clip_limit": self.f_clahe_clip.value(),
+                          "tile_grid_size": list(self._filter_rest["clahe"])},
+                "gaussian": {"enabled": self.f_gauss.isChecked(), "ksize": int(self._filter_rest["gaussian"]),
+                             "sigma": self.f_gauss_sigma.value()}}
+
+    def _filters_changed(self, *_):
+        if self.ws is not None:
+            self.ws.save_settings(filters={"preprocess": self.filter_settings(),
+                                           "for_training": self.f_for_training.isChecked()})
+
+    def show_filtered(self, steps: bool = False):
+        """Show the max projection after the filters as image layers (on top of the stack, all slices).
+
+        Only for looking: the CNN model in use keeps the filters it was trained with. Tick
+        'Use for new CNN training' to train the next model with these.
+        """
+        if self.dapi is None:
+            return self._say("Open a stack first.")
+        from ..preprocess import dapi_2d, extra_filter, preprocess_steps
+
+        img, _ = dapi_2d(np.asarray(self.dapi), "max", scaling="percentile")
+        layers = preprocess_steps(img, self.filter_settings())
+        if not steps:
+            layers = layers[-1:]
+        key = self.f_extra.currentData()
+        if key:
+            layers.append((self.f_extra.currentText().split(" (")[0], extra_filter(img, key, self.f_extra_size.value())))
+        for name in [l.name for l in self.viewer.layers if l.name.startswith("Filtered: ")]:
+            self.viewer.layers.remove(name)
+        z, py, px = self._scale()
+        for i, (name, im) in enumerate(layers):
+            self.viewer.add_image(im, name=f"Filtered: {name}", scale=(py, px), colormap="gray",
+                                  visible=i == len(layers) - 1, contrast_limits=(0, 255))
+        if MARKS in self.viewer.layers:  # keep the marks on top and selected
+            self.viewer.layers.move(self.viewer.layers.index(MARKS), len(self.viewer.layers))
+            self.viewer.layers.selection.active = self.viewer.layers[MARKS]
+        self._say(f"Showing {', '.join(n for n, _ in layers)} (max projection). Toggle the 'Filtered:' layers' eye "
+                  "icons to compare. The CNN in use keeps the filters it was trained with.")
+
+    # ------------------------------------------------------------------ FIJIDTAcc's EB boxes and masks
+    def eb_box_files(self) -> list[tuple[Path, Path | None]]:
+        """FIJIDTAcc's EB box stacks (``*smallStack.tif``) for this image, each with its mask (``*_BW.tif``)."""
+        if self.path is None or self.ws is None:
+            return []
+        out = []
+        for variant in ("raw", "deconvolved"):
+            d = self.ws.root / "images" / self.ws.image_id(self.path) / ("fijidtacc" if variant == "raw" else "fijidtacc_deconvolved")
+            if not d.exists():
+                continue
+            masks = {m.name[:-len("_BW.tif")]: m for m in d.rglob("*smallStack_BW.tif")}
+            for s in sorted(d.rglob("*smallStack.tif")):
+                out.append((s, masks.get(s.stem)))
+        return out
+
+    def show_eb_boxes(self):
+        """Open FIJIDTAcc's EB boxes (one slice per EB), the big context stack and the masks in a second
+        window: this is the ground truth CNN2 (U-Net) learns from."""
+        found = self.eb_box_files()
+        if not found:
+            return self._say("No EB boxes for this image. Tick 'Keep FIJIDTAcc's EB images' under Saving and measure "
+                             "again: FIJIDTAcc's EB boxes, stacks and masks (the U-Net training data) are then kept "
+                             "and shown here.")
+        import napari
+        import tifffile
+
+        v = napari.Viewer(title=f"EB boxes and masks: {self.path.name}", show=self.isVisible())
+        for stack_file, mask_file in found:
+            data = tifffile.imread(stack_file)
+            v.add_image(data, name=stack_file.stem, colormap="gray")
+            if mask_file is not None:
+                m = tifffile.imread(mask_file)
+                v.add_image((m > 0).astype(np.uint8), name=mask_file.stem, colormap="green", blending="additive",
+                            opacity=0.45, contrast_limits=(0, 1))
+            big = list(stack_file.parent.parent.rglob(stack_file.name.replace("smallStack", "bigStack")))
+            if big:
+                v.add_image(tifffile.imread(big[0]), name=big[0].stem, colormap="gray", visible=False)
+        self.eb_viewer = v
+        self._say(f"Opened {len(found)} EB box stack(s) in a new window: one slice per EB, mask in green. Scroll the "
+                  "slider to step through EBs.")
+        return v
 
     def _saving_changed(self, *_):
         if self.ws is not None:
@@ -841,6 +1499,7 @@ class EBMNWidget(QWidget):
             w.blockSignals(False)
 
     def _psf_changed(self, *_):
+        self._show_info()
         if self.ws is not None:
             d = self.psf_settings().as_dict()
             d.pop("immersion_index")
@@ -855,6 +1514,9 @@ class EBMNWidget(QWidget):
     def deconvolve(self):
         if self.path is None:
             return self._say("Open a stack first.")
+        missing = [n for k, n in (("pixel_um", "pixel size"), ("z_um", "z step")) if self.calib.get(k, (None,))[0] is None]
+        if missing:
+            return self._say(f"The PSF needs the {' and '.join(missing)}: set {'them' if len(missing) > 1 else 'it'} under Image info.")
         ps = self.psf_settings()
         try:
             ps.check()

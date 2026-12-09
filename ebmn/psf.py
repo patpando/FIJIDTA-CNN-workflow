@@ -53,7 +53,7 @@ class PSFSettings:
         if self.bead_psf:
             return
         if not self.na:
-            raise ValueError("Enter the objective's NA (or choose a measured bead PSF) before deconvolving.")
+            raise ValueError("Set the objective NA under Image info (or choose a measured bead PSF) before deconvolving.")
         if self.na >= self.immersion_index:
             raise ValueError(f"NA {self.na} must be smaller than the immersion index {self.immersion_index} "
                              "(an NA above 1.0 needs water, glycerol or oil immersion).")
@@ -208,7 +208,7 @@ def deconvolve_dapi(path: str | Path, channel: int, settings: PSFSettings, progr
 
 
 def write_stack_with_dapi(src: str | Path, dst: str | Path, dapi_zyx: np.ndarray, channel: int,
-                          points=None) -> Path:
+                          points=None, pixel_um: float | None = None, z_um: float | None = None) -> Path:
     """Copy of ``src`` with its DAPI channel replaced (e.g. by the deconvolved one).
 
     Other channels, calibration and display settings are unchanged; ``points`` (ebmn points)
@@ -233,5 +233,6 @@ def write_stack_with_dapi(src: str | Path, dst: str | Path, dapi_zyx: np.ndarray
                             for i, r in enumerate(pts.itertuples())]
     dst = Path(dst)
     dst.parent.mkdir(parents=True, exist_ok=True)
-    tifffile.imwrite(dst, data, imagej=True, resolution=info["resolution"], metadata=meta)
+    res = overlay.calibrate(meta, info["resolution"], pixel_um, z_um)
+    tifffile.imwrite(dst, data, imagej=True, resolution=res, metadata=meta)
     return dst

@@ -5,7 +5,8 @@ A framework for measuring **extranuclear DNA bodies**: chromatin extrusion bodie
 *Tetrahymena thermophila*, micronuclei (MN) in mammalian cells, and other such bodies. They are
 structurally similar, so they are one object type. Settings are three independent choices in
 `configs/`: **body type** (`bodies/eb.yaml`, `mn.yaml`, `other.yaml`), **objective**
-(`objectives/40x.yaml`, `63x.yaml`: NA, immersion, nominal pixel size) and **microscope**
+(`objectives/40x.yaml`, `63x.yaml`: magnification only; NA, immersion and pixel size are never
+guessed, they come from the file or the user) and **microscope**
 (`microscopes/widefield.yaml`, `confocal.yaml`: PSF model, detector range), layered on
 `base.yaml` by `ebmn/config.py`. Presets such as `tetrahymena_eb_40x.yaml` just name the three.
 This is Patrick Pando's thesis work (WWU, Lee lab).
@@ -36,6 +37,10 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
   with dask for big stacks; `to_ome_zarr`. All image reading goes through it.
 - `ebmn/workspace.py`: the one output layout (`<workspace>/images/<image id>/marks.csv`, results,
   `manifest.csv`, `training/`, `models/`). Raw images are read in place and never written to.
+- `ebmn/groups.py`: groups and nested groups of images (`WT/replicate 1`) in `groups.yaml`, and
+  `compare()` (per-group stats + every EB with its group). UI: `ebmn/ui/compare.py` window.
+- `ebmn/batch.py`: CNN and FIJIDTAcc over many images (FIJIDTAcc in chunks, one Fiji start per
+  chunk; the results table is split by its `Label` column, the premarked copy's file stem).
 - `ebmn/psf.py`: PSF (calculated widefield model or measured bead) and Richardson-Lucy deconvolution.
   Deconvolved DAPI is always an *extra* variant (`results_deconvolved.csv`); raw stays the default
   and is what the golden test locks.

@@ -1,50 +1,212 @@
 # FIJIDTA-CNN-workflow
 
-<img width="1224" height="854" alt="image" src="https://github.com/user-attachments/assets/ff06313f-65d5-4998-b4b2-203cf1859e40" />
+<img width="1224" height="854" alt="The app: DAPI stack with EB marks and the workflow panel" src="https://github.com/user-attachments/assets/ff06313f-65d5-4998-b4b2-203cf1859e40" />
 
-The full workflow around [FIJIDTAcc](https://github.com/patpando/FIJIDTA) for **extranuclear DNA
-bodies**: *Tetrahymena* chromatin extrusion bodies (EBs) and mammalian micronuclei (MN).
+An app and Python package for finding and measuring **extranuclear DNA bodies** in DAPI
+z-stacks: *Tetrahymena* chromatin extrusion bodies (EBs), mammalian micronuclei (MN) and other
+such bodies. A CNN suggests where they are, you correct the marks, and
+[FIJIDTAcc](https://github.com/patpando/FIJIDTA) measures them exactly as the published macro does.
 
-**detect** (CNN patch classifier) → **review** points in Fiji → **measure** (FIJIDTAcc) →
-**segment** (U-Net) → **stats**, all exchanging one CSV format. A napari UI is next.
+**detect** (CNN) → **review** (you) → **measure** (FIJIDTAcc) → **compare** (groups and strains) →
+*segment* (U-Net, next) — all exchanging one CSV format.
 
 FIJIDTAcc itself stays in [patpando/FIJIDTA](https://github.com/patpando/FIJIDTA); this repo keeps
-an unchanged copy plus a headless copy that Python can run.
+an unchanged copy, plus a copy that Python can run without dialogs, and a golden test that checks
+its numbers never change.
 
-## The app (napari)
+**Contents:** [Install](#install-once) · [Start a session](#start-a-session) ·
+[Analyze an image](#analyze-each-image) · [Train the CNN](#train-the-cnn) ·
+[Groups](#groups-strains-conditions-working-sets) · [Hundreds of images](#hundreds-of-images) ·
+[Learn: how it works (animations)](#learn-how-it-works) ·
+[Outputs](#where-outputs-are-saved) · [Tips](#tips) · [Troubleshooting](#troubleshooting) ·
+[Command line](#command-line) · [For developers](#for-developers)
 
-```
-pip install -e ".[ui]"
-ebmn ui path/to/stack.tif        # or open napari and pick Plugins > EB / MN workflow
-```
+Every part of the app explains itself: **hover** over a setting or button for a short tip, or
+click its **ⓘ** for a longer explanation, with an animation for pixel size, numerical aperture
+and the CNN.
 
-0. **Settings**: choose the **Body type** (EB, MN, or *Other* for any other extranuclear DNA
-   body), the **Objective** (40x or 63x: sets NA and immersion) and the **Microscope** (widefield
-   or confocal: sets the PSF model). They are independent, so MN at 40x on a confocal works as
-   well as EBs at 63x. Add your own as YAML files in `configs/bodies`, `configs/objectives` or
-   `configs/microscopes`; on the command line use `-c mn/63x/confocal`.
-0. **Data folder**: pick the folder with your stacks (subfolders included). It can be a local
-   folder, a mapped network drive, or a SharePoint/Teams library synced with OneDrive. The stacks
-   are read where they are and never changed. Outputs go to **Save outputs in** (default
-   `ebmn_output` inside the data folder). Click an image in the list, or use **Previous / Next**:
-   your marks are saved when you switch, and come back when you return.
-1. **Open** a DAPI stack. Existing Fiji point marks load as the *EB marks* layer.
-2. **Find candidates** with the CNN, set the minimum confidence, **Accept shown**.
-3. **Review**: add or delete marks on each EB's slice (napari's point tools: **2** add, **3** select,
-   **Delete** remove). **Ctrl+Z** undoes a mark edit, **Ctrl+Y** / **Ctrl+Shift+Z** redoes it. The
-   *View* box has a slice slider that is always visible, a 2D/3D switch and **Reset view** (back to
-   2D, normal axes, whole image, brightest slice).
-4. **Measure with FIJIDTAcc**: runs the macro on your marks (set the Fiji launcher once) and
-   draws each EB as a circle of its measured area, green = good, red = bad, yellow = saturated.
-   Click a table row to jump to that EB.
-5. **Save premarked TIFF** (opens in Fiji/FIJIDTAcc as usual) or **export** marks and results CSVs.
-6. **Add this image to the training set**: EBs FIJIDTAcc rated good become "EB" examples, CNN
-   suggestions you deleted become "not an EB" examples.
-7. **Train CNN on the training set**: trains a new model (a minute or two on a laptop CPU),
-   checks it on a held-out image, and selects it for step 2. Repeat: every reviewed image makes
-   the next suggestions better.
+## Install (once)
 
+You need Windows 10/11, macOS or Linux, 8 GB RAM and about 5 GB of disk. You don't need a
+GitHub account or any Python knowledge: every command is copy and paste.
+
+1. **Download the app.** On this page click the green **Code** button → **Download ZIP**. Unzip it
+   somewhere permanent, e.g. `Documents\FIJIDTA-CNN-workflow` (not in Downloads).
+2. **Install Python (Miniforge)** from [conda-forge.org/download](https://conda-forge.org/download/)
+   with the default options.
+3. **Open the Miniforge Prompt** (Windows: Start menu → *Miniforge Prompt*; Mac/Linux: Terminal).
+4. **Create the app's environment** (answer `y` if asked):
+   ```
+   conda create -n ebmn python=3.12
+   conda activate ebmn
+   ```
+5. **Install the app.** Type `cd ` and drag the unzipped folder onto the window, press Enter, then
+   (about 2 GB download, 5 to 15 minutes):
+   ```
+   pip install -e ".[ui,bigdata]"
+   ```
+6. **Install [Fiji](https://fiji.sc)** and note its launcher: `ImageJ-win64.exe` or
+   `fiji-windows-x64.exe` on Windows, `Fiji.app/Contents/MacOS/ImageJ-macosx` on Mac. Optional,
+   to fill it in automatically: `conda env config vars set FIJI_EXE="C:\Fiji.app\fiji-windows-x64.exe"`.
+7. **CNN weights (optional).** Put the `.pth` file you got from Patrick in the `weights` folder.
+   Without one you can still mark by hand, measure, and train your own.
+8. **Check it works:** `ebmn ui` opens napari with the *EB / MN workflow* panel on the right.
+
+**Updating:** download the ZIP again and unzip it over the old folder (keep `weights`), then
+`conda activate ebmn`, `cd` into the folder and run `pip install -e ".[ui,bigdata]"` again. Your
+output folders are separate, so updating never touches results.
+
+## Start a session
+
+1. **Make your images reachable.** Any folder works: local, USB, a mapped network drive, or
+   SharePoint/Teams (open the library in a browser → **Sync**; for a big batch right-click the
+   folder → **Always keep on this device**).
+2. **Open the app:** in the Miniforge Prompt, `conda activate ebmn` then `ebmn ui`.
+3. **Settings** (top of the panel):
+   - **Body type** (EB, MN, or *Other* for any other extranuclear DNA body), **Objective** (40x
+     or 63x) and **Microscope** (widefield or confocal). They are independent: MN at 40x on a
+     confocal works as well as EBs at 63x. Add your own as YAML files in `configs/bodies`,
+     `configs/objectives` or `configs/microscopes`.
+   - **DAPI channel** (2 for Lee lab stacks; only this channel is loaded), **CNN weights**, and
+     the **Fiji launcher**.
+4. **Image info** shows what is known about the open image: **Pixel size** and **Z step** from the
+   file ("known: 0.1705 µm (from the file)"), or "unknown: set" when the file has none; click
+   *set* to enter it. **Objective NA** and **Immersion** come from the objective barrel (e.g.
+   "40x/1.30 Oil"); nothing is guessed from the magnification. FIJIDTAcc needs the pixel size;
+   only deconvolution needs NA. See [Learn](#learn-how-it-works).
+5. **Data folder:** pick the folder with your stacks (subfolders included). The originals are read
+   where they are and never changed. Outputs go to **Save outputs in** (default `ebmn_output`
+   inside the data folder; pick your own Documents to keep them private).
+
+## Analyze each image
+
+The symbol in front of each image shows its progress: ○ new, ◔ CNN run, ◑ marks reviewed,
+● measured, ★ in the training set.
+
+1. **Open** the image (click it in the list). DAPI opens on its brightest slice; existing marks
+   (a premarked TIFF or an earlier session) show as cyan circles on the *EB marks* layer.
+2. **Find candidates (CNN).** Raise or lower **Min confidence** until the suggestions look right,
+   then **Accept shown**.
+3. **Review.** With the *EB marks* layer selected: move to the slice where an EB is sharpest
+   (Slice slider in the *View* box), press **2** and click to add, press **3**, click a wrong mark
+   and press **Delete**. **Ctrl+Z** / **Ctrl+Y** undo and redo; **Reset view** gets you back from 3D.
+4. **Measure with FIJIDTAcc.** Fiji runs in the background (about a minute). Each EB is drawn at
+   its measured size: green = good, red = bad, yellow = saturated. Click a table row to jump to it.
+5. **Next ▶.** Marks are saved automatically when you switch, and come back when you return.
+
+**Other channels and colors.** **Load other channels** (in *View*) adds every other channel as its
+own colored layer (stays on for the next images); DAPI is still what is analysed. **Color (LUT)**
+sets a lookup table for any image layer: gray, fire, HiLo (saturated in red), ice, inferno,
+magma, green, magenta and more. Colors are remembered per channel.
+
+A blue bar at the top shows progress of long steps, with **Cancel**. **Save premarked TIFF**
+gives a file FIJIDTAcc opens as usual; `marks_rois.zip` in the output folder loads into Fiji's
+ROI Manager.
+
+## Train the CNN
+
+Every reviewed image can teach the CNN. **5. Add this image to the training set**: EBs FIJIDTAcc
+rated good become "EB" examples, CNN suggestions you deleted become "not an EB" examples. After
+3 or more images, **6. Train CNN** (30 epochs, a few minutes on a laptop): the new model is
+checked on an image it did not train on and selected for step 2. Repeat every 3 to 5 images.
 Command line: `ebmn train training/training_set.csv -o weights/my_cnn.pth`.
+
+## Groups: strains, conditions, working sets
+
+Put images into **groups**, and groups into groups: `WT`, `WT/replicate 1`, `Knockouts/N2KO/day 2`.
+In the *Groups* box, select images in the list (Ctrl/Shift-click for several), type or pick a
+group and click **Add selected images**. **Compare groups…** opens a separate window:
+
+- the tree on the left shows groups, subgroups and their images; buttons make, rename/move and
+  delete groups (images are never deleted, only taken out of a group);
+- tick groups to put them on the compare list (kept with the output folder);
+- the table shows one row per ticked group, from the FIJIDTAcc results saved so far: images,
+  EBs measured, % good, EBs per image, and n / mean / SD / SEM / median of the chosen measure
+  (area, mean intensity, integrated density or circularity) for good or all EBs, raw or
+  deconvolved, plus a two-sided Mann-Whitney U p-value against the reference group (WT when
+  there is one; **Make selected group the reference** to change it);
+- **Export CSV** writes that table and a second one with every EB and its group, ready for other
+  statistics (e.g. per-image means or the MannWhitU-Wilcoxon scripts).
+
+A group includes its subgroups, so ticking `WT` pools all its replicates. Groups are saved in
+`groups.yaml` in the output folder.
+
+**Group by file name** (in the Compare window) does this for hundreds of images at once. Pick a
+ready-made rule, e.g. *Strain / set* (`20210424_Twi8KO_set1_pos_5` → `Twi8KO/set1`) or *Strain*
+(`20230627_N2KO_11` → `N2KO`), or write a regular expression and a group name such as `{1}/{2}`.
+**Preview** shows the groups and how many images each gets; **Apply** makes them and keeps the
+rule, so images added later are grouped the same way.
+
+## Hundreds of images
+
+- **Several folders, one project**: **Add another folder…** takes images from a second folder
+  (another SharePoint library, a USB disk) into the same outputs and groups. Their names start
+  with that folder's name, so a group can mix images from different folders.
+- **Filter** the image list by part of a name, a status or a group (`N2KO set2 measured`).
+  Previous / Next and batch steps use only the images shown.
+- **Batch**: choose *Selected images* (Ctrl/Shift-click) or *All images shown*, then **Find
+  candidates** (CNN on each image; review them one by one afterwards) or **Measure reviewed**
+  (FIJIDTAcc on every image with saved marks, 20 images per Fiji run). The blue bar counts images;
+  **Cancel** keeps everything finished before it. Images without marks or without a known pixel
+  size are skipped and counted in the status line.
+- Checked with 400 images, 5 strains and about 2000 EBs: the list, the filter and the Compare
+  window respond instantly; re-reading all results takes about half a second.
+
+
+## Learn: how it works
+
+Twelve short animations, in reading order. The same ones are in the app: **Learn: how it works**
+at the top of the panel, or the ⓘ next to each setting. They are drawn from formulas, synthetic
+images and the app's own code (PSF, Richardson-Lucy, the CNN) by `scripts/make_explainers.py`;
+captions live in `ebmn/ui/help.py` (`LEARN`).
+
+<table>
+<tr>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/fluorescence.gif" width="400" alt="Fluorescence and DAPI"><br><b>1. Fluorescence and DAPI.</b> DAPI sits in AT-rich DNA, absorbs UV (~358 nm) and emits blue (~461 nm); a dichroic mirror and filters send only that blue light to the camera, so DNA glows on a dark background.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/magnification.gif" width="400" alt="Magnification sets the pixel size"><br><b>2. Magnification sets the pixel size.</b> pixel size = camera pixel / magnification. More magnification: more pixels per EB, smaller field of view. Nyquist: pixels about 2.3x smaller than the resolution keep every detail.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/pixel_size.gif" width="400" alt="Pixel size and area"><br><b>3. Pixel size and area.</b> Area is counted in pixels and converted with the pixel size squared, so a wrong pixel size scales every area.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/numerical_aperture.gif" width="400" alt="Numerical aperture"><br><b>4. Numerical aperture.</b> A wider front lens collects light at steeper angles (higher NA), so the blur spot is smaller (0.61·λ/NA). Oil lets NA go above 1.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/slices.gif" width="400" alt="Slices (z-stack)"><br><b>5. Slices (z-stack).</b> A stack is many focal planes. FIJIDTAcc finds each EB's brightest slice and measures there.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/psf.gif" width="400" alt="PSF and deconvolution"><br><b>6. PSF and deconvolution.</b> Each point blurs in an hourglass shape above and below focus. Deconvolution puts light back where it came from; it is an extra copy, raw stays the default.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/filters.gif" width="400" alt="Filters the CNN sees"><br><b>7. Filters the CNN sees.</b> Background subtraction (top-hat or difference of Gaussians), CLAHE and a light blur make EBs stand out before the CNN looks.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/cnn.gif" width="400" alt="CNN1: finding EBs"><br><b>8. CNN1: finding EBs.</b> A 50 px window slides over the image; the CNN scores each position, and the peaks become suggestions.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/training.gif" width="400" alt="Training on your review"><br><b>9. Training on your review.</b> Kept marks are label 1, deleted suggestions label 0. Each epoch the loss drops and accuracy rises; then the new model scores whole images.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/circularity.gif" width="400" alt="Circularity"><br><b>10. Circularity.</b> 4π·area/perimeter²: 1 for a circle, lower for elongated, star-shaped, granulated or merged objects. FIJIDTAcc's default minimum is 0.5 and Watershed splits EBs from touching nuclei.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/pipeline.gif" width="400" alt="CNN1 to FIJIDTAcc to CNN2"><br><b>11. CNN1 to FIJIDTAcc to CNN2.</b> CNN1 finds EBs, FIJIDTAcc measures them and saves EB boxes and masks, CNN2 learns to draw the masks.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/unet.gif" width="400" alt="CNN2 (U-Net) as dots"><br><b>12. CNN2 (U-Net) as dots.</b> Every dot is a pixel or neuron: weighted sums with ReLU going down and back up, then a sigmoid gives each pixel a probability of being EB.</td>
+</tr>
+</table>
+
+Thesis figures from the [FIJIDTA README](https://github.com/patpando/FIJIDTA), Appendix A:
+
+<img width="400" alt="Appendix A Figure 1 from the FIJIDTA README: light path, numerical aperture and Airy disks" src="https://github.com/user-attachments/assets/4f2b460f-ad0e-4e8e-ba03-3bae61908a0e" /> <img width="400" alt="Appendix A Figure 2 from the FIJIDTA README: a circle captured on a grid of 0.17 µm pixels" src="https://github.com/user-attachments/assets/3bec9233-4a7f-43c9-b1f9-9715488d1aac" />
+
+*Figure 1: light path of a widefield fluorescence microscope, NA, Airy disks for low and high NA,
+and the Rayleigh criterion. Figure 2: a circle of radius 1.02 µm (area 3.27 µm²) captured on
+0.17 µm pixels measures 3.58 µm².*
+
+A few numbers worth knowing:
+
+- **NA** = n · sin θ, printed on the objective ("40x/1.30 Oil"). Resolution ≈ 0.61 · λ / NA, about
+  0.22 µm for DAPI (λ ≈ 461 nm) at NA 1.3.
+- **Pixel size** = camera pixel / magnification, e.g. 6.5 µm / 40 = 0.16 µm. Read it from the
+  file or set it under Image info; it is never guessed.
+- **PSF**: on a widefield the blur is about 3× longer in z than wide. Deconvolution is an optional
+  extra copy; raw stays what FIJIDTAcc measures by default.
+- **Circularity** = 4π · area / perimeter². FIJIDTAcc's default minimum for a good EB is 0.5.
+- **CNN1** scores 50 × 50 px windows every 5 px of the filtered max projection and keeps one point
+  per EB (non-maximum suppression). **CNN2** (U-Net, next stage) learns EB masks from FIJIDTAcc's
+  `smallStack` boxes and `_BW` masks (**Show EB boxes, stacks and masks** in the app).
 
 ## Big data: SharePoint, network drives, OME-Zarr
 
@@ -72,8 +234,9 @@ Widefield DAPI blurs each point about 3x more in z than in x/y. The app can deco
 channel and keep it **next to** the raw data. Raw stays the default, so FIJIDTAcc's published
 numbers don't change; you choose per image which data the CNN and FIJIDTAcc use and compare both.
 
-1. In *PSF / deconvolution*, enter the objective's **NA** and **immersion** (from the objective
-   barrel) and the emission wavelength (461 nm for DAPI). Or pick a **Bead PSF**: a z-stack of one
+1. Under *Image info*, set the objective's **NA** and **immersion** (from the objective barrel),
+   and check that pixel size and z step are known; in *PSF / deconvolution* check the emission
+   wavelength (461 nm for DAPI). Or pick a **Bead PSF**: a z-stack of one
    sub-resolution fluorescent bead taken with the same objective, pixel size and z step (best).
 2. **Deconvolve DAPI** (Richardson-Lucy, 20 iterations, about 15 s for a 200 MB stack). Raw shows on
    the left, deconvolved on the right, with your marks on both.
@@ -91,16 +254,20 @@ never copied into it.
 
 ```
 ebmn_output/
-  ebmn_workspace.yaml          data folder, config, DAPI channel
+  ebmn_workspace.yaml          data folder, settings, DAPI channel, NA, pixel size for images without one
+  groups.yaml                  your groups and subgroups, and which are ticked for comparing
   manifest.csv                 every image: status (new / candidates / reviewed / measured / in_training), counts
   images/<subfolder>__<image>/
     marks.csv                  your reviewed marks (ebmn-points v1)
+    image_info.json            pixel size / z step you set for this image (only if you did)
     marks_rois.zip             the same marks for Fiji's ROI Manager
     candidates.csv             the CNN's last suggestions and which weights made them
     results.csv                FIJIDTAcc table
     fijidtacc/                 everything FIJIDTAcc wrote, plus its log
   results/all_results.csv      all FIJIDTAcc rows with an image_id column (for stats)
   results/summary.csv          per image: measured, good/bad/saturated, mean area and intensity
+  results/compare_*.csv        group comparisons you exported
+  results/fijidtacc_runs/      FIJIDTAcc's logs (and EB images, if kept) from batch measuring
   training/training_set.csv    what "Add to training set" collected
   models/ebmn_cnn_<date>.pth   CNNs trained here, each with a .json card (images, epochs, checks)
   exports/                     zips from "Package outputs"
@@ -117,30 +284,74 @@ progress, elapsed time and **Cancel**. Cancel stops the step (and Fiji) and save
 **Package outputs (.zip)** (or `ebmn package ebmn_output`) zips the workspace for sharing or the
 thesis archive: no raw stacks, and no `.pth` unless you add `--weights`.
 
+## Tips
 
-## Quick start (command line)
+- **Small screen:** the panel scrolls; drag its left edge to widen it. Use the Slice slider in
+  *View* if napari's own slider is hidden.
+- **Mark each EB on its sharpest slice.** FIJIDTAcc searches around the mark, but the right slice
+  gives the most reliable result.
+- **Train early and often:** after every 3 to 5 reviewed images.
+- **Deconvolution:** use the real NA; a wrong NA gives wrong sharpening. If the result looks
+  grainy, lower *Iterations* to about 10. Don't denoise the data FIJIDTAcc measures: raw stays
+  the reference.
+- **Back up** with **Package outputs (.zip)** at the end of a session, especially before updating.
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| `ebmn` is not recognized | Run `conda activate ebmn` first, in the Miniforge Prompt |
+| Image looks black or shows the wrong stain | Set **DAPI channel** to the right number |
+| Panel cut off or slice slider missing | Scroll the panel; use the *View* box; **Reset view** |
+| First open of a SharePoint image is slow | OneDrive is downloading it: **Always keep on this device** |
+| "Pixel size is unknown" | Click *set* next to Pixel size under *Image info* |
+| "Set the Fiji launcher first" | Pick the Fiji launcher under Settings |
+| "FIJIDTAcc wrote no table" | Check that Fiji opens on its own and the DAPI channel is right; the message includes Fiji's output |
+| "Set the objective NA" | Set *Objective NA* under *Image info*, or pick a Bead PSF |
+| CNN finds nothing | The original notebook weights miss EBs on 12-bit images; review a few images by hand and train your own |
+| Slow network drive with hundreds of stacks | One-time fast copy: `ebmn to-zarr "<data>" "<new folder>"` |
+
+For anything else, open an [issue](https://github.com/patpando/FIJIDTA-CNN-workflow/issues) with a
+screenshot of the panel.
+
+## Command line
 
 ```
-pip install -e ".[dev]"
-# put your .pth weights in weights/ (see weights/README.md)
-ebmn detect path/to/tifs -o points.csv --overlay-csv overlay.csv   # CNN candidates
-#   review overlay.csv with fiji/FIJIMacroCoordResults2Overlay.ijm, which saves premarked TIFFs
-ebmn measure path/to/premarked out/ --fiji /path/to/ImageJ-win64.exe  # FIJIDTAcc, no dialogs
-ebmn convert out/<table>.csv results_points.csv                      # back to the shared format
+conda activate ebmn
+ebmn ui [stack.tif]                                            # the app
+ebmn detect "<folder>" -o points.csv --workspace "<folder>/ebmn_output"   # CNN candidates
+ebmn measure "<premarked folder>" out/ --fiji "<Fiji launcher>"           # FIJIDTAcc, no dialogs
+ebmn train "<output folder>/training/training_set.csv" -o my_cnn.pth
+ebmn package "<output folder>"                                 # zip, no raw images or .pth
+ebmn to-zarr "<data folder>" "<new folder>"                    # fast copy for big batches
+ebmn deconvolve data/ decon/ --na 1.3 --immersion oil && ebmn measure decon/ out/ --deconvolved
+ebmn convert old.csv points.csv                                # older CSVs to the shared format
 ```
 
-## Layout
+Settings on the command line: `-c tetrahymena_eb_40x` (a preset) or `-c mn/63x/confocal`
+(body/objective/microscope).
+
+## For developers
 
 | path | what |
 |---|---|
 | `fiji/` | FIJIDTAcc (original + headless copy), CSV → overlay review macro |
 | `ebmn/io.py` | shared points/results CSV format (`ebmn-points v1`) and readers for older CSVs |
 | `ebmn/preprocess.py`, `ebmn/detect_cnn.py` | CNN1 inference, ported from `CNN1EBClassifier.ipynb` |
-| `ebmn/fiji_bridge.py` | runs FIJIDTAcc headless from Python |
+| `ebmn/train.py` | human-in-the-loop training |
+| `ebmn/fiji_bridge.py`, `ebmn/batch.py` | runs FIJIDTAcc from Python, one image or hundreds |
 | `ebmn/stack.py` | DAPI-only and lazy reading of TIFF / OME-Zarr stacks, `ebmn to-zarr` |
 | `ebmn/psf.py` | calculated or bead-measured PSF, Richardson-Lucy deconvolution |
-| `ebmn/workspace.py` | the output folder layout, manifest, results summary, packaging |
-| `configs/` | per organism/magnification settings, in microns |
+| `ebmn/workspace.py`, `ebmn/groups.py` | output folder layout, manifest, results, groups and comparisons |
+| `ebmn/ui/` | napari panel, Compare window, help texts and explainer animations |
+| `configs/` | body types, objectives, microscopes; sizes in microns |
+| `scripts/make_explainers.py` | regenerates the explainer GIFs |
 | `tests/golden/` | golden test locking FIJIDTAcc results on real stacks |
+
+```
+pip install -e ".[dev]"
+pytest                                                   # unit tests (napari tests need a display: xvfb-run)
+python scripts/fetch_golden_data.py && FIJI_EXE=/path/to/ImageJ-linux64 pytest tests/golden
+```
 
 See [CLAUDE.md](CLAUDE.md) for the rules AI assistants (Claude, Copilot) follow in this repo.

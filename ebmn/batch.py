@@ -1,0 +1,168 @@
+"""Run the CNN or FIJIDTAcc over many images of a workspace (hundreds of stacks, thousands of EBs).
+
+Qt-free, so the app's job runner and scripts can both use it. ``progress(done, total)`` counts
+images; it may raise :class:`ebmn.jobs.Cancelled` to stop between (or, for Fiji, during) steps.
+Everything finished before a cancel is kept.
+
+Results are split per image (``images/<id>/results.csv``); FIJIDTAcc's own outputs of each Fiji
+run (logs, EB images if kept) go to ``results/fijidtacc_runs/<time>_<chunk>/``.
+
+FIJIDTAcc runs on chunks of images (one Fiji start per chunk instead of per image; Fiji takes
+10-20 s to start). Each chunk's premarked copies are made in a local temp folder and deleted
+afterwards, so the temp space needed is one chunk, not the whole data set.
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+from datetime import datetime
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from . import io, overlay, stack
+from .jobs import no_progress
+from .workspace import Workspace
+
+MEASURE_CHUNK = 20  # images per Fiji run
+
+
+@dataclass
+class BatchReport:
+    done: list[str] = field(default_factory=list)        # image ids
+    skipped: dict[str, str] = field(default_factory=dict)  # image id -> why
+    failed: dict[str, str] = field(default_factory=dict)   # image id -> error
+
+    def text(self, what: str) -> str:
+        parts = [f"{what} {len(self.done)} image{'s' if len(self.done) != 1 else ''}"]
+        if self.skipped:
+            reasons: dict[str, int] = {}
+            for r in self.skipped.values():
+                reasons[r] = reasons.get(r, 0) + 1
+            parts.append("skipped " + ", ".join(f"{n} ({r})" for r, n in reasons.items()))
+        if self.failed:
+            first = next(iter(self.failed.items()))
+            parts.append(f"{len(self.failed)} failed (e.g. {first[0]}: {first[1][:120]})")
+        return "; ".join(parts) + "."
+
+
+def detect_images(ws: Workspace, paths, weights, cfg: dict, channel: int, progress=no_progress) -> BatchReport:
+    """CNN candidates for each image, saved as ``candidates.csv`` (marks are not touched)."""
+    from .detect_cnn import detect_image, load_model, settings_for
+    from .preprocess import load_dapi_2d, preprocess
+
+    paths = list(paths)
+    rep = BatchReport()
+    model = load_model(weights, int(cfg["detect"]["patch_size"]))
+    c = settings_for(model, cfg)
+    d = c["detect"]
+    for i, p in enumerate(paths):
+        progress(i, len(paths))
+        iid = ws.image_id(p)
+        try:
+            img, _ = load_dapi_2d(str(p), channel, d.get("z_projection", "max"), scaling=d.get("scaling", "legacy"))
+            found = detect_image(model, preprocess(img, c["preprocess"]), {**c, "detect": {**d, "threshold": 0.0}})
+            pts = pd.DataFrame({"image": Path(p).name, "x": found["x"], "y": found["y"],
+                                "slice": pd.array([pd.NA] * len(found), dtype="Int64"), "channel": channel,
+                                "source": "cnn", "confidence": found["confidence"]})
+            if len(pts):
+                pts = io.fill_brightest_slice(io.validate_points(pts), np.asarray(stack.read_dapi(p, channel)))
+            ws.save_candidates(p, pts, weights)
+            rep.done.append(iid)
+        except Exception as e:  # noqa: BLE001 - one bad file must not stop a batch of hundreds
+            from .jobs import Cancelled
+
+            if isinstance(e, Cancelled):
+                raise
+            rep.failed[iid] = f"{type(e).__name__}: {e}"
+    progress(len(paths), len(paths))
+    return rep
+
+
+def _safe(name: str) -> str:
+    return re.sub(r"[^\w.\-]+", "_", name)
+
+
+def measure_images(ws: Workspace, paths, cfg: dict, fiji_exe: str, calibration=None,
+                   keep_images: bool = False, chunk: int = MEASURE_CHUNK, progress=no_progress) -> BatchReport:
+    """FIJIDTAcc on the reviewed marks (``marks.csv``) of each image; results saved per image.
+
+    ``calibration(path)`` returns ``(pixel_um, z_um)`` to write into the measured copy for images
+    whose file lacks them (None where the file has it), or raises ``ValueError`` to skip the image.
+    """
+    paths = list(paths)
+    rep = BatchReport()
+    todo = []
+    for p in paths:
+        iid = ws.image_id(p)
+        marks = ws.load_marks(p)
+        if marks is None or marks.empty:
+            rep.skipped[iid] = "no reviewed marks"
+            continue
+        try:
+            calib = calibration(p) if calibration else {}
+        except ValueError as e:
+            rep.skipped[iid] = str(e)
+            continue
+        todo.append((p, iid, marks, calib))
+    total = len(todo)
+    done = 0
+    try:
+        _measure_chunks(ws, todo, cfg, fiji_exe, keep_images, chunk, progress, rep)
+    finally:  # also after Cancel: what was measured stays in all_results.csv
+        ws.collect_results()
+    progress(total, total)
+    return rep
+
+
+def _measure_chunks(ws, todo, cfg, fiji_exe, keep_images, chunk, progress, rep):
+    from .fiji_bridge import run_fijidtacc
+
+    total, done = len(todo), 0
+    for start in range(0, total, chunk):
+        part = todo[start:start + chunk]
+        progress(done, total)
+        work = Path(tempfile.mkdtemp(prefix="ebmn_batch_"))
+        try:
+            img_dir, out_dir = work / "images", work / "results"
+            names = {}
+            for p, iid, marks, calib in part:
+                name = _safe(Path(iid).stem if not stack.is_zarr(p) else iid.split(".")[0]) + ".tif"
+                try:
+                    overlay.write_premarked(p, img_dir / name, marks, int(cfg["image"]["dapi_channel"]), **calib)
+                    names[Path(name).stem] = (p, iid)
+                except Exception as e:  # noqa: BLE001
+                    rep.failed[iid] = f"{type(e).__name__}: {e}"
+            if not names:
+                continue
+            r = run_fijidtacc(cfg, img_dir, out_dir, fiji_exe, progress=lambda *_: progress(done, total))
+            tables = sorted(out_dir.glob("*.csv"))
+            if not tables:
+                for _, iid in names.values():
+                    rep.failed[iid] = "FIJIDTAcc wrote no table: " + (r.stderr or r.stdout)[-300:]
+                continue
+            table = pd.concat([io.read_fijidtacc_table(t) for t in tables], ignore_index=True)
+            label = table["Label"].astype(str) if "Label" in table else pd.Series([""] * len(table))
+            log = r.stdout + "\n" + r.stderr
+            # FIJIDTAcc's other outputs (EB boxes named "G_<image>...", combined stacks, its Log) go
+            # to one folder per Fiji run; EB images only with keep_images, like a single measure
+            run_dir = ws.results_dir / "fijidtacc_runs" / f"{datetime.now():%Y%m%d_%H%M%S}_{start // chunk + 1:03d}"
+            ignore = None if keep_images else shutil.ignore_patterns("*.tif", "*.tiff")
+            shutil.copytree(out_dir, run_dir, dirs_exist_ok=True, ignore=ignore)
+            (run_dir / "fiji_log.txt").write_text(log)
+            (run_dir / "images.txt").write_text("\n".join(f"{s}\t{iid}" for s, (_, iid) in names.items()))
+            for stem, (p, iid) in names.items():
+                rows = table[label == stem]
+                if rows.empty and len(names) == 1:
+                    rows = table
+                dst = ws.fijidtacc_dir(p)
+                (dst / "fiji_log.txt").write_text(f"Measured in a batch; FIJIDTAcc's outputs are in {run_dir}\n\n{log}")
+                ws.save_results(p, rows.reset_index(drop=True), collect=False)
+                rep.done.append(iid)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+            done = min(start + chunk, total)

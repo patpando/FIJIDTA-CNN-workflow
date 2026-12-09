@@ -84,11 +84,13 @@ def point_roi(x: float, y: float, z: int, c: int, n_channels: int, index: int) -
     return roi.tobytes()
 
 
-def write_premarked(src: str | Path, dst: str | Path, points: pd.DataFrame, channel: int) -> Path:
+def write_premarked(src: str | Path, dst: str | Path, points: pd.DataFrame, channel: int,
+                    pixel_um: float | None = None, z_um: float | None = None) -> Path:
     """Copy ``src`` to ``dst`` with ``points`` as its point overlay (existing overlay replaced).
 
     Pixel data, calibration, LUTs and display ranges are kept. Points without a slice are
-    put on the brightest DAPI slice at that position.
+    put on the brightest DAPI slice at that position. ``pixel_um`` / ``z_um`` replace the
+    file's calibration (a pixel size the user set because the file has none).
     """
     from .stack import read_stack as read_any
 
@@ -106,5 +108,16 @@ def write_premarked(src: str | Path, dst: str | Path, points: pd.DataFrame, chan
         meta["Overlays"] = rois
     dst = Path(dst)
     dst.parent.mkdir(parents=True, exist_ok=True)
-    tifffile.imwrite(dst, data, imagej=True, resolution=info["resolution"], metadata=meta)
+    res = calibrate(meta, info["resolution"], pixel_um, z_um)
+    tifffile.imwrite(dst, data, imagej=True, resolution=res, metadata=meta)
     return dst
+
+
+def calibrate(meta: dict, resolution, pixel_um: float | None = None, z_um: float | None = None):
+    """Put a user-set pixel size / z step into ImageJ metadata; returns the TIFF resolution to write."""
+    if z_um:
+        meta["spacing"] = float(z_um)
+    if pixel_um:
+        meta["unit"] = "micron"
+        return (1 / float(pixel_um), 1 / float(pixel_um))
+    return resolution

@@ -166,8 +166,7 @@ def test_deconvolve_side_by_side_and_use(widget, marked_stack, qtbot):
     from ebmn.ui.widget import DECON, MIRROR
 
     widget.load(str(marked_stack))
-    assert widget.psf_na.value() == 1.3  # from the 40x objective preset
-    widget.psf_na.setValue(0)
+    assert widget.psf_na.value() == 0 and "unknown" in widget.na_row.label.text()  # never guessed
     widget.deconvolve()
     assert "NA" in widget.status.text()  # NA not set: asks for it
     widget.psf_na.setValue(1.3)
@@ -287,7 +286,7 @@ def test_body_objective_microscope_choices(widget, marked_stack, tmp_path):
     widget.objective.setCurrentIndex(widget.objective.findData("63x"))
     widget.microscope.setCurrentIndex(widget.microscope.findData("confocal"))
     widget.body.setCurrentIndex(widget.body.findData("mn"))
-    assert widget.psf_na.value() == 1.4 and widget.psf_settings().model == "confocal"
+    assert widget.psf_settings().model == "confocal"
     assert widget.cfg["fijidtacc"]["saturated_value"] == 65535 and widget.cfg["object"] == "MN"
     assert widget.channel.value() == 1  # the user's DAPI channel is kept
     widget.load(str(marked_stack))  # creates the workspace: it remembers the three choices
@@ -295,3 +294,297 @@ def test_body_objective_microscope_choices(widget, marked_stack, tmp_path):
     widget.body.setCurrentIndex(widget.body.findData("eb"))
     widget.set_workspace(str(widget.ws.root))
     assert widget.uses()["body"] == "eb"
+
+
+def _uncalibrated(tmp_path, name):
+    import tifffile
+
+    data = np.random.default_rng(1).integers(100, 200, (3, 2, 32, 40), dtype=np.uint16)
+    f = tmp_path / "data" / name
+    f.parent.mkdir(exist_ok=True)
+    tifffile.imwrite(f, data, imagej=True, metadata={"axes": "ZCYX"})
+    return f
+
+
+def test_image_info_known_or_unknown(widget, marked_stack, tmp_path):
+    widget.load(str(marked_stack))
+    assert "known:</b> 0.17 µm" in widget.pixel_row.label.text() and "from the file" in widget.pixel_row.label.text()
+    assert widget.z_row.known and not widget.na_row.known
+    widget.psf_na.setValue(1.25)  # NA is free to change, never taken from the magnification
+    assert "known:</b> 1.25" in widget.na_row.label.text()
+    assert widget.ws.settings["psf"]["na"] == 1.25
+    widget.objective.setCurrentIndex(widget.objective.findData("63x"))
+    assert widget.psf_na.value() == 1.25  # switching objective doesn't overwrite it
+
+    a, b = _uncalibrated(tmp_path, "a.tif"), _uncalibrated(tmp_path, "b.tif")
+    widget.open_folder(str(a.parent))
+    widget.load(str(a))
+    assert not widget.pixel_row.known and not widget.z_row.known
+    assert "unknown" in widget.pixel_row.label.text() and "set" in widget.pixel_row.label.text()
+    widget.fiji.setText(str(_fake_fiji(tmp_path)))
+    widget.viewer.layers[MARKS].add([1, 10, 10])
+    widget.measure()
+    assert "Pixel size is unknown" in widget.status.text() and widget._job is None
+    widget.pixel_row.edit()
+    widget.pixel_edit.setValue(0.2)
+    widget.pixel_row.finish()  # the OK button
+    assert widget.pixel_row.known and "set by you" in widget.pixel_row.label.text()
+    assert widget.viewer.layers[0].scale[2] == pytest.approx(0.2)
+    assert widget.ws.image_info(a) == {"pixel_um": 0.2}
+    assert widget._calibration_overrides() == {"pixel_um": 0.2}
+    widget.load(str(b))  # another image without a pixel size gets the same one
+    assert "images without one" in widget.pixel_row.label.text()
+    dst = tmp_path / "premarked.tif"
+    widget.save_premarked(str(dst))
+    from ebmn import stack
+
+    assert stack.stack_info(dst).pixel_um == pytest.approx(0.2)  # what FIJIDTAcc will measure with
+    widget.set_calibration("pixel_um", 0)  # forget
+    assert not widget.pixel_row.known
+
+
+def test_groups_and_compare_window(widget, tmp_path):
+    from ebmn.groups import Groups
+
+    files = [_uncalibrated(tmp_path, f"{s}_{i}.tif") for s in ("WT", "KO") for i in (1, 2)]
+    widget.open_folder(str(files[0].parent))
+    table = read_fijidtacc_table("tests/golden/cases/lee_lab_40x/expected.csv")
+    for f, rows in zip(files, (slice(0, 6), slice(6, 12), slice(12, 18), slice(18, 23))):
+        widget.ws.save_results(f, table.iloc[rows].reset_index(drop=True))
+    ids = [widget.ws.image_id(f) for f in files]
+
+    widget.image_list.clearSelection()
+    widget.image_list.item(widget.images.index(files[0])).setSelected(True)
+    widget.image_list.item(widget.images.index(files[1])).setSelected(True)
+    widget.group_pick.setEditText("WT/replicate 1")
+    widget.add_to_group()
+    assert Groups(widget.ws.root).images("WT") == sorted(ids[:2])
+
+    win = widget.open_compare()
+    assert win.tree.topLevelItemCount() == 1
+    assert win.new_group("KO") == "KO"
+    win.add_images(ids[2:], path="KO")
+    win.select("KO")
+    win.new_group("day 2", sub=True)
+    assert widget.groups.paths == ["KO", "KO/day 2", "WT", "WT/replicate 1"]
+    widget.groups.held = []
+    widget.groups.hold("WT")
+    widget.groups.hold("KO")
+    win.reload()
+    assert win.table.rowCount() == 2
+    s = win.summary.set_index("group")
+    good = table[table["Quality"] == "G"]
+    n_wt = int((table.iloc[:12]["Quality"] == "G").sum())
+    assert s.loc["WT", "good"] == n_wt and s.loc["WT", "images"] == 2
+    assert s.loc["WT", "mean_Area"] == pytest.approx(good["Area"].iloc[:n_wt].mean())
+    assert pd.notna(s.loc["KO", "p_vs_first"])
+    out = win.export(str(tmp_path / "out" / "compare_summary.csv"))
+    assert out.exists() and (tmp_path / "out" / "compare_ebs.csv").exists()
+    ebs = pd.read_csv(tmp_path / "out" / "compare_ebs.csv")
+    assert set(ebs["group"]) == {"WT", "KO"} and len(ebs) == len(good)
+
+    win.select("WT/replicate 1")
+    win.rename_group("Controls/WT rep 1")
+    assert "Controls/WT rep 1" in widget.groups.paths and "WT/replicate 1" not in widget.groups.paths
+    widget.load(str(files[0]))
+    assert "Controls/WT rep 1" in widget.group_label.text()
+
+
+BATCH_FIJI = """#!/usr/bin/env python3
+import sys
+from pathlib import Path
+import pandas as pd
+args = dict(kv.split("=", 1) for kv in sys.argv[-1].split(";"))
+imgs, out = Path(args["imgDir"]), Path(args["saveImg"])
+out.mkdir(parents=True, exist_ok=True)
+t = pd.read_csv("{expected}")
+names = sorted(p.stem for p in imgs.glob("*.tif"))
+t["Label"] = [names[i % len(names)] for i in range(len(t))]
+(out / "runs.txt").write_text(str(len(names)))
+with open(Path("{log}"), "a") as f:
+    f.write(str(len(names)) + "\\n")
+t.to_csv(out / "results.csv", index=False)
+"""
+
+
+def test_many_images_rules_filter_and_batch_measure(widget, tmp_path, qtbot):
+    import stat
+
+    lib1 = tmp_path / "lib1"
+    lib2 = tmp_path / "lib2"
+    for d, strain in ((lib1, "WT"), (lib2, "N2KO")):
+        for k in (1, 2):
+            for i in range(3):
+                f = _uncalibrated(tmp_path, f"x.tif")
+                d.mkdir(exist_ok=True)
+                f.rename(d / f"20210424_{strain}_set{k}_pos_{i}.tif")
+    widget.open_folder(str(lib1))
+    win = widget.open_compare()
+    win.rule_preset.setCurrentIndex(2)  # strain / set
+    assert "6 of 6 images into 2 groups" in win.note.text()
+    win.apply_rule()
+    widget.add_folder(str(lib2))  # images from another folder follow the saved rule
+    assert len(widget.images) == 12
+    assert sorted(widget.groups.children(None)) == ["N2KO", "WT"]
+    assert widget.groups.images("N2KO") == sorted(widget.ws.image_id(p) for p in lib2.iterdir())
+    assert all(i.startswith("lib2__") for i in widget.groups.images("N2KO"))
+
+    widget.list_filter.setText("N2KO set2")
+    shown = widget.shown_images()
+    assert len(shown) == 3 and all("N2KO_set2" in p.name for p in shown)
+    widget.image_list.setCurrentRow(widget.images.index(shown[0]))
+    widget.step_image(1)
+    assert widget.path == shown[1]  # Next skips hidden images
+    widget.list_filter.setText("")
+
+    # marks for 5 images; pixel size set for images without one
+    widget.set_calibration("pixel_um", 0.17)
+    for p in widget.images[:5]:
+        widget.ws.save_marks(p, pd.DataFrame({"image": p.name, "x": [10.5], "y": [10.5],
+                                              "slice": pd.array([1], dtype="Int64"),
+                                              "channel": pd.array([2], dtype="Int64"), "source": "user", "confidence": 1.0}))
+    log = tmp_path / "fiji_runs.txt"
+    exe = tmp_path / "batch_fiji.py"
+    exe.write_text(BATCH_FIJI.format(expected=Path("tests/golden/cases/lee_lab_40x/expected.csv").resolve(), log=log))
+    exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+    widget.fiji.setText(str(exe))
+    import ebmn.batch
+
+    ebmn.batch.MEASURE_CHUNK = 2
+    try:
+        from ebmn.batch import measure_images
+
+        widget.batch_scope.setCurrentIndex(widget.batch_scope.findData("shown"))
+        assert len(widget.batch_images()) == 12
+        cfg = {**widget.cfg, "image": {**widget.cfg["image"], "dapi_channel": 2}}
+        rep = measure_images(widget.ws, widget.images, cfg, str(exe), chunk=2,
+                             calibration=lambda p: {"pixel_um": 0.17})
+    finally:
+        ebmn.batch.MEASURE_CHUNK = 20
+    assert len(rep.done) == 5 and len(rep.skipped) == 7 and not rep.failed
+    assert log.read_text().split() == ["2", "2", "1"]  # 3 Fiji runs for 5 images
+    allr = widget.ws.all_results()
+    assert allr["image_id"].nunique() == 5 and len(allr) == 3 * 23  # each fake run returns 23 EBs
+    assert "skipped 7 (no reviewed marks)" in rep.text("Measured")
+
+    widget.batch_measure()  # same through the app's job runner
+    qtbot.waitUntil(lambda: widget._job is None, timeout=60000)
+    assert widget.status.text().startswith("Measured 5 images"), widget.status.text()
+    win.refresh(recollect=True)
+    assert list(win.summary["group"]) == ["WT", "N2KO"]  # WT is the reference
+    win.make_reference("N2KO")
+    assert list(win.summary["group"]) == ["N2KO", "WT"]
+    s = win.summary.set_index("group")
+    assert s.loc["WT", "images_measured"] == 5 and s.loc["N2KO", "images_measured"] == 0
+
+
+def test_batch_find_candidates(widget, tmp_path, qtbot):
+    import torch
+
+    from ebmn.detect_cnn import SimplePatchClassifier
+
+    torch.manual_seed(0)
+    torch.save(SimplePatchClassifier(50).eval().state_dict(), tmp_path / "w.pth")
+    for i in range(3):
+        _uncalibrated(tmp_path, f"img_{i}.tif")
+    widget.open_folder(str(tmp_path / "data"))
+    widget.weights.setText(str(tmp_path / "w.pth"))
+    widget.batch_scope.setCurrentIndex(widget.batch_scope.findData("shown"))
+    widget.batch_detect()
+    qtbot.waitUntil(lambda: widget._job is None, timeout=120000)
+    assert widget.status.text().startswith("Found candidates in 3 images"), widget.status.text()
+    m = widget.ws.manifest()
+    assert (m["status"] == "candidates").sum() == 3
+
+
+def test_help_tooltips_and_explainers(widget, qtbot):
+    from qtpy.QtWidgets import QLabel
+
+    from ebmn.ui.help import HELP, gif_path
+
+    assert all(HELP[k][0] for k in HELP)
+    for gif in ("pixel_size.gif", "numerical_aperture.gif", "cnn.gif", "circularity.gif", "filters.gif", "pipeline.gif"):
+        assert any(gif_path(k) and gif_path(k).name == gif for k in HELP)
+    labels = [l for l in widget.findChildren(QLabel) if "ⓘ" in l.text()]
+    assert len(labels) >= 12 and all(l.toolTip() for l in labels)
+    assert widget.detect_btn.toolTip() and widget.batch_measure_btn.toolTip()
+    dlg = widget.show_help("na", "Objective NA")
+    assert "n · sin θ" in dlg.text.text() and dlg.movie is not None and dlg.movie.isValid()
+    dlg.close()
+    dlg = widget.show_help("saving", "Saving")
+    assert dlg.movie is None
+    dlg.close()
+
+
+def test_learn_gallery_has_every_animation(widget):
+    from ebmn.ui.help import EXPLAINERS, LEARN
+
+    gifs = [g for _t, g, _c in LEARN]
+    assert sorted(gifs) == sorted(p.name for p in EXPLAINERS.glob("*.gif"))  # every animation, once
+    win = widget.open_learn()
+    assert win.topics.count() == len(LEARN) and win.movie is not None and win.movie.isValid()
+    assert "Fluorescence" in win.caption.text() and not win.prev_btn.isEnabled()
+    win.next_btn.click()
+    assert win.topics.currentRow() == 1 and "pixel size" in win.caption.text()
+    win.show_topic(len(LEARN) - 1)
+    assert "U-Net" in win.caption.text() and not win.next_btn.isEnabled()
+    win.close()
+
+
+def test_filters_preview_and_training_settings(widget, marked_stack):
+    from ebmn.config import load_config
+
+    widget.load(str(marked_stack))
+    base = load_config("tetrahymena_eb_40x")["preprocess"]
+    assert all(widget.filter_settings()[k] == base[k] for k in ("tophat", "dog", "clahe", "gaussian"))
+    widget.show_filtered(steps=True)
+    names = [l.name for l in widget.viewer.layers if l.name.startswith("Filtered: ")]
+    assert names == ["Filtered: input", "Filtered: top-hat", "Filtered: CLAHE", "Filtered: Gaussian blur"]
+    assert widget.viewer.layers[-1].name == MARKS
+    widget.f_tophat_size.setValue(21)
+    widget.f_extra.setCurrentIndex(widget.f_extra.findData("log"))
+    widget.show_filtered()
+    names = [l.name for l in widget.viewer.layers if l.name.startswith("Filtered: ")]
+    assert names == ["Filtered: Gaussian blur", "Filtered: Laplacian of Gaussian"]
+    widget.f_for_training.setChecked(True)
+    assert widget.ws.settings["filters"]["preprocess"]["tophat"]["se_size"] == 21
+    assert widget.ws.settings["filters"]["for_training"] is True
+
+
+def test_eb_boxes_and_masks(widget, marked_stack):
+    import tifffile
+
+    widget.load(str(marked_stack))
+    widget.show_eb_boxes()
+    assert "Keep FIJIDTAcc's EB images" in widget.status.text()
+    d = widget.ws.fijidtacc_dir(marked_stack)
+    (d / "smallImgs").mkdir()
+    (d / "bigImgs" / "MaskedImgs").mkdir(parents=True)
+    boxes = np.random.default_rng(0).integers(0, 4000, (3, 50, 50), dtype=np.uint16)
+    tifffile.imwrite(d / "smallImgs" / "markedsmallStack.tif", boxes)
+    tifffile.imwrite(d / "bigImgs" / "MaskedImgs" / "markedsmallStack_BW.tif", (boxes > 3000).astype(np.uint8) * 255)
+    tifffile.imwrite(d / "bigImgs" / "markedbigStack.tif", boxes)
+    found = widget.eb_box_files()
+    assert len(found) == 1 and found[0][1].name == "markedsmallStack_BW.tif"
+    v = widget.show_eb_boxes()
+    assert [l.name for l in v.layers] == ["markedsmallStack", "markedsmallStack_BW", "markedbigStack"]
+    v.close()
+
+
+def test_other_channels_and_luts(widget, marked_stack):
+    widget.load(str(marked_stack))
+    assert not widget._channel_layers()
+    widget.other_channels_btn.setChecked(True)
+    layers = widget._channel_layers()
+    assert [l.name for l in layers] == ["Ch 1"] and layers[0].blending == "additive"
+    assert widget.viewer.layers[-1].name == MARKS  # marks stay on top
+    widget.set_lut("fire", layer="DAPI (marked.tif)")
+    widget.set_lut("magenta", layer="Ch 1")
+    assert widget.viewer.layers["DAPI (marked.tif)"].colormap.name == "fire"
+    assert widget.ws.settings["luts"] == {"DAPI": "fire", "Ch 1": "magenta"}
+    widget.load(str(marked_stack))  # reopening keeps the channels and colors
+    assert widget.viewer.layers["Ch 1"].colormap.name == "magenta"
+    assert widget.viewer.layers["DAPI (marked.tif)"].colormap.name == "fire"
+    assert "Ch 1" in [widget.lut_layer.itemText(i) for i in range(widget.lut_layer.count())]
+    widget.other_channels_btn.setChecked(False)
+    assert not widget._channel_layers()
