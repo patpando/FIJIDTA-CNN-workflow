@@ -25,7 +25,10 @@ ebmn ui path/to/stack.tif        # or open napari and pick Plugins > EB / MN wor
    your marks are saved when you switch, and come back when you return.
 1. **Open** a DAPI stack. Existing Fiji point marks load as the *EB marks* layer.
 2. **Find candidates** with the CNN, set the minimum confidence, **Accept shown**.
-3. **Review**: add or delete marks on each EB's slice (napari's point tools).
+3. **Review**: add or delete marks on each EB's slice (napari's point tools: **2** add, **3** select,
+   **Delete** remove). **Ctrl+Z** undoes a mark edit, **Ctrl+Y** / **Ctrl+Shift+Z** redoes it. The
+   *View* box has a slice slider that is always visible, a 2D/3D switch and **Reset view** (back to
+   2D, normal axes, whole image, brightest slice).
 4. **Measure with FIJIDTAcc**: runs the macro on your marks (set the Fiji launcher once) and
    draws each EB as a circle of its measured area, green = good, red = bad, yellow = saturated.
    Click a table row to jump to that EB.
