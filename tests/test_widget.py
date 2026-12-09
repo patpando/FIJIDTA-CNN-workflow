@@ -166,8 +166,7 @@ def test_deconvolve_side_by_side_and_use(widget, marked_stack, qtbot):
     from ebmn.ui.widget import DECON, MIRROR
 
     widget.load(str(marked_stack))
-    assert widget.psf_na.value() == 1.3  # from the 40x objective preset
-    widget.psf_na.setValue(0)
+    assert widget.psf_na.value() == 0 and "unknown" in widget.na_row.label.text()  # never guessed
     widget.deconvolve()
     assert "NA" in widget.status.text()  # NA not set: asks for it
     widget.psf_na.setValue(1.3)
@@ -287,7 +286,7 @@ def test_body_objective_microscope_choices(widget, marked_stack, tmp_path):
     widget.objective.setCurrentIndex(widget.objective.findData("63x"))
     widget.microscope.setCurrentIndex(widget.microscope.findData("confocal"))
     widget.body.setCurrentIndex(widget.body.findData("mn"))
-    assert widget.psf_na.value() == 1.4 and widget.psf_settings().model == "confocal"
+    assert widget.psf_settings().model == "confocal"
     assert widget.cfg["fijidtacc"]["saturated_value"] == 65535 and widget.cfg["object"] == "MN"
     assert widget.channel.value() == 1  # the user's DAPI channel is kept
     widget.load(str(marked_stack))  # creates the workspace: it remembers the three choices
@@ -295,3 +294,97 @@ def test_body_objective_microscope_choices(widget, marked_stack, tmp_path):
     widget.body.setCurrentIndex(widget.body.findData("eb"))
     widget.set_workspace(str(widget.ws.root))
     assert widget.uses()["body"] == "eb"
+
+
+def _uncalibrated(tmp_path, name):
+    import tifffile
+
+    data = np.random.default_rng(1).integers(100, 200, (3, 2, 32, 40), dtype=np.uint16)
+    f = tmp_path / "data" / name
+    f.parent.mkdir(exist_ok=True)
+    tifffile.imwrite(f, data, imagej=True, metadata={"axes": "ZCYX"})
+    return f
+
+
+def test_image_info_known_or_unknown(widget, marked_stack, tmp_path):
+    widget.load(str(marked_stack))
+    assert "known:</b> 0.17 µm" in widget.pixel_row.label.text() and "from the file" in widget.pixel_row.label.text()
+    assert widget.z_row.known and not widget.na_row.known
+    widget.psf_na.setValue(1.25)  # NA is free to change, never taken from the magnification
+    assert "known:</b> 1.25" in widget.na_row.label.text()
+    assert widget.ws.settings["psf"]["na"] == 1.25
+    widget.objective.setCurrentIndex(widget.objective.findData("63x"))
+    assert widget.psf_na.value() == 1.25  # switching objective doesn't overwrite it
+
+    a, b = _uncalibrated(tmp_path, "a.tif"), _uncalibrated(tmp_path, "b.tif")
+    widget.open_folder(str(a.parent))
+    widget.load(str(a))
+    assert not widget.pixel_row.known and not widget.z_row.known
+    assert "unknown" in widget.pixel_row.label.text() and "set" in widget.pixel_row.label.text()
+    widget.fiji.setText(str(_fake_fiji(tmp_path)))
+    widget.viewer.layers[MARKS].add([1, 10, 10])
+    widget.measure()
+    assert "Pixel size is unknown" in widget.status.text() and widget._job is None
+    widget.pixel_row.edit()
+    widget.pixel_edit.setValue(0.2)
+    widget.pixel_row.finish()  # the OK button
+    assert widget.pixel_row.known and "set by you" in widget.pixel_row.label.text()
+    assert widget.viewer.layers[0].scale[2] == pytest.approx(0.2)
+    assert widget.ws.image_info(a) == {"pixel_um": 0.2}
+    assert widget._calibration_overrides() == {"pixel_um": 0.2}
+    widget.load(str(b))  # another image without a pixel size gets the same one
+    assert "images without one" in widget.pixel_row.label.text()
+    dst = tmp_path / "premarked.tif"
+    widget.save_premarked(str(dst))
+    from ebmn import stack
+
+    assert stack.stack_info(dst).pixel_um == pytest.approx(0.2)  # what FIJIDTAcc will measure with
+    widget.set_calibration("pixel_um", 0)  # forget
+    assert not widget.pixel_row.known
+
+
+def test_groups_and_compare_window(widget, tmp_path):
+    from ebmn.groups import Groups
+
+    files = [_uncalibrated(tmp_path, f"{s}_{i}.tif") for s in ("WT", "KO") for i in (1, 2)]
+    widget.open_folder(str(files[0].parent))
+    table = read_fijidtacc_table("tests/golden/cases/lee_lab_40x/expected.csv")
+    for f, rows in zip(files, (slice(0, 6), slice(6, 12), slice(12, 18), slice(18, 23))):
+        widget.ws.save_results(f, table.iloc[rows].reset_index(drop=True))
+    ids = [widget.ws.image_id(f) for f in files]
+
+    widget.image_list.clearSelection()
+    widget.image_list.item(widget.images.index(files[0])).setSelected(True)
+    widget.image_list.item(widget.images.index(files[1])).setSelected(True)
+    widget.group_pick.setEditText("WT/replicate 1")
+    widget.add_to_group()
+    assert Groups(widget.ws.root).images("WT") == sorted(ids[:2])
+
+    win = widget.open_compare()
+    assert win.tree.topLevelItemCount() == 1
+    assert win.new_group("KO") == "KO"
+    win.add_images(ids[2:], path="KO")
+    win.select("KO")
+    win.new_group("day 2", sub=True)
+    assert widget.groups.paths == ["KO", "KO/day 2", "WT", "WT/replicate 1"]
+    widget.groups.held = []
+    widget.groups.hold("WT")
+    widget.groups.hold("KO")
+    win.reload()
+    assert win.table.rowCount() == 2
+    s = win.summary.set_index("group")
+    good = table[table["Quality"] == "G"]
+    n_wt = int((table.iloc[:12]["Quality"] == "G").sum())
+    assert s.loc["WT", "good"] == n_wt and s.loc["WT", "images"] == 2
+    assert s.loc["WT", "mean_Area"] == pytest.approx(good["Area"].iloc[:n_wt].mean())
+    assert pd.notna(s.loc["KO", "p_vs_first"])
+    out = win.export(str(tmp_path / "out" / "compare_summary.csv"))
+    assert out.exists() and (tmp_path / "out" / "compare_ebs.csv").exists()
+    ebs = pd.read_csv(tmp_path / "out" / "compare_ebs.csv")
+    assert set(ebs["group"]) == {"WT", "KO"} and len(ebs) == len(good)
+
+    win.select("WT/replicate 1")
+    win.rename_group("Controls/WT rep 1")
+    assert "Controls/WT rep 1" in widget.groups.paths and "WT/replicate 1" not in widget.groups.paths
+    widget.load(str(files[0]))
+    assert "Controls/WT rep 1" in widget.group_label.text()

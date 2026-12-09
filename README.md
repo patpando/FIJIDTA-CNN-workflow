@@ -19,10 +19,16 @@ ebmn ui path/to/stack.tif        # or open napari and pick Plugins > EB / MN wor
 ```
 
 0. **Settings**: choose the **Body type** (EB, MN, or *Other* for any other extranuclear DNA
-   body), the **Objective** (40x or 63x: sets NA and immersion) and the **Microscope** (widefield
-   or confocal: sets the PSF model). They are independent, so MN at 40x on a confocal works as
+   body), the **Objective** (40x or 63x; recorded with the outputs) and the **Microscope**
+   (widefield or confocal: sets the PSF model and detector range). They are independent, so MN at 40x on a confocal works as
    well as EBs at 63x. Add your own as YAML files in `configs/bodies`, `configs/objectives` or
    `configs/microscopes`; on the command line use `-c mn/63x/confocal`.
+0. **Image info** shows what is known about the open image: **Pixel size** and **Z step** read
+   from the file ("known: 0.1705 µm (from the file)"), or "unknown: set" when the file has none.
+   Click *set* (or *change*) to enter it; a value you set for an image without one is used for
+   the other such images in the same output folder too. FIJIDTAcc measures in µm, so it won't run
+   until the pixel size is known. **Objective NA** and **Immersion** are yours to set (from the
+   objective barrel); nothing is guessed from the magnification. Only deconvolution uses them.
 0. **Data folder**: pick the folder with your stacks (subfolders included). It can be a local
    folder, a mapped network drive, or a SharePoint/Teams library synced with OneDrive. The stacks
    are read where they are and never changed. Outputs go to **Save outputs in** (default
@@ -45,6 +51,25 @@ ebmn ui path/to/stack.tif        # or open napari and pick Plugins > EB / MN wor
    the next suggestions better.
 
 Command line: `ebmn train training/training_set.csv -o weights/my_cnn.pth`.
+
+### Groups: strains, conditions, working sets
+
+Put images into **groups**, and groups into groups: `WT`, `WT/replicate 1`, `Knockouts/N2KO/day 2`.
+In the *Groups* box, select images in the list (Ctrl/Shift-click for several), type or pick a
+group and click **Add selected images**. **Compare groups…** opens a separate window:
+
+- the tree on the left shows groups, subgroups and their images; buttons make, rename/move and
+  delete groups (images are never deleted, only taken out of a group);
+- tick groups to put them on the compare list (kept with the output folder);
+- the table shows one row per ticked group, from the FIJIDTAcc results saved so far: images,
+  EBs measured, % good, EBs per image, and n / mean / SD / SEM / median of the chosen measure
+  (area, mean intensity, integrated density or circularity) for good or all EBs, raw or
+  deconvolved, plus a two-sided Mann-Whitney U p-value against the first group;
+- **Export CSV** writes that table and a second one with every EB and its group, ready for other
+  statistics (e.g. per-image means or the MannWhitU-Wilcoxon scripts).
+
+A group includes its subgroups, so ticking `WT` pools all its replicates. Groups are saved in
+`groups.yaml` in the output folder.
 
 ## Big data: SharePoint, network drives, OME-Zarr
 
@@ -72,8 +97,9 @@ Widefield DAPI blurs each point about 3x more in z than in x/y. The app can deco
 channel and keep it **next to** the raw data. Raw stays the default, so FIJIDTAcc's published
 numbers don't change; you choose per image which data the CNN and FIJIDTAcc use and compare both.
 
-1. In *PSF / deconvolution*, enter the objective's **NA** and **immersion** (from the objective
-   barrel) and the emission wavelength (461 nm for DAPI). Or pick a **Bead PSF**: a z-stack of one
+1. Under *Image info*, set the objective's **NA** and **immersion** (from the objective barrel),
+   and check that pixel size and z step are known; in *PSF / deconvolution* check the emission
+   wavelength (461 nm for DAPI). Or pick a **Bead PSF**: a z-stack of one
    sub-resolution fluorescent bead taken with the same objective, pixel size and z step (best).
 2. **Deconvolve DAPI** (Richardson-Lucy, 20 iterations, about 15 s for a 200 MB stack). Raw shows on
    the left, deconvolved on the right, with your marks on both.
@@ -91,16 +117,19 @@ never copied into it.
 
 ```
 ebmn_output/
-  ebmn_workspace.yaml          data folder, config, DAPI channel
+  ebmn_workspace.yaml          data folder, settings, DAPI channel, NA, pixel size for images without one
+  groups.yaml                  your groups and subgroups, and which are ticked for comparing
   manifest.csv                 every image: status (new / candidates / reviewed / measured / in_training), counts
   images/<subfolder>__<image>/
     marks.csv                  your reviewed marks (ebmn-points v1)
+    image_info.json            pixel size / z step you set for this image (only if you did)
     marks_rois.zip             the same marks for Fiji's ROI Manager
     candidates.csv             the CNN's last suggestions and which weights made them
     results.csv                FIJIDTAcc table
     fijidtacc/                 everything FIJIDTAcc wrote, plus its log
   results/all_results.csv      all FIJIDTAcc rows with an image_id column (for stats)
   results/summary.csv          per image: measured, good/bad/saturated, mean area and intensity
+  results/compare_*.csv        group comparisons you exported
   training/training_set.csv    what "Add to training set" collected
   models/ebmn_cnn_<date>.pth   CNNs trained here, each with a .json card (images, epochs, checks)
   exports/                     zips from "Package outputs"

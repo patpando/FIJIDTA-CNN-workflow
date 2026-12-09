@@ -18,10 +18,12 @@ def test_presets_keep_their_values():
 def test_parts_are_independent():
     a = compose("eb", "63x", "confocal")
     b = load_config("mn/40x/widefield")
-    assert a["object"] == "EB" and a["psf"]["na"] == 1.4 and a["psf"]["model"] == "confocal"
-    assert b["object"] == "MN" and b["psf"]["na"] == 1.3 and b["psf"]["model"] == "widefield"
+    assert a["object"] == "EB" and a["objective"]["magnification"] == 63 and a["psf"]["model"] == "confocal"
+    assert b["object"] == "MN" and b["objective"]["magnification"] == 40 and b["psf"]["model"] == "widefield"
     # body sizes are in microns: the objective does not change them
     assert a["fijidtacc"]["box_um"] == compose("eb", "40x", "confocal")["fijidtacc"]["box_um"]
+    # NA, immersion and pixel size are never guessed from the magnification
+    assert "na" not in a["psf"] and "immersion" not in a["psf"] and not a["objective"].get("pixel_um")
     assert set(choices("body")) >= {"eb", "mn", "other"}
     assert set(choices("microscope")) == {"widefield", "confocal"}
 

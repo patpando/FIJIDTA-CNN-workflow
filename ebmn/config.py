@@ -2,7 +2,8 @@
 
 - **body type** (``configs/bodies``): what is measured, e.g. EB, MN or another extranuclear DNA
   body. FIJIDTAcc sizes are in microns, so they do not depend on the objective.
-- **objective** (``configs/objectives``): magnification, NA, immersion, nominal pixel size.
+- **objective** (``configs/objectives``): magnification. NA, immersion and pixel size are not
+  guessed from it: they come from the image file or the user (the app's Image info box).
 - **microscope** (``configs/microscopes``): widefield or confocal (PSF model, detector range).
 
 They are layered ``base < microscope < objective < body < overrides``. A preset

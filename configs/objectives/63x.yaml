@@ -1,6 +1,4 @@
-label: 63x oil, NA 1.40
+label: 63x
 magnification: 63
-pixel_um: null             # set for your camera; only used when an image has no calibration
-psf:
-  na: 1.40                 # typical 63x oil objective: check the objective barrel (e.g. "63x/1.40 Oil")
-  immersion: oil
+# NA, immersion and pixel size are not set here: objectives and cameras differ too much.
+# The app shows them as "unknown: set" until the image file or the user gives them.

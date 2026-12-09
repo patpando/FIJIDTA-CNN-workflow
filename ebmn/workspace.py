@@ -5,10 +5,12 @@ SharePoint / OneDrive folder, a USB disk). A *workspace* is a separate folder th
 output, one subfolder per image, so a run can be resumed, shared or zipped::
 
     <workspace>/
-      ebmn_workspace.yaml          settings: data folder, config name, DAPI channel, created
+      ebmn_workspace.yaml          settings: data folder, config name, DAPI channel, PSF, created
+      groups.yaml                  groups of images (strains, conditions, working sets); see ebmn.groups
       manifest.csv                 one row per image: where it is, status, counts, last change
       images/<image id>/
         marks.csv                  reviewed marks (ebmn-points v1)  <- the source of truth
+        image_info.json            pixel size / z step you set because the file has none (or is wrong)
         marks_rois.zip             the same marks as a Fiji ROI Manager zip
         candidates.csv             last CNN suggestions, with the weights that made them
         fijidtacc/                 FIJIDTAcc's tables and logs (its EB images only with "Keep FIJIDTAcc's EB images")
@@ -18,6 +20,7 @@ output, one subfolder per image, so a run can be resumed, shared or zipped::
         results_deconvolved.csv    FIJIDTAcc on the deconvolved data, logs in fijidtacc_deconvolved/
       results/all_results.csv      every image's FIJIDTAcc rows, with ``image_id`` and ``data`` (raw/deconvolved)
       results/summary.csv          per image and data: EBs measured, G/B/S, mean area and intensity
+      results/compare_*.csv        group comparisons you exported (per group, and every EB with its group)
       training/training_set.csv    reviewed marks + deleted suggestions for ebmn train
       models/<name>.pth            CNNs trained here, each with <name>.json (data, epochs, checks)
       exports/                     zips made by ``package``
@@ -119,6 +122,26 @@ class Workspace:
             (d / "marks_rois.zip").unlink()
         self.update(image_path, status="reviewed", n_marks=len(marks))
         return d / "marks.csv"
+
+    def image_info(self, image_path) -> dict:
+        """Calibration the user set for this image (``pixel_um``, ``z_um``); empty if none."""
+        f = self.root / "images" / self.image_id(image_path) / "image_info.json"
+        return json.loads(f.read_text()) if f.exists() else {}
+
+    def save_image_info(self, image_path, **values) -> dict:
+        """Set (or, with ``None``, forget) the user's ``pixel_um`` / ``z_um`` for one image."""
+        info = self.image_info(image_path)
+        for k, v in values.items():
+            if v is None:
+                info.pop(k, None)
+            else:
+                info[k] = float(v)
+        f = self.image_dir(image_path) / "image_info.json"
+        if info:
+            f.write_text(json.dumps(info, indent=2))
+        elif f.exists():
+            f.unlink()
+        return info
 
     def load_marks(self, image_path) -> pd.DataFrame | None:
         f = self.root / "images" / self.image_id(image_path) / "marks.csv"
