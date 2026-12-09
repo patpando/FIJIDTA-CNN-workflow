@@ -17,6 +17,7 @@ dependencies = [
   "opencv-python-headless",
   "torch",
   "roifile",
+  "scipy",
 ]
 
 [project.optional-dependencies]

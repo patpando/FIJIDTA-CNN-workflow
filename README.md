@@ -61,6 +61,24 @@ Command line: `ebmn train training/training_set.csv -o weights/my_cnn.pth`.
   Pixels, calibration and Fiji point marks are kept exactly. Open the Zarr folder as the data folder; FIJIDTAcc
   still runs on a temporary TIFF made from it.
 
+## Point spread function: deconvolution (optional)
+
+Widefield DAPI blurs each point about 3x more in z than in x/y. The app can deconvolve the DAPI
+channel and keep it **next to** the raw data. Raw stays the default, so FIJIDTAcc's published
+numbers don't change; you choose per image which data the CNN and FIJIDTAcc use and compare both.
+
+1. In *PSF / deconvolution*, enter the objective's **NA** and **immersion** (from the objective
+   barrel) and the emission wavelength (461 nm for DAPI). Or pick a **Bead PSF**: a z-stack of one
+   sub-resolution fluorescent bead taken with the same objective, pixel size and z step (best).
+2. **Deconvolve DAPI** (Richardson-Lucy, 20 iterations, about 15 s for a 200 MB stack). Raw shows on
+   the left, deconvolved on the right, with your marks on both.
+3. Tick **Use for CNN + measuring** to run steps 2 and 4 on the deconvolved data. Results go to
+   `results_deconvolved.csv`; the status line and `results/summary.csv` show raw and deconvolved
+   side by side. Saturation (S) is judged on raw data only, because deconvolution raises peaks.
+
+Command line: `ebmn deconvolve data/ decon/ --na 1.3 --immersion oil`, then
+`ebmn measure decon/ results/ --deconvolved`.
+
 ## Where outputs are saved
 
 Everything the app makes goes into one workspace folder, one subfolder per image. Raw stacks are
@@ -107,6 +125,7 @@ ebmn convert out/<table>.csv results_points.csv                      # back to t
 | `ebmn/preprocess.py`, `ebmn/detect_cnn.py` | CNN1 inference, ported from `CNN1EBClassifier.ipynb` |
 | `ebmn/fiji_bridge.py` | runs FIJIDTAcc headless from Python |
 | `ebmn/stack.py` | DAPI-only and lazy reading of TIFF / OME-Zarr stacks, `ebmn to-zarr` |
+| `ebmn/psf.py` | calculated or bead-measured PSF, Richardson-Lucy deconvolution |
 | `ebmn/workspace.py` | the output folder layout, manifest, results summary, packaging |
 | `configs/` | per organism/magnification settings, in microns |
 | `tests/golden/` | golden test locking FIJIDTAcc results on real stacks |

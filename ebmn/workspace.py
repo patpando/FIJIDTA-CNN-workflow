@@ -13,8 +13,11 @@ output, one subfolder per image, so a run can be resumed, shared or zipped::
         candidates.csv             last CNN suggestions, with the weights that made them
         fijidtacc/                 everything FIJIDTAcc wrote for this image
         results.csv                FIJIDTAcc table (copy of the one in fijidtacc/)
-      results/all_results.csv      every image's FIJIDTAcc rows, with an ``image_id`` column
-      results/summary.csv          per image: EBs measured, G/B/S, mean area and intensity
+        dapi_deconvolved.tif       deconvolved DAPI channel (only if you deconvolved; see ebmn.psf)
+        psf.tif, psf.json          the PSF used for it and its settings
+        fijidtacc_deconvolved/     FIJIDTAcc run on the deconvolved data, results_deconvolved.csv
+      results/all_results.csv      every image's FIJIDTAcc rows, with ``image_id`` and ``data`` (raw/deconvolved)
+      results/summary.csv          per image and data: EBs measured, G/B/S, mean area and intensity
       training/training_set.csv    reviewed marks + deleted suggestions for ebmn train
       models/<name>.pth            CNNs trained here, each with <name>.json (data, epochs, checks)
       exports/                     zips made by ``package``
@@ -38,6 +41,7 @@ from . import io
 
 MANIFEST_COLUMNS = ["image_id", "image_path", "status", "n_marks", "n_candidates", "n_measured",
                     "n_good", "updated"]
+VARIANTS = ("raw", "deconvolved")   # which DAPI data FIJIDTAcc measured
 STATUS_ORDER = ["new", "candidates", "reviewed", "measured", "in_training"]
 WORKSPACE_FILE = "ebmn_workspace.yaml"
 
@@ -58,6 +62,11 @@ class Workspace:
             if v is not None:
                 self.settings[k] = v
         f.write_text(yaml.safe_dump(self.settings, sort_keys=False))
+
+    def save_settings(self, **values):
+        """Remember app settings (e.g. the PSF) with this workspace."""
+        self.settings.update(values)
+        (self.root / WORKSPACE_FILE).write_text(yaml.safe_dump(self.settings, sort_keys=False))
 
     # ------------------------------------------------------------------ layout
     @property
@@ -124,22 +133,54 @@ class Workspace:
         self.update(image_path, status="candidates", n_candidates=len(cands))
         return d / "candidates.csv"
 
-    def fijidtacc_dir(self, image_path) -> Path:
-        d = self.image_dir(image_path) / "fijidtacc"
+    def fijidtacc_dir(self, image_path, variant: str = "raw") -> Path:
+        d = self.image_dir(image_path) / ("fijidtacc" if variant == "raw" else f"fijidtacc_{variant}")
         d.mkdir(parents=True, exist_ok=True)
         return d
 
-    def save_results(self, image_path, table: pd.DataFrame) -> Path:
-        d = self.image_dir(image_path)
-        table.to_csv(d / "results.csv", index=False)
-        q = table["Quality"].astype(str) if "Quality" in table else pd.Series(dtype=str)
-        self.update(image_path, status="measured", n_measured=len(table), n_good=int((q == "G").sum()))
-        self.collect_results()
-        return d / "results.csv"
+    @staticmethod
+    def _results_name(variant: str) -> str:
+        if variant not in VARIANTS:
+            raise ValueError(f"variant must be one of {VARIANTS}")
+        return "results.csv" if variant == "raw" else f"results_{variant}.csv"
 
-    def load_results(self, image_path) -> pd.DataFrame | None:
-        f = self.root / "images" / self.image_id(image_path) / "results.csv"
+    def save_results(self, image_path, table: pd.DataFrame, variant: str = "raw") -> Path:
+        d = self.image_dir(image_path)
+        f = d / self._results_name(variant)
+        table.to_csv(f, index=False)
+        if variant == "raw":
+            q = table["Quality"].astype(str) if "Quality" in table else pd.Series(dtype=str)
+            self.update(image_path, status="measured", n_measured=len(table), n_good=int((q == "G").sum()))
+        else:
+            self.update(image_path, status="measured")
+        self.collect_results()
+        return f
+
+    def load_results(self, image_path, variant: str = "raw") -> pd.DataFrame | None:
+        f = self.root / "images" / self.image_id(image_path) / self._results_name(variant)
         return pd.read_csv(f) if f.exists() else None
+
+    # ------------------------------------------------------------------ deconvolution
+    def deconvolved_path(self, image_path) -> Path:
+        return self.root / "images" / self.image_id(image_path) / "dapi_deconvolved.tif"
+
+    def save_deconvolved(self, image_path, decon, psf, settings: dict, pixel_um: float, z_um: float) -> Path:
+        import tifffile
+
+        d = self.image_dir(image_path)
+        res = (1 / pixel_um, 1 / pixel_um)
+        meta = {"axes": "ZYX", "spacing": z_um, "unit": "micron"}
+        tifffile.imwrite(d / "dapi_deconvolved.tif", decon.astype("float32"), imagej=True, resolution=res, metadata=meta)
+        tifffile.imwrite(d / "psf.tif", psf.astype("float32"), imagej=True, resolution=res, metadata=meta)
+        (d / "psf.json").write_text(json.dumps({**settings, "pixel_um": pixel_um, "z_um": z_um,
+                                                "psf_shape": list(psf.shape), "created": _now()}, indent=2))
+        return d / "dapi_deconvolved.tif"
+
+    def load_deconvolved(self, image_path):
+        import tifffile
+
+        f = self.deconvolved_path(image_path)
+        return tifffile.imread(f) if f.exists() else None
 
     def mark_in_training(self, image_path):
         self.update(image_path, status="in_training")
@@ -188,21 +229,23 @@ class Workspace:
     # ------------------------------------------------------------------ results across images
     def collect_results(self) -> pd.DataFrame:
         frames = []
-        for f in sorted((self.root / "images").glob("*/results.csv")):
-            t = pd.read_csv(f)
-            t.insert(0, "image_id", f.parent.name)
-            frames.append(t)
+        for variant in VARIANTS:
+            for f in sorted((self.root / "images").glob(f"*/{self._results_name(variant)}")):
+                t = pd.read_csv(f)
+                t.insert(0, "image_id", f.parent.name)
+                t.insert(1, "data", variant)
+                frames.append(t)
         self.results_dir.mkdir(parents=True, exist_ok=True)
         if not frames:
             return pd.DataFrame()
         allr = pd.concat(frames, ignore_index=True)
         allr.to_csv(self.results_dir / "all_results.csv", index=False)
         rows = []
-        for iid, t in allr.groupby("image_id", sort=True):
+        for (iid, variant), t in allr.groupby(["image_id", "data"], sort=True):
             q = t["Quality"].astype(str) if "Quality" in t else pd.Series([""] * len(t))
             g = t[q == "G"]
             rows.append({
-                "image_id": iid, "measured": len(t), "good": int((q == "G").sum()),
+                "image_id": iid, "data": variant, "measured": len(t), "good": int((q == "G").sum()),
                 "bad": int((q == "B").sum()), "saturated": int((q == "S").sum()),
                 "mean_area_good": float(g["Area"].astype(float).mean()) if "Area" in t and len(g) else float("nan"),
                 "mean_intensity_good": float(g["Mean"].astype(float).mean()) if "Mean" in t and len(g) else float("nan"),
@@ -232,7 +275,7 @@ class Workspace:
                 rel = f.relative_to(self.root)
                 if not f.is_file() or rel.parts[0] == "exports":
                     continue
-                if f.suffix.lower() in (".tif", ".tiff") or any(p.endswith(".zarr") for p in rel.parts):
+                if (f.suffix.lower() in (".tif", ".tiff") and f.name != "psf.tif") or any(p.endswith(".zarr") for p in rel.parts):
                     continue
                 if f.suffix == ".pth" and not include_weights:
                     continue

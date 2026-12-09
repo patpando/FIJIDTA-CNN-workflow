@@ -159,3 +159,38 @@ def test_slice_slider_and_reset_view(widget, marked_stack):
     assert widget.viewer.dims.ndisplay == 2 and tuple(widget.viewer.dims.order) == (0, 1, 2)
     assert widget.slice_slider.isEnabled()
     assert widget.minimumWidth() >= 480
+
+
+def test_deconvolve_side_by_side_and_use(widget, marked_stack, qtbot):
+    from ebmn.ui.widget import DECON, MIRROR
+
+    widget.load(str(marked_stack))
+    widget.deconvolve()
+    assert "NA" in widget.status.text()  # NA not set yet: asks for it
+    widget.psf_na.setValue(1.3)
+    widget.psf_iter.setValue(3)
+    assert widget.ws.settings["psf"]["na"] == 1.3  # remembered with the workspace
+    widget.deconvolve()
+    qtbot.waitUntil(lambda: widget.decon is not None, timeout=60000)
+    assert DECON in widget.viewer.layers and MIRROR in widget.viewer.layers
+    assert widget.viewer.layers[DECON].translate[2] > 0
+    assert widget.variant() == "raw"
+    widget.use_decon.setChecked(True)
+    assert widget.variant() == "deconvolved"
+    marks = widget.viewer.layers[MARKS]
+    marks.add([1, 10, 10])
+    assert len(widget.viewer.layers[MIRROR].data) == len(marks.data)
+    assert widget.ws.deconvolved_path(marked_stack).exists()
+
+    table = read_fijidtacc_table("tests/golden/cases/lee_lab_40x/expected.csv")
+    widget.show_results(table, variant="deconvolved")
+    widget.show_results(table, variant="raw")
+    assert "[raw]" in widget.status.text() and "[deconvolved]" in widget.status.text()
+    s = pd.read_csv(widget.ws.results_dir / "summary.csv")
+    assert sorted(s["data"]) == ["deconvolved", "raw"]
+
+    widget.side_by_side.setChecked(False)  # deconvolved shown in place, on top of the raw
+    assert widget.viewer.layers[DECON].translate[2] == 0 and MIRROR not in widget.viewer.layers
+    widget.step_image(0)
+    widget.load(str(marked_stack))  # reopening finds the saved deconvolution
+    assert widget.decon is not None

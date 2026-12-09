@@ -31,6 +31,9 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
   with dask for big stacks; `to_ome_zarr`. All image reading goes through it.
 - `ebmn/workspace.py`: the one output layout (`<workspace>/images/<image id>/marks.csv`, results,
   `manifest.csv`, `training/`, `models/`). Raw images are read in place and never written to.
+- `ebmn/psf.py`: PSF (calculated widefield model or measured bead) and Richardson-Lucy deconvolution.
+  Deconvolved DAPI is always an *extra* variant (`results_deconvolved.csv`); raw stays the default
+  and is what the golden test locks.
 - `configs/`: all parameters. Sizes are in **microns** so they carry across magnifications.
 - `tests/golden/`: golden test that locks FIJIDTAcc output.
 
@@ -63,4 +66,5 @@ ebmn train training/training_set.csv -o weights/my_cnn.pth
 ebmn ui [stack.tif]                     # napari app; tests need a display (xvfb-run on Linux)
 ebmn to-zarr data/ zarr/                # optional one-time OME-Zarr copy (pip install -e ".[bigdata]")
 ebmn package ebmn_output                # zip a workspace (no raw images, no .pth)
+ebmn deconvolve data/ decon/ --na 1.3 --immersion oil && ebmn measure decon/ out/ --deconvolved
 ```
