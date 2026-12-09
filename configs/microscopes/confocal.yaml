@@ -1,0 +1,5 @@
+label: Confocal (point scanning)
+psf:
+  model: confocal          # excitation x emission PSF (pinhole about 1 Airy unit or smaller)
+fijidtacc:
+  saturated_value: 65535   # 16-bit detector; 4095 for 12-bit, 255 for 8-bit

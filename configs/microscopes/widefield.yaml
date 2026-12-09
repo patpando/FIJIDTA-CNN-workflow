@@ -1,0 +1,5 @@
+label: Widefield
+psf:
+  model: widefield         # emission PSF only
+fijidtacc:
+  saturated_value: 4095    # 12-bit camera (Lee lab); 65535 for a 16-bit camera

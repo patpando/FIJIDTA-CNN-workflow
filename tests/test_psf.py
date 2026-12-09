@@ -63,3 +63,15 @@ def test_bead_psf(tmp_path):
     p = P.psf_from_beads(tmp_path / "bead.tif", half_xy=5)
     assert p.shape == (9, 11, 11) and p.sum() == pytest.approx(1.0)
     assert np.unravel_index(p.argmax(), p.shape) == (4, 5, 5)
+
+
+def test_confocal_psf_is_tighter_in_z():
+    w = P.widefield_psf(0.05, 0.1, na=1.4)
+    c = P.confocal_psf(0.05, 0.1, na=1.4)
+    z = lambda p: (p[:, p.shape[1] // 2, p.shape[2] // 2] > p.max() / 2).sum()  # noqa: E731
+    assert c.shape == w.shape and c.sum() == pytest.approx(1.0, abs=1e-5)
+    assert z(c) < z(w)
+    ps = P.PSFSettings(na=1.4, model="confocal")
+    assert P.make_psf(ps, 0.1, 0.3, 30).shape[0] > 1
+    with pytest.raises(ValueError, match="widefield or confocal"):
+        P.PSFSettings(na=1.4, model="lightsheet").check()

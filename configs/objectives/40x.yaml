@@ -1,0 +1,6 @@
+label: 40x oil, NA 1.30
+magnification: 40
+pixel_um: 0.1705           # Lee lab camera at 40x; only used when an image has no calibration
+psf:
+  na: 1.30                 # typical 40x oil objective: check the objective barrel (e.g. "40x/1.30 Oil")
+  immersion: oil

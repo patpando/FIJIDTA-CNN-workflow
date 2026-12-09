@@ -1,0 +1,16 @@
+label: Other extranuclear DNA body (custom)
+organism: other
+object: DNA body
+# Starting point for any other extranuclear DNA body (e.g. cytoplasmic chromatin fragments,
+# nuclear buds). Copy this file to bodies/<name>.yaml, set the label and the sizes, and it
+# appears in the app's Body type list.
+
+fijidtacc:
+  box_um: 8.5              # box around each body, um: about 2-3x the body's diameter
+  min_circle_radius_um: 0.5
+  z_search_um: 9           # how far up and down to look for the brightest slice, um
+  context_box_um: 50
+  min_circularity: 0.5
+
+detect:
+  weights: null            # train a CNN in the app from reviewed marks

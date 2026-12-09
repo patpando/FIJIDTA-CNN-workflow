@@ -1,0 +1,15 @@
+label: Micronucleus (MN, mammalian cells)
+organism: human
+object: MN
+# PLACEHOLDER: untested starting values. Sizes are in microns, so they do not depend on the
+# objective; raise box_um if your MN are larger. The CNN needs MN training examples first.
+
+fijidtacc:
+  box_um: 8.5
+  min_circle_radius_um: 0.5
+  z_search_um: 9
+  context_box_um: 50
+  min_circularity: 0.5
+
+detect:
+  weights: weights/mn_patch_classifier.pth   # does not exist yet: train one in the app

@@ -15,7 +15,8 @@ def main(argv: list[str] | None = None) -> int:
 
     d = sub.add_parser("detect", help="CNN detection on a folder of TIFFs -> points CSV")
     d.add_argument("images")
-    d.add_argument("-c", "--config", default="tetrahymena_eb_40x")
+    d.add_argument("-c", "--config", default="tetrahymena_eb_40x",
+                   help="preset name, or body/objective/microscope such as mn/63x/confocal")
     d.add_argument("-w", "--weights", help="path to .pth (overrides config)")
     d.add_argument("-o", "--out", default="points.csv")
     d.add_argument("--overlay-csv", help="also write the layout FIJIMacroCoordResults2Overlay.ijm reads")
@@ -25,7 +26,8 @@ def main(argv: list[str] | None = None) -> int:
     m = sub.add_parser("measure", help="run FIJIDTAcc headless on premarked TIFFs")
     m.add_argument("images")
     m.add_argument("out_dir")
-    m.add_argument("-c", "--config", default="tetrahymena_eb_40x")
+    m.add_argument("-c", "--config", default="tetrahymena_eb_40x",
+                   help="preset name, or body/objective/microscope such as mn/63x/confocal")
     m.add_argument("--fiji", help="Fiji launcher (default: $FIJI_EXE)")
     m.add_argument("--deconvolved", action="store_true",
                    help="stacks come from ebmn deconvolve: don't flag saturation (it is judged on raw data)")
@@ -33,7 +35,8 @@ def main(argv: list[str] | None = None) -> int:
     t = sub.add_parser("train", help="train a new CNN from a training-set CSV (see ebmn.train)")
     t.add_argument("training_csv")
     t.add_argument("-o", "--out", default="weights/ebmn_cnn.pth")
-    t.add_argument("-c", "--config", default="tetrahymena_eb_40x")
+    t.add_argument("-c", "--config", default="tetrahymena_eb_40x",
+                   help="preset name, or body/objective/microscope such as mn/63x/confocal")
     t.add_argument("--epochs", type=int, default=30)
     t.add_argument("--val", nargs="*", help="image names to hold out for the recall check")
     t.add_argument("--device", default="cpu")
@@ -49,7 +52,8 @@ def main(argv: list[str] | None = None) -> int:
     dc = sub.add_parser("deconvolve", help="copies of stacks with a deconvolved DAPI channel (marks kept), for ebmn measure")
     dc.add_argument("src", help="TIFF file or folder (subfolders included)")
     dc.add_argument("dst", help="output folder; the subfolder layout is kept")
-    dc.add_argument("-c", "--config", default="tetrahymena_eb_40x")
+    dc.add_argument("-c", "--config", default="tetrahymena_eb_40x",
+                   help="preset name, or body/objective/microscope such as mn/63x/confocal")
     dc.add_argument("--na", type=float, help="objective NA (overrides config psf.na)")
     dc.add_argument("--immersion", choices=["air", "water", "glycerol", "silicone", "oil"])
     dc.add_argument("--emission-nm", type=float)
