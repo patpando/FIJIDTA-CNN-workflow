@@ -13,11 +13,11 @@ from pathlib import Path
 import pandas as pd
 from qtpy.QtCore import Qt
 from qtpy.QtWidgets import (
-    QComboBox, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QPushButton, QSplitter, QTableWidget,
+    QComboBox, QFileDialog, QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QPushButton, QSplitter, QTableWidget,
     QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from ..groups import Groups, compare, leaf
+from ..groups import RULE_PRESETS, Groups, compare, leaf
 
 PATH_ROLE = Qt.UserRole
 KIND_ROLE = Qt.UserRole + 1
@@ -26,7 +26,7 @@ MEASURES = {"Area": "Area µm²", "Mean": "Mean intensity", "IntDen": "Integrate
 COLUMNS = [("group", "Group"), ("images", "Images"), ("images_measured", "Measured"),
            ("EBs_measured", "EBs"), ("pct_good", "% good"), ("EBs_per_image", "EBs / image"),
            ("n_{m}", "n"), ("mean_{m}", "Mean"), ("sd_{m}", "SD"), ("sem_{m}", "SEM"),
-           ("median_{m}", "Median"), ("p_vs_first", "p vs first")]
+           ("median_{m}", "Median"), ("p_vs_first", "p vs reference")]
 
 
 class CompareWindow(QWidget):
@@ -37,6 +37,7 @@ class CompareWindow(QWidget):
         self.resize(980, 560)
         self.summary = pd.DataFrame()
         self.ebs = pd.DataFrame()
+        self._recollect = True
         try:  # same look as napari's own windows
             from napari.qt import get_stylesheet
 
@@ -69,6 +70,35 @@ class CompareWindow(QWidget):
         self._button(row, "Remove from group", lambda: self.remove_selected())
         self._button(row, "Delete group", lambda: self.delete_group())
         ll.addLayout(row)
+
+        # group by file name: a rule makes groups for hundreds of images at once, and for new ones later
+        rb = QGroupBox("Group by file name")
+        rl_ = QVBoxLayout(rb)
+        self.rule_preset = QComboBox()
+        self.rule_preset.addItem("Pick a ready-made rule, or write your own below", None)
+        for label, pat, grp in RULE_PRESETS:
+            self.rule_preset.addItem(label, (pat, grp))
+        self.rule_preset.currentIndexChanged.connect(self._preset_picked)
+        rl_.addWidget(self.rule_preset)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Pattern"))
+        self.rule_pattern = QLineEdit()
+        self.rule_pattern.setPlaceholderText(r"regular expression, e.g. ^[^_]+_([^_]+)")
+        row.addWidget(self.rule_pattern, 1)
+        row.addWidget(QLabel("Group"))
+        self.rule_group = QLineEdit()
+        self.rule_group.setPlaceholderText("{1} or {1}/{2}")
+        self.rule_group.setMaximumWidth(110)
+        row.addWidget(self.rule_group)
+        rl_.addLayout(row)
+        row = QHBoxLayout()
+        self._button(row, "Preview", lambda: self.preview_rule())
+        self._button(row, "Apply (and to new images)", lambda: self.apply_rule())
+        self.rules_label = QLabel("")
+        self.rules_label.setWordWrap(True)
+        rl_.addLayout(row)
+        rl_.addWidget(self.rules_label)
+        ll.addWidget(rb)
         split.addWidget(left)
 
         right = QWidget()
@@ -100,7 +130,8 @@ class CompareWindow(QWidget):
         self.note.setWordWrap(True)
         rl.addWidget(self.note)
         row = QHBoxLayout()
-        self._button(row, "Refresh", lambda: self.refresh())
+        self._button(row, "Refresh", lambda: self.refresh(recollect=True))
+        self._button(row, "Make selected group the reference", lambda: self.make_reference())
         self._button(row, "Export CSV…", lambda: self.export())
         rl.addLayout(row)
         split.addWidget(right)
@@ -136,6 +167,7 @@ class CompareWindow(QWidget):
                 it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
                 it.setCheckState(0, Qt.Checked if path in g.held else Qt.Unchecked)
                 n = len(g.images(path))
+                it.setText(0, f"{leaf(path)}  ({n})")
                 it.setToolTip(0, f"{path}: {n} images (with subgroups)")
                 (parent_item.addChild if parent_item else self.tree.addTopLevelItem)(it)
                 for child in g.children(path):
@@ -149,7 +181,11 @@ class CompareWindow(QWidget):
 
             for top in g.children(None):
                 add(None, top)
-            self.tree.expandAll()
+            for it in self._items():  # groups open, image lists closed (hundreds of images)
+                it.setExpanded(it.data(0, KIND_ROLE) == "group" and any(
+                    it.child(i).data(0, KIND_ROLE) == "group" for i in range(it.childCount())))
+            rules = "; ".join(f"{r['pattern']} → {r['group']}" for r in g.rules)
+            self.rules_label.setText(f"Saved rules (applied to new images): {rules}" if rules else "")
         self.tree.blockSignals(False)
         self.refresh()
 
@@ -250,19 +286,77 @@ class CompareWindow(QWidget):
         self.reload()
         self.main._groups_changed()
 
+    def make_reference(self, path: str | None = None):
+        path = path or self.selected_group()
+        if path is None or not self._need_ws():
+            return self.note.setText("Select a group (e.g. WT) to compare the others against.")
+        self.groups.set_reference(path)
+        self.reload()
+
     def _item_changed(self, it, _col):
         if it.data(0, KIND_ROLE) == "group" and self.groups is not None:
             self.groups.hold(it.data(0, PATH_ROLE), it.checkState(0) == Qt.Checked)
             self.refresh()
 
+    # ------------------------------------------------------------------ rules
+    def _preset_picked(self, _i):
+        d = self.rule_preset.currentData()
+        if d:
+            self.rule_pattern.setText(d[0])
+            self.rule_group.setText(d[1])
+            self.preview_rule()
+
+    def _rule(self):
+        pat, grp = self.rule_pattern.text().strip(), self.rule_group.text().strip()
+        if not pat or not grp:
+            self.note.setText("Enter a pattern and a group name (e.g. {1}).")
+            return None
+        return pat, grp
+
+    def preview_rule(self) -> dict | None:
+        """Show which groups a rule would make, without changing anything."""
+        r = self._rule()
+        if r is None or not self._need_ws():
+            return None
+        import re
+
+        ids = [self.ws.image_id(p) for p in self.main.images]
+        try:
+            found = Groups.preview_rule(ids, *r)
+        except re.error as e:
+            self.note.setText(f"Pattern error: {e}")
+            return None
+        n = sum(len(v) for v in found.values())
+        listing = ", ".join(f"{g} ({len(v)})" for g, v in list(found.items())[:12])
+        more = f" and {len(found) - 12} more" if len(found) > 12 else ""
+        self.note.setText(f"Preview: {n} of {len(ids)} images into {len(found)} groups: {listing}{more}."
+                          + (f" {len(ids) - n} don't match." if len(ids) - n else ""))
+        return found
+
+    def apply_rule(self):
+        r = self._rule()
+        if r is None or not self._need_ws() or self.preview_rule() is None:
+            return None
+        found = self.groups.add_rule(*r, image_ids=[self.ws.image_id(p) for p in self.main.images])
+        for top in sorted({g.split("/")[0] for g in found}):  # tick the strains for comparing
+            self.groups.hold(top)
+        if "WT" in self.groups.held:  # wild type is the usual reference
+            self.groups.set_reference("WT")
+        self.reload()
+        self.main._groups_changed()
+        return found
+
     # ------------------------------------------------------------------ comparing
-    def refresh(self):
+    def refresh(self, recollect: bool = False):
+        """Update the table; ``recollect`` re-reads every image's results first."""
+        self._recollect = recollect
         g = self.groups
         self.table.setRowCount(0)
         if g is None:
             self.summary = self.ebs = pd.DataFrame()
             return
-        results = self.ws.collect_results()
+        results = self.ws.all_results() if not self._recollect else self.ws.collect_results()
+        self._recollect = False
         m = self.measure.currentData()
         self.summary, self.ebs = compare(results, g, list(g.held), data=self.data.currentText(),
                                          good_only=self.which.currentData(), measure=m)
@@ -277,7 +371,7 @@ class CompareWindow(QWidget):
         else:
             self.note.setText(f"{MEASURES[m]} of {'good' if self.which.currentData() else 'all measured'} EBs, "
                               f"{self.data.currentText()} data, EBs pooled per group. p: two-sided Mann-Whitney U "
-                              "against the first group. Export for per-image or other statistics.")
+                              f"against the reference ({g.held[0]}, first row). Export for per-image or other statistics.")
 
     def export(self, dst: str | None = None) -> Path | None:
         """Write ``compare_summary.csv`` (one row per group) and ``compare_ebs.csv`` (every EB with its group)."""

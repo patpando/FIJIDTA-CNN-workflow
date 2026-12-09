@@ -38,6 +38,8 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
   `manifest.csv`, `training/`, `models/`). Raw images are read in place and never written to.
 - `ebmn/groups.py`: groups and nested groups of images (`WT/replicate 1`) in `groups.yaml`, and
   `compare()` (per-group stats + every EB with its group). UI: `ebmn/ui/compare.py` window.
+- `ebmn/batch.py`: CNN and FIJIDTAcc over many images (FIJIDTAcc in chunks, one Fiji start per
+  chunk; the results table is split by its `Label` column, the premarked copy's file stem).
 - `ebmn/psf.py`: PSF (calculated widefield model or measured bead) and Richardson-Lucy deconvolution.
   Deconvolved DAPI is always an *extra* variant (`results_deconvolved.csv`); raw stays the default
   and is what the golden test locks.

@@ -1,4 +1,4 @@
-"""Groups of images, and groups of groups, for comparing strains, conditions or working sets.
+r"""Groups of images, and groups of groups, for comparing strains, conditions or working sets.
 
 A group is a path such as ``WT``, ``WT/replicate 1`` or ``Knockouts/ΔPDD1/day 2``: a group
 contains the images put in it directly plus everything in its subgroups. Groups are saved with
@@ -10,6 +10,8 @@ the workspace in ``groups.yaml``::
       WT/replicate 2: [20230701_WT_01.tif]
       N2KO: [20230627_N2KO_11.tif]
     held: [WT, N2KO]            # groups put aside for comparison (the "compare" list)
+    rules:                      # put images into groups by their name (see :func:`match_rule`)
+      - {pattern: '^[^_]+_([^_]+)_(set\d+)', group: '{1}/{2}'}   # 20210424_Twi8KO_set1_pos_5 -> Twi8KO/set1
 
 Images are named by their workspace image id. :func:`compare` turns FIJIDTAcc results
 (``results/all_results.csv``) into one row per group (EB count, % good, mean area, ...),
@@ -19,6 +21,7 @@ and a long table of every EB with its group, ready for other statistics.
 from __future__ import annotations
 
 import math
+import re
 from pathlib import Path
 
 import numpy as np
@@ -27,6 +30,31 @@ import yaml
 
 GROUPS_FILE = "groups.yaml"
 SEP = "/"
+# Ready-made rules for names like 20210424_Twi8KO_set1_pos_5.tif (label, pattern, group)
+RULE_PRESETS = [
+    ("Strain = 2nd part of the name (20230627_N2KO_11 → N2KO)", r"^[^_]+_([^_]+)", "{1}"),
+    ("Strain / set (20210424_Twi8KO_set1_pos_5 → Twi8KO/set1)", r"^[^_]+_([^_]+)_(set\d+)", "{1}/{2}"),
+    ("Subfolder (WT__img_01 → WT)", r"^(.+?)__", "{1}"),
+    ("Date (20230627_… → 20230627)", r"^(\d{8})", "{1}"),
+]
+
+
+def match_rule(image_id: str, pattern: str, group: str) -> str | None:
+    """The group a rule puts ``image_id`` in, or None. ``pattern`` is a regular expression searched
+    in the file name; a pattern with ``__`` is searched in the whole image id, i.e. with the
+    subfolders (joined by ``__``) in front of the name. ``group`` names the group with ``{1}``, ``{2}``
+    (or ``{name}`` for ``(?P<name>...)``) for the matched parts, e.g. ``{1}/{2}`` for strain/set."""
+    m = re.search(pattern, image_id if "__" in pattern else image_id.rsplit("__", 1)[-1])
+    if m is None:
+        return None
+    try:
+        name = group.format(*([m.group(0)] + list(m.groups())), **m.groupdict())
+    except (IndexError, KeyError):
+        return None
+    try:
+        return norm(name)
+    except ValueError:
+        return None
 
 
 def norm(path: str) -> str:
@@ -52,10 +80,12 @@ class Groups:
         d = d or {}
         self.members: dict[str, list[str]] = {norm(k): list(v or []) for k, v in (d.get("groups") or {}).items()}
         self.held: list[str] = [h for h in d.get("held", []) if h in self.members]
+        self.rules: list[dict] = [dict(r) for r in d.get("rules") or []]
 
     def save(self):
         self.file.parent.mkdir(parents=True, exist_ok=True)
-        d = {"groups": {k: sorted(set(v)) for k, v in sorted(self.members.items())}, "held": self.held}
+        d = {"groups": {k: sorted(set(v)) for k, v in sorted(self.members.items())}, "held": self.held,
+             "rules": self.rules}
         self.file.write_text(yaml.safe_dump(d, sort_keys=False, allow_unicode=True), encoding="utf-8")
 
     # ------------------------------------------------------------------ structure
@@ -131,7 +161,54 @@ class Groups:
         """Groups an image was put in directly."""
         return sorted(p for p, ids in self.members.items() if image_id in ids)
 
+    # ------------------------------------------------------------------ rules (group by name)
+    @staticmethod
+    def preview_rule(image_ids, pattern: str, group: str) -> dict[str, list[str]]:
+        """Group -> images a rule would assign (nothing is changed). Raises ``re.error`` on a bad pattern."""
+        re.compile(pattern)
+        out: dict[str, list[str]] = {}
+        for iid in image_ids:
+            g = match_rule(iid, pattern, group)
+            if g:
+                out.setdefault(g, []).append(iid)
+        return dict(sorted(out.items()))
+
+    def add_rule(self, pattern: str, group: str, image_ids=()) -> dict[str, list[str]]:
+        """Keep a rule (applied to images added later, too) and apply it to ``image_ids`` now."""
+        found = self.preview_rule(image_ids, pattern, group)
+        if {"pattern": pattern, "group": group} not in self.rules:
+            self.rules.append({"pattern": pattern, "group": group})
+        self.save()
+        self.apply_rules(image_ids, rules=[{"pattern": pattern, "group": group}])
+        return found
+
+    def remove_rule(self, index: int):
+        del self.rules[index]
+        self.save()
+
+    def apply_rules(self, image_ids, rules: list[dict] | None = None) -> int:
+        """Put images into groups by the saved rules; returns how many assignments were new."""
+        new = 0
+        for r in (self.rules if rules is None else rules):
+            for g, ids in self.preview_rule(image_ids, r["pattern"], r["group"]).items():
+                for p in [g] + [g.rsplit(SEP, k)[0] for k in range(1, g.count(SEP) + 1)]:
+                    self.members.setdefault(p, [])
+                have = set(self.members[g])
+                add = [i for i in ids if i not in have]
+                self.members[g] += add
+                new += len(add)
+        if new:
+            self.save()
+        return new
+
     # ------------------------------------------------------------------ comparison list
+    def set_reference(self, path: str):
+        """Put a group first on the compare list: the others are tested against it."""
+        path = norm(path)
+        if path in self.members:
+            self.held = [path] + [h for h in self.held if h != path]
+            self.save()
+
     def hold(self, path: str, on: bool = True):
         path = norm(path)
         if on and path not in self.held and path in self.members:

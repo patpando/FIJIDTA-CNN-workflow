@@ -49,3 +49,43 @@ def test_compare():
     assert len(ebs) == 4 and set(ebs["group"]) == {"WT", "KO"}
     s_all, _ = compare(r, g, ["WT"], good_only=False)
     assert s_all.loc[0, "mean_Area"] == pytest.approx(13 / 3)
+
+
+def test_rules_from_file_names(tmp_path):
+    from ebmn.groups import RULE_PRESETS, match_rule
+
+    presets = {label.split(" (")[0]: (p, g) for label, p, g in RULE_PRESETS}
+    assert match_rule("20230627_N2KO_11.tif", *presets["Strain = 2nd part of the name"]) == "N2KO"
+    assert match_rule("2023__20230627_N2KO_11.tif", *presets["Strain = 2nd part of the name"]) == "N2KO"
+    assert match_rule("20210424_Twi8KO_set1_pos_5.tif", *presets["Strain / set"]) == "Twi8KO/set1"
+    assert match_rule("WT__img_01.tif", *presets["Subfolder"]) == "WT"
+    assert match_rule("img_01.tif", *presets["Subfolder"]) is None
+    assert match_rule("a_b.tif", r"(?P<strain>b)", "{strain}") == "b"
+    assert match_rule("a_b.tif", r"(b)", "{2}") is None  # no such part: not grouped
+
+    ids = [f"20210424_{s}_set{k}_pos_{i}.tif" for s in ("WT", "Twi8KO") for k in (1, 2) for i in range(3)]
+    g = Groups(tmp_path)
+    found = g.add_rule(r"^[^_]+_([^_]+)_(set\d+)", "{1}/{2}", ids)
+    assert sorted(found) == ["Twi8KO/set1", "Twi8KO/set2", "WT/set1", "WT/set2"]
+    assert len(g.images("WT")) == 6 and g.paths[:3] == ["Twi8KO", "Twi8KO/set1", "Twi8KO/set2"]
+    assert g.apply_rules(ids) == 0  # already grouped
+    assert g.apply_rules(["20220101_WT_set3_pos_1.tif"]) == 1  # a new image follows the saved rule
+    assert Groups(tmp_path).rules == [{"pattern": r"^[^_]+_([^_]+)_(set\d+)", "group": "{1}/{2}"}]
+    with pytest.raises(Exception):
+        Groups.preview_rule(ids, "([", "{1}")
+
+
+def test_workspace_with_several_data_folders(tmp_path):
+    from ebmn.workspace import Workspace
+
+    (tmp_path / "lib1").mkdir()
+    (tmp_path / "lib2" / "sub").mkdir(parents=True)
+    ws = Workspace(tmp_path / "out", data_dir=tmp_path / "lib1")
+    ws.add_data_dir(tmp_path / "lib2")
+    ws.add_data_dir(tmp_path / "lib2")  # once only
+    assert ws.data_dirs == [(tmp_path / "lib1").resolve(), (tmp_path / "lib2").resolve()]
+    assert ws.image_id(tmp_path / "lib1" / "a.tif") == "a.tif"
+    assert ws.image_id(tmp_path / "lib2" / "sub" / "a.tif") == "lib2__sub__a.tif"
+    from ebmn.workspace import Workspace as W
+
+    assert W(tmp_path / "out").data_dirs == ws.data_dirs  # remembered

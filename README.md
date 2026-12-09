@@ -64,12 +64,34 @@ group and click **Add selected images**. **Compare groups…** opens a separate 
 - the table shows one row per ticked group, from the FIJIDTAcc results saved so far: images,
   EBs measured, % good, EBs per image, and n / mean / SD / SEM / median of the chosen measure
   (area, mean intensity, integrated density or circularity) for good or all EBs, raw or
-  deconvolved, plus a two-sided Mann-Whitney U p-value against the first group;
+  deconvolved, plus a two-sided Mann-Whitney U p-value against the reference group (WT when
+  there is one; **Make selected group the reference** to change it);
 - **Export CSV** writes that table and a second one with every EB and its group, ready for other
   statistics (e.g. per-image means or the MannWhitU-Wilcoxon scripts).
 
 A group includes its subgroups, so ticking `WT` pools all its replicates. Groups are saved in
 `groups.yaml` in the output folder.
+
+**Group by file name** (in the Compare window) does this for hundreds of images at once. Pick a
+ready-made rule, e.g. *Strain / set* (`20210424_Twi8KO_set1_pos_5` → `Twi8KO/set1`) or *Strain*
+(`20230627_N2KO_11` → `N2KO`), or write a regular expression and a group name such as `{1}/{2}`.
+**Preview** shows the groups and how many images each gets; **Apply** makes them and keeps the
+rule, so images added later are grouped the same way.
+
+### Hundreds of images
+
+- **Several folders, one project**: **Add another folder…** takes images from a second folder
+  (another SharePoint library, a USB disk) into the same outputs and groups. Their names start
+  with that folder's name, so a group can mix images from different folders.
+- **Filter** the image list by part of a name, a status or a group (`N2KO set2 measured`).
+  Previous / Next and batch steps use only the images shown.
+- **Batch**: choose *Selected images* (Ctrl/Shift-click) or *All images shown*, then **Find
+  candidates** (CNN on each image; review them one by one afterwards) or **Measure reviewed**
+  (FIJIDTAcc on every image with saved marks, 20 images per Fiji run). The blue bar counts images;
+  **Cancel** keeps everything finished before it. Images without marks or without a known pixel
+  size are skipped and counted in the status line.
+- Checked with 400 images, 5 strains and about 2000 EBs: the list, the filter and the Compare
+  window respond instantly; re-reading all results takes about half a second.
 
 ## Big data: SharePoint, network drives, OME-Zarr
 
@@ -130,6 +152,7 @@ ebmn_output/
   results/all_results.csv      all FIJIDTAcc rows with an image_id column (for stats)
   results/summary.csv          per image: measured, good/bad/saturated, mean area and intensity
   results/compare_*.csv        group comparisons you exported
+  results/fijidtacc_runs/      FIJIDTAcc's logs (and EB images, if kept) from batch measuring
   training/training_set.csv    what "Add to training set" collected
   models/ebmn_cnn_<date>.pth   CNNs trained here, each with a .json card (images, epochs, checks)
   exports/                     zips from "Package outputs"

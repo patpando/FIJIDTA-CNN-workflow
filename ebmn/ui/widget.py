@@ -236,7 +236,15 @@ class EBMNWidget(QWidget):
         self.workspace_dir = self._dir_row(form, "Save outputs in", self.set_workspace)
         self.recursive = QCheckBox("Include subfolders")
         self.recursive.setChecked(True)
-        form.addRow("", self.recursive)
+        row = QHBoxLayout()
+        row.addWidget(self.recursive)
+        self._button(row, "Add another folder…", self.add_folder)
+        form.addRow(row)
+        self.list_filter = QLineEdit()
+        self.list_filter.setPlaceholderText("Filter: part of a name, a status (measured) or a group (N2KO)")
+        self.list_filter.setClearButtonEnabled(True)
+        self.list_filter.textChanged.connect(self._apply_filter)
+        form.addRow(self.list_filter)
         self.image_list = QListWidget()
         self.image_list.setMinimumHeight(150)
         self.image_list.setSelectionMode(QAbstractItemView.ExtendedSelection)  # Ctrl/Shift-click to group
@@ -247,6 +255,14 @@ class EBMNWidget(QWidget):
         self._button(row, "Next ▶", lambda: self.step_image(1))
         self._button(row, "Package outputs (.zip)", self.package)
         form.addRow(row)
+        row = QHBoxLayout()
+        self.batch_scope = QComboBox()
+        self.batch_scope.addItem("Selected images", "selected")
+        self.batch_scope.addItem("All images shown", "shown")
+        row.addWidget(self.batch_scope)
+        self.batch_detect_btn = self._button(row, "Find candidates", self.batch_detect)
+        self.batch_measure_btn = self._button(row, "Measure reviewed", self.batch_measure)
+        form.addRow("Batch", row)
         lay.addWidget(box)
 
         # --- groups (strains, conditions, working sets) and groups of groups
@@ -440,12 +456,45 @@ class EBMNWidget(QWidget):
         self.data_dir.setText(str(folder))
         chosen = self.ws is not None and not self._auto_ws and self.ws.data_dir in (None, folder.resolve())
         self.set_workspace(str(self.ws.root) if chosen else str(folder / OUTPUT_FOLDER))
-        self.images = stack.list_images(folder, self.recursive.isChecked())
-        self.ws.register(self.images)
-        self._refresh_list()
-        self._say(f"{len(self.images)} stacks in {folder}. Outputs go to {self.ws.root}.")
+        self._list_all_images()
+        extra = f" and {len(self.ws.extra_data_dirs)} more folder(s)" if self.ws.extra_data_dirs else ""
+        self._say(f"{len(self.images)} stacks in {folder}{extra}. Outputs go to {self.ws.root}.")
         if self.images:
             self.image_list.setCurrentRow(0)
+
+    def add_folder(self, folder: str | None = None):
+        """Take images from another folder as well (same outputs, same groups)."""
+        if self.ws is None or self.ws.data_dir is None:
+            return self.open_folder(folder)
+        if not folder:
+            folder = QFileDialog.getExistingDirectory(self, "Another data folder (stays unchanged)", self.data_dir.text())
+            if not folder:
+                return
+        self.ws.add_data_dir(folder)
+        n = len(self.images)
+        self._list_all_images()
+        self._say(f"Added {len(self.images) - n} stacks from {folder}; {len(self.images)} in all.")
+
+    def _list_all_images(self):
+        """Every stack in the data folder(s); new ones are registered and grouped by the name rules."""
+        seen, images = set(), []
+        for d in self.ws.data_dirs:
+            if d.exists():
+                for p in stack.list_images(d, self.recursive.isChecked()):
+                    if p.resolve() not in seen:
+                        seen.add(p.resolve())
+                        images.append(p)
+        self.images = images
+        known = set(self.ws.manifest()["image_id"])
+        self.ws.register(self.images)
+        new = [self.ws.image_id(p) for p in self.images if self.ws.image_id(p) not in known]
+        if new and self.groups is not None and self.groups.rules:
+            before = set(self.groups.children(None))
+            self.groups.apply_rules(new)
+            for top in set(self.groups.children(None)) - before:  # a new strain: ticked for comparing
+                self.groups.hold(top)
+            self._groups_changed()
+        self._refresh_list()
 
     def set_workspace(self, folder: str | None = None, auto: bool = False):
         """Folder for all outputs (one subfolder per image). Default: ``ebmn_output`` in the data folder."""
@@ -488,15 +537,32 @@ class EBMNWidget(QWidget):
         if self.ws is not None:
             m = self.ws.manifest()
             status = dict(zip(m["image_id"], m["status"]))
-        current = self.image_list.currentRow()
+        groups_of = {}
+        if self.groups is not None:
+            for g, ids in self.groups.members.items():
+                for i in ids:
+                    groups_of.setdefault(i, []).append(g)
         self.image_list.blockSignals(True)
-        self.image_list.clear()
-        for p in self.images:
+        if self.image_list.count() != len(self.images):  # new list; otherwise texts change in place
+            self.image_list.clear()
+            self.image_list.addItems([""] * len(self.images))
+        for row, p in enumerate(self.images):
             iid = self.ws.image_id(p) if self.ws else p.name
             st = status.get(iid, "new")
-            self.image_list.addItem(f"{STATUS_MARK.get(st, '○')} {iid}  ({st})")
-        self.image_list.setCurrentRow(current)
+            gs = groups_of.get(iid)
+            self.image_list.item(row).setText(f"{STATUS_MARK.get(st, '○')} {iid}  ({st})"
+                                              + (f"  [{', '.join(sorted(gs))}]" if gs else ""))
         self.image_list.blockSignals(False)
+        self._apply_filter()
+
+    def _apply_filter(self, *_):
+        words = self.list_filter.text().lower().split()
+        for row in range(self.image_list.count()):
+            text = self.image_list.item(row).text().lower()
+            self.image_list.setRowHidden(row, not all(w in text for w in words))
+
+    def shown_images(self) -> list[Path]:
+        return [p for row, p in enumerate(self.images) if not self.image_list.isRowHidden(row)]
 
     def _pick_image(self, row):
         if 0 <= row < len(self.images) and self.images[row] != self.path:
@@ -504,8 +570,18 @@ class EBMNWidget(QWidget):
             self.load(self.images[row])
 
     def step_image(self, d):
-        if self.images and self._job is None:
-            self.image_list.setCurrentRow(max(0, min(len(self.images) - 1, self.image_list.currentRow() + d)))
+        """Previous / next image among those shown (the filter hides the others)."""
+        if not self.images or self._job is not None:
+            return
+        rows = [r for r in range(len(self.images)) if not self.image_list.isRowHidden(r)]
+        if not rows:
+            return
+        cur = self.image_list.currentRow()
+        later = [r for r in rows if (r > cur if d > 0 else r < cur)]
+        if d == 0:
+            later = [cur] if cur in rows else rows[:1]
+        if later:
+            self.image_list.setCurrentRow(later[0] if d >= 0 else later[-1])
 
     def save_marks(self):
         """Write the current marks to the workspace (also done before switching images)."""
@@ -581,12 +657,13 @@ class EBMNWidget(QWidget):
                   f"{len(pts)} {'saved' if saved is not None else 'existing'} marks.")
 
     # ------------------------------------------------------------------ image info
-    def _calibration(self, si) -> dict:
+    def _calibration(self, si, path=None) -> dict:
         """Pixel size and z step: set by the user for this image, else from the file, else the
         value the user set for images without one, else unknown (None)."""
-        own = self.ws.image_info(self.path) if self.ws is not None else {}
+        path = path or self.path
+        own = self.ws.image_info(path) if self.ws is not None else {}
         default = (self.ws.settings.get("image_defaults") or {}) if self.ws is not None else {}
-        in_file = self._file_calibration(si)
+        in_file = self._file_calibration(si, path)
         out = {}
         for key in ("pixel_um", "z_um"):
             if own.get(key):
@@ -628,15 +705,74 @@ class EBMNWidget(QWidget):
         self.save_marks()
         self.load(self.path)
 
-    def _file_calibration(self, si) -> dict:
+    def _file_calibration(self, si, path=None) -> dict:
         """What the file itself says (None where it says nothing)."""
         no_unit = str(si.unit).lower() in ("pixel", "pixels", "")
         return {"pixel_um": None if no_unit and si.pixel_um == 1.0 else si.pixel_um,
-                "z_um": si.z_um if ("spacing" in si.imagej or (stack.is_zarr(self.path) and si.z_um != 1.0)) else None}
+                "z_um": si.z_um if ("spacing" in si.imagej or (stack.is_zarr(path or self.path) and si.z_um != 1.0)) else None}
 
     def _calibration_overrides(self) -> dict:
         """Pixel size / z step to write into the copy FIJIDTAcc measures, when the file lacks them."""
         return {k: v for k, (v, src) in self.calib.items() if v is not None and src != "from the file"}
+
+    # ------------------------------------------------------------------ batch (many images)
+    def batch_images(self) -> list[Path]:
+        if self.batch_scope.currentData() == "shown":
+            return self.shown_images()
+        rows = sorted({i.row() for i in self.image_list.selectedIndexes()})
+        return [self.images[r] for r in rows if r < len(self.images)]
+
+    def batch_detect(self):
+        """CNN candidates for many images; review them one by one afterwards."""
+        paths = self.batch_images()
+        if not paths or self._ensure_workspace() is None:
+            return self._say("Select images in the list (or choose 'All images shown') first.")
+        weights = Path(self.weights.text())
+        if not weights.exists():
+            return self._say(f"Weights not found: {weights}")
+        from ..batch import detect_images
+
+        self.save_marks()
+        ws, cfg, ch = self.ws, self.cfg, self.channel.value()
+        self._start_job(f"Finding candidates in {len(paths)} images (CNN)",
+                        lambda progress: detect_images(ws, paths, weights, cfg, ch, progress),
+                        lambda r: self._batch_done(r, "Found candidates in"),
+                        cancelled_note="Images finished before the cancel are saved.")
+
+    def batch_measure(self):
+        """FIJIDTAcc on the reviewed marks of many images, a chunk of images per Fiji run."""
+        paths = self.batch_images()
+        if not paths or self._ensure_workspace() is None:
+            return self._say("Select images in the list (or choose 'All images shown') first.")
+        if not self.fiji.text():
+            return self._say("Set the Fiji launcher (ImageJ-win64.exe / ImageJ-linux64) first.")
+        from ..batch import measure_images
+
+        self.save_marks()
+        ws, fiji, keep = self.ws, self.fiji.text(), self.keep_fiji_images.isChecked()
+        cfg = {**self.cfg, "image": {**self.cfg["image"], "dapi_channel": self.channel.value()}}
+
+        def calibration(p):
+            c = self._calibration(stack.stack_info(p), p)
+            if c["pixel_um"][0] is None:
+                raise ValueError("pixel size unknown")
+            return {k: v for k, (v, src) in c.items() if v is not None and src != "from the file"}
+
+        self._start_job(f"Measuring {len(paths)} images with FIJIDTAcc",
+                        lambda progress: measure_images(ws, paths, cfg, fiji, calibration, keep, progress=progress),
+                        lambda r: self._batch_done(r, "Measured"),
+                        cancelled_note="Chunks of images finished before the cancel are saved.")
+
+    def _batch_done(self, report, what):
+        self._refresh_list()
+        if self.path is not None:
+            for variant in ("raw",):
+                prev = self.ws.load_results(self.path, variant)
+                if prev is not None and self.ws.image_id(self.path) in report.done and what == "Measured":
+                    self.show_results(prev, save=False, variant=variant)
+        if self.compare_window is not None and self.compare_window.isVisible():
+            self.compare_window.reload()
+        self._say(report.text(what))
 
     # ------------------------------------------------------------------ groups
     def selected_image_ids(self) -> list[str]:
@@ -687,6 +823,8 @@ class EBMNWidget(QWidget):
         self.group_pick.blockSignals(False)
         mine = g.groups_of(self.ws.image_id(self.path)) if g is not None and self.path is not None else []
         self.group_label.setText("This image is in: " + (", ".join(mine) if mine else "–"))
+        if self.images and self.ws is not None:
+            self._refresh_list()
         if self.compare_window is not None and self.compare_window.isVisible():
             self.compare_window.reload()
 
@@ -935,7 +1073,8 @@ class EBMNWidget(QWidget):
                         f"{epochs} epochs", run, done)
 
     # ------------------------------------------------------------------ long steps: progress and Cancel
-    def _start_job(self, label: str, fn, on_done, indeterminate: bool = False):
+    def _start_job(self, label: str, fn, on_done, indeterminate: bool = False,
+                   cancelled_note: str = "Nothing was saved."):
         """Run ``fn(progress)`` in a background thread with a progress bar and a Cancel button."""
         if self._job is not None:
             return self._say(f"Wait for '{self._job[0]}' to finish, or cancel it.")
@@ -967,7 +1106,9 @@ class EBMNWidget(QWidget):
 
         def ok(result):
             if result is Cancelled:
-                self._say(f"Cancelled: {label}. Nothing was saved.")
+                self._say(f"Cancelled: {label}. {cancelled_note}")
+                if cancelled_note != "Nothing was saved.":
+                    self._refresh_list()
             else:
                 on_done(result)
 
@@ -1009,7 +1150,7 @@ class EBMNWidget(QWidget):
     def _lock(self, busy: bool):
         """While a long step runs, steps that would clash with it are greyed out."""
         for w in (self.detect_btn, self.measure_btn, self.train_btn, self.decon_btn, self.add_train_btn,
-                  self.open_btn, self.image_list, self.channel, *self.part_boxes.values()):
+                  self.open_btn, self.image_list, self.batch_detect_btn, self.batch_measure_btn, self.channel, *self.part_boxes.values()):
             w.setEnabled(not busy)
 
     def _saving_changed(self, *_):

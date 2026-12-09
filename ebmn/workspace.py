@@ -21,12 +21,15 @@ output, one subfolder per image, so a run can be resumed, shared or zipped::
       results/all_results.csv      every image's FIJIDTAcc rows, with ``image_id`` and ``data`` (raw/deconvolved)
       results/summary.csv          per image and data: EBs measured, G/B/S, mean area and intensity
       results/compare_*.csv        group comparisons you exported (per group, and every EB with its group)
+      results/fijidtacc_runs/      FIJIDTAcc's logs (and EB images, if kept) from batch measuring, one folder per Fiji run
       training/training_set.csv    reviewed marks + deleted suggestions for ebmn train
       models/<name>.pth            CNNs trained here, each with <name>.json (data, epochs, checks)
       exports/                     zips made by ``package``
 
 ``<image id>`` is the image's path relative to the data folder with ``/`` turned into ``__``,
-so two ``pos_1.tif`` in different subfolders don't collide.
+so two ``pos_1.tif`` in different subfolders don't collide. A workspace can take images from
+more data folders (``add_data_dir``); their ids start with that folder's name
+(``<folder>__<subfolder>__<image>``), so one group can hold images from several folders.
 """
 
 from __future__ import annotations
@@ -78,6 +81,25 @@ class Workspace:
         return Path(d) if d else None
 
     @property
+    def extra_data_dirs(self) -> list[Path]:
+        return [Path(d) for d in self.settings.get("extra_data_dirs") or []]
+
+    @property
+    def data_dirs(self) -> list[Path]:
+        """The data folder and any folders added with :meth:`add_data_dir`."""
+        return ([self.data_dir] if self.data_dir else []) + self.extra_data_dirs
+
+    def add_data_dir(self, folder: str | Path) -> Path:
+        """Take images from another folder too (e.g. a second SharePoint library)."""
+        d = Path(folder).resolve()
+        if d not in self.data_dirs:
+            if self.data_dir is None:
+                self.save_settings(data_dir=str(d))
+            else:
+                self.save_settings(extra_data_dirs=[str(x) for x in self.extra_data_dirs] + [str(d)])
+        return d
+
+    @property
     def manifest_path(self) -> Path:
         return self.root / "manifest.csv"
 
@@ -95,12 +117,12 @@ class Workspace:
 
     def image_id(self, image_path: str | Path) -> str:
         p = Path(image_path).resolve()
-        if self.data_dir is not None:
+        for i, d in enumerate(self.data_dirs):
             try:
-                rel = p.relative_to(self.data_dir)
-                return "__".join(rel.parts)
+                rel = p.relative_to(d)
             except ValueError:
-                pass
+                continue
+            return "__".join(rel.parts if i == 0 else (d.name, *rel.parts))
         return p.name
 
     def image_dir(self, image_path: str | Path) -> Path:
@@ -167,7 +189,7 @@ class Workspace:
             raise ValueError(f"variant must be one of {VARIANTS}")
         return "results.csv" if variant == "raw" else f"results_{variant}.csv"
 
-    def save_results(self, image_path, table: pd.DataFrame, variant: str = "raw") -> Path:
+    def save_results(self, image_path, table: pd.DataFrame, variant: str = "raw", collect: bool = True) -> Path:
         d = self.image_dir(image_path)
         f = d / self._results_name(variant)
         table.to_csv(f, index=False)
@@ -176,7 +198,8 @@ class Workspace:
             self.update(image_path, status="measured", n_measured=len(table), n_good=int((q == "G").sum()))
         else:
             self.update(image_path, status="measured")
-        self.collect_results()
+        if collect:  # a batch collects once at the end instead
+            self.collect_results()
         return f
 
     def load_results(self, image_path, variant: str = "raw") -> pd.DataFrame | None:
@@ -259,6 +282,13 @@ class Workspace:
         return str(row["status"].iloc[0]) if len(row) else "new"
 
     # ------------------------------------------------------------------ results across images
+    def all_results(self) -> pd.DataFrame:
+        """``results/all_results.csv`` as last collected (fast; :meth:`collect_results` rebuilds it)."""
+        f = self.results_dir / "all_results.csv"
+        if not f.exists():
+            return self.collect_results()
+        return pd.read_csv(f, dtype={"image_id": str})
+
     def collect_results(self) -> pd.DataFrame:
         frames = []
         for variant in VARIANTS:

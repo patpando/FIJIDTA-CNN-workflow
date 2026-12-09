@@ -388,3 +388,110 @@ def test_groups_and_compare_window(widget, tmp_path):
     assert "Controls/WT rep 1" in widget.groups.paths and "WT/replicate 1" not in widget.groups.paths
     widget.load(str(files[0]))
     assert "Controls/WT rep 1" in widget.group_label.text()
+
+
+BATCH_FIJI = """#!/usr/bin/env python3
+import sys
+from pathlib import Path
+import pandas as pd
+args = dict(kv.split("=", 1) for kv in sys.argv[-1].split(";"))
+imgs, out = Path(args["imgDir"]), Path(args["saveImg"])
+out.mkdir(parents=True, exist_ok=True)
+t = pd.read_csv("{expected}")
+names = sorted(p.stem for p in imgs.glob("*.tif"))
+t["Label"] = [names[i % len(names)] for i in range(len(t))]
+(out / "runs.txt").write_text(str(len(names)))
+with open(Path("{log}"), "a") as f:
+    f.write(str(len(names)) + "\\n")
+t.to_csv(out / "results.csv", index=False)
+"""
+
+
+def test_many_images_rules_filter_and_batch_measure(widget, tmp_path, qtbot):
+    import stat
+
+    lib1 = tmp_path / "lib1"
+    lib2 = tmp_path / "lib2"
+    for d, strain in ((lib1, "WT"), (lib2, "N2KO")):
+        for k in (1, 2):
+            for i in range(3):
+                f = _uncalibrated(tmp_path, f"x.tif")
+                d.mkdir(exist_ok=True)
+                f.rename(d / f"20210424_{strain}_set{k}_pos_{i}.tif")
+    widget.open_folder(str(lib1))
+    win = widget.open_compare()
+    win.rule_preset.setCurrentIndex(2)  # strain / set
+    assert "6 of 6 images into 2 groups" in win.note.text()
+    win.apply_rule()
+    widget.add_folder(str(lib2))  # images from another folder follow the saved rule
+    assert len(widget.images) == 12
+    assert sorted(widget.groups.children(None)) == ["N2KO", "WT"]
+    assert widget.groups.images("N2KO") == sorted(widget.ws.image_id(p) for p in lib2.iterdir())
+    assert all(i.startswith("lib2__") for i in widget.groups.images("N2KO"))
+
+    widget.list_filter.setText("N2KO set2")
+    shown = widget.shown_images()
+    assert len(shown) == 3 and all("N2KO_set2" in p.name for p in shown)
+    widget.image_list.setCurrentRow(widget.images.index(shown[0]))
+    widget.step_image(1)
+    assert widget.path == shown[1]  # Next skips hidden images
+    widget.list_filter.setText("")
+
+    # marks for 5 images; pixel size set for images without one
+    widget.set_calibration("pixel_um", 0.17)
+    for p in widget.images[:5]:
+        widget.ws.save_marks(p, pd.DataFrame({"image": p.name, "x": [10.5], "y": [10.5],
+                                              "slice": pd.array([1], dtype="Int64"),
+                                              "channel": pd.array([2], dtype="Int64"), "source": "user", "confidence": 1.0}))
+    log = tmp_path / "fiji_runs.txt"
+    exe = tmp_path / "batch_fiji.py"
+    exe.write_text(BATCH_FIJI.format(expected=Path("tests/golden/cases/lee_lab_40x/expected.csv").resolve(), log=log))
+    exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+    widget.fiji.setText(str(exe))
+    import ebmn.batch
+
+    ebmn.batch.MEASURE_CHUNK = 2
+    try:
+        from ebmn.batch import measure_images
+
+        widget.batch_scope.setCurrentIndex(widget.batch_scope.findData("shown"))
+        assert len(widget.batch_images()) == 12
+        cfg = {**widget.cfg, "image": {**widget.cfg["image"], "dapi_channel": 2}}
+        rep = measure_images(widget.ws, widget.images, cfg, str(exe), chunk=2,
+                             calibration=lambda p: {"pixel_um": 0.17})
+    finally:
+        ebmn.batch.MEASURE_CHUNK = 20
+    assert len(rep.done) == 5 and len(rep.skipped) == 7 and not rep.failed
+    assert log.read_text().split() == ["2", "2", "1"]  # 3 Fiji runs for 5 images
+    allr = widget.ws.all_results()
+    assert allr["image_id"].nunique() == 5 and len(allr) == 3 * 23  # each fake run returns 23 EBs
+    assert "skipped 7 (no reviewed marks)" in rep.text("Measured")
+
+    widget.batch_measure()  # same through the app's job runner
+    qtbot.waitUntil(lambda: widget._job is None, timeout=60000)
+    assert widget.status.text().startswith("Measured 5 images"), widget.status.text()
+    win.refresh(recollect=True)
+    assert list(win.summary["group"]) == ["WT", "N2KO"]  # WT is the reference
+    win.make_reference("N2KO")
+    assert list(win.summary["group"]) == ["N2KO", "WT"]
+    s = win.summary.set_index("group")
+    assert s.loc["WT", "images_measured"] == 5 and s.loc["N2KO", "images_measured"] == 0
+
+
+def test_batch_find_candidates(widget, tmp_path, qtbot):
+    import torch
+
+    from ebmn.detect_cnn import SimplePatchClassifier
+
+    torch.manual_seed(0)
+    torch.save(SimplePatchClassifier(50).eval().state_dict(), tmp_path / "w.pth")
+    for i in range(3):
+        _uncalibrated(tmp_path, f"img_{i}.tif")
+    widget.open_folder(str(tmp_path / "data"))
+    widget.weights.setText(str(tmp_path / "w.pth"))
+    widget.batch_scope.setCurrentIndex(widget.batch_scope.findData("shown"))
+    widget.batch_detect()
+    qtbot.waitUntil(lambda: widget._job is None, timeout=120000)
+    assert widget.status.text().startswith("Found candidates in 3 images"), widget.status.text()
+    m = widget.ws.manifest()
+    assert (m["status"] == "candidates").sum() == 3
