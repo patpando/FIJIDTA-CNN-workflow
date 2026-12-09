@@ -15,7 +15,8 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
   a test checks its hash. FIJIDTA itself is the published method and stays untouched.
 - `fiji/20250511_FIJIDTAccV1A_headless.ijm`: the same macro plus a headless mode. With a
   `key=value;...` argument it skips the dialogs (`ebmn/fiji_bridge.py`); without one it behaves
-  like the original.
+  like the original. It also carries reviewed fixes that leave the golden numbers unchanged
+  (`fiji/HEADLESS_FIXES.md`).
 - `fiji/FIJIMacroCoordResults2Overlay.ijm`: puts CSV points on images as overlays for review.
 - `ebmn/io.py`: the **one CSV format** (`ebmn-points v1`) every stage reads and writes, plus
   readers for older formats (CNN inference CSV, `TestMake.csv`, FIJIDTAcc results table).
@@ -39,8 +40,8 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
 
 ## Rules
 1. **Never change FIJIDTAcc's numeric behaviour without a golden test.** Add code, don't edit the
-   algorithm. `tests/test_fiji_bridge.py::test_headless_change_only_adds_lines` checks that every
-   original macro line is still in the headless copy. If results must change, regenerate the golden
+   algorithm. `tests/test_fiji_bridge.py::test_headless_changes_only_listed_lines` checks that every
+   original code line is still in the headless copy, except the fixes listed in `CHANGED_LINES`. If results must change, regenerate the golden
    `expected.csv` in the same PR and explain why.
 2. Coordinates are pixels with ImageJ's top-left origin. `slice` and `channel` are **1-based**
    like ImageJ. Convert at the edges (numpy is 0-based).
