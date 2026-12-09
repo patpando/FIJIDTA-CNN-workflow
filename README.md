@@ -155,7 +155,7 @@ rule, so images added later are grouped the same way.
 
 ## Learn: how it works
 
-Twelve short animations, in reading order. The same ones are in the app: **Learn: how it works**
+Sixteen short animations, in reading order. The same ones are in the app: **Learn: how it works**
 at the top of the panel, or the ⓘ next to each setting. They are drawn from formulas, synthetic
 images and the app's own code (PSF, Richardson-Lucy, the CNN) by `scripts/make_explainers.py`;
 captions live in `ebmn/ui/help.py` (`LEARN`).
@@ -171,19 +171,27 @@ captions live in `ebmn/ui/help.py` (`LEARN`).
 </tr>
 <tr>
 <td width="50%" valign="top"><img src="ebmn/ui/explainers/slices.gif" width="400" alt="Slices (z-stack)"><br><b>5. Slices (z-stack).</b> A stack is many focal planes. FIJIDTAcc finds each EB's brightest slice and measures there.</td>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/psf.gif" width="400" alt="PSF and deconvolution"><br><b>6. PSF and deconvolution.</b> Each point blurs in an hourglass shape above and below focus. Deconvolution puts light back where it came from; it is an extra copy, raw stays the default.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/zstack_3d.gif" width="400" alt="Z-stack in 3D"><br><b>6. Z-stack in 3D.</b> FIJIDTAcc measures every slice within 9 µm of your mark and keeps the one with the highest mean intensity of a good selection. In 3D the EB looks ~3x taller than wide: that is the PSF.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/filters.gif" width="400" alt="Filters the CNN sees"><br><b>7. Filters the CNN sees.</b> Background subtraction (top-hat or difference of Gaussians), CLAHE and a light blur make EBs stand out before the CNN looks.</td>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/cnn.gif" width="400" alt="CNN1: finding EBs"><br><b>8. CNN1: finding EBs.</b> A 50 px window slides over the image; the CNN scores each position, and the peaks become suggestions.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/psf.gif" width="400" alt="PSF and deconvolution"><br><b>7. PSF and deconvolution.</b> Each point blurs in an hourglass shape above and below focus. Deconvolution puts light back where it came from; it is an extra copy, raw stays the default.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/threshold_3d.gif" width="400" alt="Thresholding in 3D"><br><b>8. Thresholding in 3D.</b> The EB box as an intensity mountain: everything above the threshold plane is the EB, so a lower threshold gives a bigger area.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/training.gif" width="400" alt="Training on your review"><br><b>9. Training on your review.</b> Kept marks are label 1, deleted suggestions label 0. Each epoch the loss drops and accuracy rises; then the new model scores whole images.</td>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/circularity.gif" width="400" alt="Circularity"><br><b>10. Circularity.</b> 4π·area/perimeter²: 1 for a circle, lower for elongated, star-shaped, granulated or merged objects. FIJIDTAcc's default minimum is 0.5 and Watershed splits EBs from touching nuclei.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/dta.gif" width="400" alt="How FIJIDTAcc picks the threshold"><br><b>9. How FIJIDTAcc picks the threshold.</b> Derivative threshold analysis: 8 lines from the centre, 4.25 µm long and 0.85 µm wide; on each, the intensity where it drops fastest; their mean is the EB's threshold.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/watershed_3d.gif" width="400" alt="Watershed in 3D"><br><b>10. Watershed in 3D.</b> When an EB touches a MIC or MAC, one threshold merges them. Watershed treats the mask as a landscape and cuts at the narrow neck, so the EB is measured alone.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/pipeline.gif" width="400" alt="CNN1 to FIJIDTAcc to CNN2"><br><b>11. CNN1 to FIJIDTAcc to CNN2.</b> CNN1 finds EBs, FIJIDTAcc measures them and saves EB boxes and masks, CNN2 learns to draw the masks.</td>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/unet.gif" width="400" alt="CNN2 (U-Net) as dots"><br><b>12. CNN2 (U-Net) as dots.</b> Every dot is a pixel or neuron: weighted sums with ReLU going down and back up, then a sigmoid gives each pixel a probability of being EB.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/circularity.gif" width="400" alt="Circularity"><br><b>11. Circularity.</b> 4π·area/perimeter²: 1 for a circle, lower for elongated, star-shaped, granulated or merged objects. FIJIDTAcc's default minimum is 0.5 and Watershed splits EBs from touching nuclei.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/filters.gif" width="400" alt="Filters the CNN sees"><br><b>12. Filters the CNN sees.</b> Background subtraction (top-hat or difference of Gaussians), CLAHE and a light blur make EBs stand out before the CNN looks.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/cnn.gif" width="400" alt="CNN1: finding EBs"><br><b>13. CNN1: finding EBs.</b> A 50 px window slides over the image; the CNN scores each position, and the peaks become suggestions.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/training.gif" width="400" alt="Training on your review"><br><b>14. Training on your review.</b> Kept marks are label 1, deleted suggestions label 0. Each epoch the loss drops and accuracy rises; then the new model scores whole images.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/pipeline.gif" width="400" alt="CNN1 to FIJIDTAcc to CNN2"><br><b>15. CNN1 to FIJIDTAcc to CNN2.</b> CNN1 finds EBs, FIJIDTAcc measures them and saves EB boxes and masks, CNN2 learns to draw the masks.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/unet.gif" width="400" alt="CNN2 (U-Net) as dots"><br><b>16. CNN2 (U-Net) as dots.</b> Every dot is a pixel or neuron: weighted sums with ReLU going down and back up, then a sigmoid gives each pixel a probability of being EB.</td>
 </tr>
 </table>
 

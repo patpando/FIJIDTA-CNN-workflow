@@ -125,8 +125,9 @@ HELP: dict[str, tuple[str, str, str | None]] = {
     "measure": (
         "Step 4: FIJIDTAcc measures every mark (area, intensity, circularity) and rates it good, bad or saturated.",
         "FIJIDTAcc finds the brightest pixel near each mark across nearby slices, thresholds the EB there and "
-        "measures it: area, mean intensity and circularity (4π · area / perimeter², 1 for a perfect circle). Green = "
-        "good, red = bad, yellow = saturated. Needs a known pixel size.", "circularity.gif"),
+        "measures it: area, mean intensity and circularity (4π · area / perimeter², 1 for a perfect circle). Its "
+        "threshold comes from 8 lines out from the centre (animation). Green = good, red = bad, yellow = saturated. "
+        "Needs a known pixel size. More in <b>Learn</b>: thresholding and Watershed in 3D, circularity.", "dta.gif"),
     "train": (
         "Steps 5 and 6: teach the CNN from your reviewed images; every round improves the suggestions.",
         "Add at least 3 reviewed images, then train (30 epochs is a good start, a few minutes on a laptop). "
@@ -156,7 +157,7 @@ HELP: dict[str, tuple[str, str, str | None]] = {
         "differences easy to see; <b>HiLo</b> shows saturated pixels in red and zero in blue (useful before "
         "measuring). The choice is remembered per channel for this output folder.", None),
     "learn": (
-        "Short animations: fluorescence, pixel size, NA, slices, PSF, filters, CNNs, training, circularity, U-Net.",
+        "Short animations: fluorescence, pixel size, NA, z-stacks and thresholds in 3D, Watershed, CNNs, U-Net.",
         "", None),
     "circularity": (
         "4π · area / perimeter²: 1 for a perfect circle, lower for elongated or irregular shapes.", "", "circularity.gif"),
@@ -178,9 +179,24 @@ LEARN: list[tuple[str, str, str]] = [
      "(0.61·λ/NA). Oil lets NA go above 1."),
     ("Slices (z-stack)", "slices.gif",
      "A stack is many focal planes. FIJIDTAcc finds each EB's brightest slice and measures there."),
+    ("Z-stack in 3D", "zstack_3d.gif",
+     "FIJIDTAcc measures every slice within 9 µm of your mark and keeps the one with the highest mean intensity "
+     "of a good selection. In 3D the EB looks ~3x taller than wide: that is the PSF."),
     ("PSF and deconvolution", "psf.gif",
      "Each point blurs in an hourglass shape above and below focus. Deconvolution puts light back where it came "
      "from; it is an extra copy, raw stays the default."),
+    ("Thresholding in 3D", "threshold_3d.gif",
+     "The EB box as an intensity mountain: everything above the threshold plane is the EB, so a lower threshold "
+     "gives a bigger area."),
+    ("How FIJIDTAcc picks the threshold", "dta.gif",
+     "Derivative threshold analysis: 8 lines from the centre, 4.25 µm long and 0.85 µm wide; on each, the "
+     "intensity where it drops fastest; their mean is the EB's threshold."),
+    ("Watershed in 3D", "watershed_3d.gif",
+     "When an EB touches a MIC or MAC, one threshold merges them. Watershed treats the mask as a landscape and "
+     "cuts at the narrow neck, so the EB is measured alone."),
+    ("Circularity", "circularity.gif",
+     "4π·area/perimeter²: 1 for a circle, lower for elongated, star-shaped, granulated or merged objects. "
+     "FIJIDTAcc's default minimum is 0.5 and Watershed splits EBs from touching nuclei."),
     ("Filters the CNN sees", "filters.gif",
      "Background subtraction (top-hat or difference of Gaussians), CLAHE and a light blur make EBs stand out "
      "before the CNN looks."),
@@ -189,9 +205,6 @@ LEARN: list[tuple[str, str, str]] = [
     ("Training on your review", "training.gif",
      "Kept marks are label 1, deleted suggestions label 0. Each epoch the loss drops and accuracy rises; "
      "then the new model scores whole images."),
-    ("Circularity", "circularity.gif",
-     "4π·area/perimeter²: 1 for a circle, lower for elongated, star-shaped, granulated or merged objects. "
-     "FIJIDTAcc's default minimum is 0.5 and Watershed splits EBs from touching nuclei."),
     ("CNN1 to FIJIDTAcc to CNN2", "pipeline.gif",
      "CNN1 finds EBs, FIJIDTAcc measures them and saves EB boxes and masks, CNN2 learns to draw the masks."),
     ("CNN2 (U-Net) as dots", "unet.gif",
