@@ -27,6 +27,8 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("out_dir")
     m.add_argument("-c", "--config", default="tetrahymena_eb_40x")
     m.add_argument("--fiji", help="Fiji launcher (default: $FIJI_EXE)")
+    m.add_argument("--deconvolved", action="store_true",
+                   help="stacks come from ebmn deconvolve: don't flag saturation (it is judged on raw data)")
 
     t = sub.add_parser("train", help="train a new CNN from a training-set CSV (see ebmn.train)")
     t.add_argument("training_csv")
@@ -43,6 +45,16 @@ def main(argv: list[str] | None = None) -> int:
     z.add_argument("src", help="TIFF file or folder (subfolders included)")
     z.add_argument("dst", help="output folder; the subfolder layout is kept")
     z.add_argument("--chunk", type=int, default=512, help="tile size in pixels (default 512)")
+
+    dc = sub.add_parser("deconvolve", help="copies of stacks with a deconvolved DAPI channel (marks kept), for ebmn measure")
+    dc.add_argument("src", help="TIFF file or folder (subfolders included)")
+    dc.add_argument("dst", help="output folder; the subfolder layout is kept")
+    dc.add_argument("-c", "--config", default="tetrahymena_eb_40x")
+    dc.add_argument("--na", type=float, help="objective NA (overrides config psf.na)")
+    dc.add_argument("--immersion", choices=["air", "water", "glycerol", "silicone", "oil"])
+    dc.add_argument("--emission-nm", type=float)
+    dc.add_argument("--iterations", type=int)
+    dc.add_argument("--bead", help="measured PSF: TIFF z-stack of one bead")
 
     k = sub.add_parser("package", help="zip a workspace's outputs (no raw images; no .pth unless --weights)")
     k.add_argument("workspace")
@@ -72,7 +84,10 @@ def main(argv: list[str] | None = None) -> int:
     elif a.cmd == "measure":
         from .fiji_bridge import run_fijidtacc
 
-        r = run_fijidtacc(load_config(a.config), a.images, a.out_dir, a.fiji)
+        cfg = load_config(a.config)
+        if a.deconvolved:
+            cfg["fijidtacc"]["saturated_value"] = 65535
+        r = run_fijidtacc(cfg, a.images, a.out_dir, a.fiji)
         sys.stdout.write(r.stdout)
         sys.stderr.write(r.stderr)
         return r.returncode
@@ -108,6 +123,30 @@ def main(argv: list[str] | None = None) -> int:
             out.parent.mkdir(parents=True, exist_ok=True)
             to_ome_zarr(f, out, a.chunk)
             print(f"{f} -> {out}")
+    elif a.cmd == "deconvolve":
+        from pathlib import Path
+
+        from .psf import IMMERSION, PSFSettings, deconvolve_dapi, write_stack_with_dapi
+        from .stack import list_images, read_marks
+
+        cfg = load_config(a.config)
+        psf_cfg = dict(cfg.get("psf") or {})
+        for key, val in (("na", a.na), ("immersion", a.immersion), ("iterations", a.iterations), ("bead_psf", a.bead)):
+            if val is not None:
+                psf_cfg[key] = val
+        if a.emission_nm:
+            psf_cfg["emission_um"] = a.emission_nm / 1000.0
+        ps = PSFSettings.from_dict(psf_cfg)
+        ps.check()
+        ch = int(cfg["image"]["dapi_channel"])
+        src, dst = Path(a.src), Path(a.dst)
+        files = [src] if src.is_file() else [p for p in list_images(src) if p.is_file()]
+        for f in files:
+            out = dst / (f.name if src.is_file() else f.relative_to(src))
+            decon, _ = deconvolve_dapi(f, ch, ps)
+            write_stack_with_dapi(f, out, decon, ch, read_marks(f))
+            print(f"{f} -> {out}")
+        print(f"Measure them with: ebmn measure \"{dst}\" <results folder> --deconvolved")
     elif a.cmd == "package":
         from .workspace import Workspace
 

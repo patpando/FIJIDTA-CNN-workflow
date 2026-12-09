@@ -1,6 +1,7 @@
 """Smoke test of the napari widget with a real viewer (offscreen Qt)."""
 
 import os
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -159,3 +160,116 @@ def test_slice_slider_and_reset_view(widget, marked_stack):
     assert widget.viewer.dims.ndisplay == 2 and tuple(widget.viewer.dims.order) == (0, 1, 2)
     assert widget.slice_slider.isEnabled()
     assert widget.minimumWidth() >= 480
+
+
+def test_deconvolve_side_by_side_and_use(widget, marked_stack, qtbot):
+    from ebmn.ui.widget import DECON, MIRROR
+
+    widget.load(str(marked_stack))
+    widget.deconvolve()
+    assert "NA" in widget.status.text()  # NA not set yet: asks for it
+    widget.psf_na.setValue(1.3)
+    widget.psf_iter.setValue(3)
+    widget.keep_decon.setChecked(True)
+    assert widget.ws.settings["psf"]["na"] == 1.3  # remembered with the workspace
+    widget.deconvolve()
+    assert widget.job_box.isVisibleTo(widget) and not widget.detect_btn.isEnabled()  # busy: bar shown, steps locked
+    qtbot.waitUntil(lambda: widget.decon is not None and widget._job is None, timeout=60000)
+    assert not widget.job_box.isVisibleTo(widget) and widget.detect_btn.isEnabled()
+    assert DECON in widget.viewer.layers and MIRROR in widget.viewer.layers
+    assert widget.viewer.layers[DECON].translate[2] > 0
+    assert widget.variant() == "raw"
+    widget.use_decon.setChecked(True)
+    assert widget.variant() == "deconvolved"
+    marks = widget.viewer.layers[MARKS]
+    marks.add([1, 10, 10])
+    assert len(widget.viewer.layers[MIRROR].data) == len(marks.data)
+    assert widget.ws.deconvolved_path(marked_stack).exists()
+
+    table = read_fijidtacc_table("tests/golden/cases/lee_lab_40x/expected.csv")
+    widget.show_results(table, variant="deconvolved")
+    widget.show_results(table, variant="raw")
+    assert "[raw]" in widget.status.text() and "[deconvolved]" in widget.status.text()
+    s = pd.read_csv(widget.ws.results_dir / "summary.csv")
+    assert sorted(s["data"]) == ["deconvolved", "raw"]
+
+    widget.side_by_side.setChecked(False)  # deconvolved shown in place, on top of the raw
+    assert widget.viewer.layers[DECON].translate[2] == 0 and MIRROR not in widget.viewer.layers
+    widget.step_image(0)
+    widget.load(str(marked_stack))  # reopening finds the saved deconvolution
+    assert widget.decon is not None
+
+
+
+def test_cancel_deconvolution_saves_nothing(widget, marked_stack, qtbot):
+    widget.load(str(marked_stack))
+    widget.psf_na.setValue(1.3)
+    widget.psf_iter.setValue(200)
+    widget.keep_decon.setChecked(True)
+    widget.deconvolve()
+    widget.cancel_job()
+    qtbot.waitUntil(lambda: widget._job is None, timeout=60000)
+    assert widget.status.text().startswith("Cancelled")
+    assert widget.decon is None
+    d = widget.ws.root / "images" / "marked.tif"
+    assert not (d / "psf.json").exists() and not widget.ws.deconvolved_path(marked_stack).exists()
+
+
+def test_deconvolved_stack_not_kept_by_default(widget, marked_stack, qtbot):
+    widget.load(str(marked_stack))
+    widget.psf_na.setValue(1.3)
+    widget.psf_iter.setValue(2)
+    widget.deconvolve()
+    qtbot.waitUntil(lambda: widget.decon is not None and widget._job is None, timeout=60000)
+    d = widget.ws.root / "images" / "marked.tif"
+    assert (d / "psf.json").exists() and not (d / "dapi_deconvolved.tif").exists() and not (d / "psf.tif").exists()
+
+
+FAKE_FIJI = """#!/usr/bin/env python3
+import shutil, sys, time
+from pathlib import Path
+args = dict(kv.split("=", 1) for kv in sys.argv[-1].split(";"))
+out = Path(args["saveImg"])
+if "--slow" in open(__file__).read().split("MODE:")[-1]:
+    time.sleep(60)
+(out / "stack_EB").mkdir(parents=True, exist_ok=True)
+(out / "stack_EB" / "G_box1.tif").write_bytes(b"x" * 1000)
+(out / "stack_EB" / "Log.txt").write_text("log")
+shutil.copy("{expected}", out / "results.csv")
+# MODE:{mode}
+"""
+
+
+def _fake_fiji(tmp_path, mode=""):
+    import stat
+
+    exe = tmp_path / f"fiji{mode}.py"
+    exe.write_text(FAKE_FIJI.format(expected=Path("tests/golden/cases/lee_lab_40x/expected.csv").resolve(), mode=mode))
+    exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+    return exe
+
+
+def test_measure_keeps_tables_not_eb_images(widget, marked_stack, tmp_path, qtbot):
+    widget.load(str(marked_stack))
+    widget.fiji.setText(str(_fake_fiji(tmp_path)))
+    widget.measure()
+    qtbot.waitUntil(lambda: widget._job is None, timeout=60000)
+    assert widget.table.rowCount() == 23, widget.status.text()
+    d = widget.ws.fijidtacc_dir(marked_stack)
+    assert (d / "results.csv").exists() and (d / "stack_EB" / "Log.txt").exists() and (d / "fiji_log.txt").exists()
+    assert not list(d.rglob("*.tif"))
+    widget.keep_fiji_images.setChecked(True)
+    widget.measure()
+    qtbot.waitUntil(lambda: widget._job is None, timeout=60000)
+    assert list(d.rglob("*.tif"))
+
+
+def test_cancel_measure_stops_fiji(widget, marked_stack, tmp_path, qtbot):
+    widget.load(str(marked_stack))
+    widget.fiji.setText(str(_fake_fiji(tmp_path, "--slow")))
+    widget.measure()
+    qtbot.wait(1500)
+    widget.cancel_job()
+    qtbot.waitUntil(lambda: widget._job is None, timeout=10000)
+    assert widget.status.text().startswith("Cancelled")
+    assert widget.ws.load_results(marked_stack) is None

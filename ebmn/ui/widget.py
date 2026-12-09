@@ -10,18 +10,22 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 from qtpy.QtWidgets import (
     QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QGroupBox, QHBoxLayout, QLabel,
-    QLineEdit, QListWidget, QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox, QTableWidget,
-    QTableWidgetItem, QVBoxLayout, QWidget,
+    QLineEdit, QListWidget, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox,
+    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
-from qtpy.QtCore import Qt
+from qtpy.QtCore import QObject, Qt, QTimer, Signal
 
 from .. import io, overlay, stack
+from ..jobs import Cancelled
+from ..psf import IMMERSION, PSFSettings
 from ..workspace import Workspace
 from ..config import CONFIG_DIR, load_config
 from . import convert
@@ -29,6 +33,8 @@ from . import convert
 MARKS = "EB marks"
 CANDIDATES = "CNN candidates"
 RESULTS = "FIJIDTAcc results"
+DECON = "DAPI deconvolved"
+MIRROR = "EB marks (deconvolved side)"
 DEFAULT_CONFIG = "tetrahymena_eb_40x"
 DEFAULT_TRAINING = CONFIG_DIR.parent / "training" / "training_set.csv"
 OUTPUT_FOLDER = "ebmn_output"   # default workspace name, inside the data folder
@@ -36,6 +42,10 @@ LAZY_GB = 1.0                   # DAPI channels bigger than this are read slice 
 PANEL_WIDTH = 480               # px; the dock is never narrower than this
 UNDO_LIMIT = 200                # mark edits kept for Ctrl+Z
 STATUS_MARK = {"new": "○", "candidates": "◔", "reviewed": "◑", "measured": "●", "in_training": "★"}
+
+
+class _JobSignals(QObject):
+    progress = Signal(int, int)  # emitted from the worker thread, handled in the Qt thread
 
 
 class EBMNWidget(QWidget):
@@ -55,6 +65,13 @@ class EBMNWidget(QWidget):
         self._redo: list[np.ndarray] = []
         self._committed = np.empty((0, 3))  # marks as of the last finished edit
         self._restoring = False
+        self.decon = None           # deconvolved DAPI (Z, Y, X) float32, if made
+        self._job = None            # the running long step: (label, start time, cancel event)
+        self._job_signals = _JobSignals()
+        self._job_signals.progress.connect(self._job_progress)
+        self._job_timer = QTimer(self)
+        self._job_timer.timeout.connect(self._job_tick)
+        self.result_variant = "raw"
 
         # Everything sits in a scroll area, so a short screen scrolls the panel instead of
         # squeezing napari's canvas (which hid its slice slider).
@@ -66,6 +83,21 @@ class EBMNWidget(QWidget):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         inner = QWidget()
         scroll.setWidget(inner)
+        self.job_box = QFrame()
+        jl = QHBoxLayout(self.job_box)
+        jl.setContentsMargins(6, 4, 6, 4)
+        self.job_label = QLabel("")
+        self.job_bar = QProgressBar()
+        self.job_bar.setTextVisible(False)
+        self.job_bar.setMaximumHeight(14)
+        self.cancel_btn = QPushButton("Cancel")
+        self.cancel_btn.clicked.connect(self.cancel_job)
+        jl.addWidget(self.job_label)
+        jl.addWidget(self.job_bar, 1)
+        jl.addWidget(self.cancel_btn)
+        self.job_box.setStyleSheet("QFrame { background: #2b4f81; border-radius: 4px; }")
+        self.job_box.hide()
+        outer.addWidget(self.job_box)  # outside the scroll area, so it is always visible
         outer.addWidget(scroll)
         self.setMinimumWidth(PANEL_WIDTH)
         lay = QVBoxLayout(inner)
@@ -86,6 +118,46 @@ class EBMNWidget(QWidget):
         self.fiji.setText(os.environ.get("FIJI_EXE", ""))
         self.training_csv = self._path_row(form, "Training set", "CSV (*.csv)")
         self.training_csv.setText(str(DEFAULT_TRAINING))
+        lay.addWidget(box)
+
+        # --- point spread function / deconvolution
+        box = QGroupBox("PSF / deconvolution (optional)")
+        form = QFormLayout(box)
+        self.psf_na = QDoubleSpinBox(minimum=0.0, maximum=1.7, singleStep=0.05, decimals=2)
+        self.psf_na.setSpecialValueText("not set")
+        form.addRow("Objective NA", self.psf_na)
+        self.psf_immersion = QComboBox()
+        self.psf_immersion.addItems(list(IMMERSION))
+        self.psf_immersion.setCurrentText("oil")
+        form.addRow("Immersion", self.psf_immersion)
+        self.psf_emission = QSpinBox(minimum=350, maximum=800, value=461, suffix=" nm")
+        form.addRow("Emission", self.psf_emission)
+        self.psf_iter = QSpinBox(minimum=1, maximum=200, value=20)
+        form.addRow("Iterations", self.psf_iter)
+        self.psf_bead = self._path_row(form, "Bead PSF (optional)", "TIFF (*.tif *.tiff)")
+        row = QHBoxLayout()
+        self.decon_btn = self._button(row, "Deconvolve DAPI", self.deconvolve)
+        self.use_decon = QCheckBox("Use for CNN + measuring")
+        self.use_decon.toggled.connect(self._decon_display)
+        row.addWidget(self.use_decon)
+        self.side_by_side = QCheckBox("Side by side")
+        self.side_by_side.toggled.connect(self._decon_display)
+        row.addWidget(self.side_by_side)
+        form.addRow(row)
+        for w in (self.psf_na, self.psf_emission, self.psf_iter):
+            w.valueChanged.connect(self._psf_changed)
+        self.psf_immersion.currentTextChanged.connect(self._psf_changed)
+        self.psf_bead.textChanged.connect(self._psf_changed)
+        lay.addWidget(box)
+
+        # --- what is written to disk besides marks and result tables
+        box = QGroupBox("Saving")
+        vb = QVBoxLayout(box)
+        self.keep_decon = QCheckBox("Keep deconvolved stacks on disk (about one channel's size each)")
+        self.keep_fiji_images = QCheckBox("Keep FIJIDTAcc's EB images (needed later for U-Net training)")
+        for c in (self.keep_decon, self.keep_fiji_images):
+            c.toggled.connect(self._saving_changed)
+            vb.addWidget(c)
         lay.addWidget(box)
 
         # --- data and outputs
@@ -219,6 +291,8 @@ class EBMNWidget(QWidget):
         if not w.is_absolute():
             w = CONFIG_DIR.parent / w
         self.weights.setText(str(w))
+        if self.cfg.get("psf"):
+            self._apply_psf(PSFSettings.from_dict(self.cfg["psf"]))
 
     def _channel_changed(self, _):
         if self.path is not None and self.dapi is not None:
@@ -279,6 +353,13 @@ class EBMNWidget(QWidget):
         self.workspace_dir.setText(str(self.ws.root))
         if self.training_csv.text() in old:  # keep a training set the user picked themselves
             self.training_csv.setText(str(self.ws.training_csv))
+        if self.ws.settings.get("psf"):
+            self._apply_psf(PSFSettings.from_dict(self.ws.settings["psf"]))
+        saving = self.ws.settings.get("saving", {})
+        for c, key in ((self.keep_decon, "deconvolved_stacks"), (self.keep_fiji_images, "fijidtacc_images")):
+            c.blockSignals(True)
+            c.setChecked(bool(saving.get(key, False)))
+            c.blockSignals(False)
         if self.images:
             self._refresh_list()
 
@@ -308,7 +389,7 @@ class EBMNWidget(QWidget):
             self.load(self.images[row])
 
     def step_image(self, d):
-        if self.images:
+        if self.images and self._job is None:
             self.image_list.setCurrentRow(max(0, min(len(self.images) - 1, self.image_list.currentRow() + d)))
 
     def save_marks(self):
@@ -357,9 +438,14 @@ class EBMNWidget(QWidget):
         self.results = pd.DataFrame()
         self.reviewed_suggestions = io.empty_points()
         self.table.setRowCount(0)
-        prev = self.ws.load_results(self.path)
-        if prev is not None:
-            self.show_results(prev, save=False)
+        self.decon = self.ws.load_deconvolved(self.path)
+        if self.decon is not None and self.decon.shape != tuple(self.dapi.shape):
+            self.decon = None
+        self._decon_display()
+        for variant in ("raw", "deconvolved"):
+            prev = self.ws.load_results(self.path, variant)
+            if prev is not None and (variant == "raw" or self.variant() == "deconvolved"):
+                self.show_results(prev, save=False, variant=variant)
         self._loaded_marks = pts
         self.ws.update(self.path, n_marks=len(pts))
         self._refresh_list()
@@ -373,29 +459,27 @@ class EBMNWidget(QWidget):
         weights = Path(self.weights.text())
         if not weights.exists():
             return self._say(f"Weights not found: {weights}")
-        from napari.qt.threading import thread_worker
-
         from ..detect_cnn import detect_image, load_model, settings_for
-        from ..preprocess import load_dapi_2d, preprocess
+        from ..preprocess import dapi_2d, load_dapi_2d, preprocess
+        from ..psf import to_camera_dtype
 
         base, path, ch = self.cfg, self.path, self.channel.value()
+        arr = to_camera_dtype(self.decon, self.dapi.dtype) if self.variant() == "deconvolved" else None
 
-        @thread_worker
-        def run():
+        def run(progress):
             model = load_model(weights, int(base["detect"]["patch_size"]))
             cfg = settings_for(model, base)  # a model trained here brings its own preprocessing
             d = cfg["detect"]
-            img, _ = load_dapi_2d(str(path), ch, d.get("z_projection", "max"), scaling=d.get("scaling", "legacy"))
-            found = detect_image(model, preprocess(img, cfg["preprocess"]), {**cfg, "detect": {**d, "threshold": 0.0}})
-            return found
+            if arr is not None:
+                img, _ = dapi_2d(arr, d.get("z_projection", "max"), scaling=d.get("scaling", "legacy"))
+            else:
+                img, _ = load_dapi_2d(str(path), ch, d.get("z_projection", "max"), scaling=d.get("scaling", "legacy"))
+            return detect_image(model, preprocess(img, cfg["preprocess"]), {**cfg, "detect": {**d, "threshold": 0.0}},
+                                progress=progress)
 
         self._weights_used = weights
-
-        worker = run()
-        worker.returned.connect(self._show_candidates)
-        worker.errored.connect(lambda e: self._say(f"CNN failed: {e}"))
-        self._say("Running CNN…")
-        worker.start()
+        self._start_job("Finding candidates (CNN" + (", deconvolved" if arr is not None else "") + ")", run,
+                        self._show_candidates)
 
     def _show_candidates(self, found: pd.DataFrame):
         pts = convert.layer_to_points(np.empty((0, 3)), self.path.name, self.channel.value())
@@ -455,41 +539,53 @@ class EBMNWidget(QWidget):
         marks = self.marks()
         if marks.empty:
             return self._say("No marks to measure.")
-        from napari.qt.threading import thread_worker
-
         from ..fiji_bridge import run_fijidtacc
 
         self.save_marks()
-        work = Path(tempfile.mkdtemp(prefix="ebmn_"))  # local temp: Fiji never writes to the network drive
-        img_dir, out_dir = work / "images", work / "results"
         name = self.path.name if not stack.is_zarr(self.path) else self.path.name.split(".")[0] + ".tif"
-        overlay.write_premarked(self.path, img_dir / name, marks, self.channel.value())
+        variant = self.variant()
         cfg = {**self.cfg, "image": {**self.cfg["image"], "dapi_channel": self.channel.value()}}
-        fiji, ws, src = self.fiji.text(), self.ws, self.path
+        if variant == "deconvolved":
+            # deconvolution makes peaks brighter than the camera's limit; saturation is a property of
+            # the raw data, so it is not flagged again here
+            cfg["fijidtacc"] = {**cfg.get("fijidtacc", {}), "saturated_value": 65535}
+        fiji, ws, src, ch, decon = self.fiji.text(), self.ws, self.path, self.channel.value(), self.decon
+        keep_images = self.keep_fiji_images.isChecked()
 
-        @thread_worker
-        def run():
-            r = run_fijidtacc(cfg, img_dir, out_dir, fiji)
-            tables = sorted(out_dir.glob("*.csv"))
-            if not tables:
-                raise RuntimeError(f"FIJIDTAcc wrote no table.\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}")
-            table = io.read_fijidtacc_table(tables[0])
-            dst = ws.fijidtacc_dir(src)
-            shutil.copytree(out_dir, dst, dirs_exist_ok=True)
-            (dst / "fiji_log.txt").write_text(r.stdout + "\n" + r.stderr)
-            shutil.rmtree(work, ignore_errors=True)
-            return table
+        def run(progress):
+            work = Path(tempfile.mkdtemp(prefix="ebmn_"))  # local temp: Fiji never writes to the network drive
+            try:
+                img_dir, out_dir = work / "images", work / "results"
+                if variant == "deconvolved":
+                    from ..psf import write_stack_with_dapi
 
-        worker = run()
-        worker.returned.connect(self.show_results)
-        worker.errored.connect(lambda e: self._say(f"FIJIDTAcc failed: {e}"))
-        self._say(f"Running FIJIDTAcc on {len(marks)} marks… (outputs go to {self.ws.fijidtacc_dir(self.path)})")
-        worker.start()
+                    write_stack_with_dapi(src, img_dir / name, decon, ch, marks)
+                else:
+                    overlay.write_premarked(src, img_dir / name, marks, ch)
+                r = run_fijidtacc(cfg, img_dir, out_dir, fiji, progress=progress)
+                tables = sorted(out_dir.glob("*.csv"))
+                if not tables:
+                    raise RuntimeError(f"FIJIDTAcc wrote no table.\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}")
+                table = io.read_fijidtacc_table(tables[0])
+                dst = ws.fijidtacc_dir(src, variant)
+                skip = None if keep_images else shutil.ignore_patterns("*.tif", "*.tiff")
+                shutil.copytree(out_dir, dst, dirs_exist_ok=True, ignore=skip)
+                for d in sorted(dst.rglob("*"), reverse=True):  # folders left empty by skipped images
+                    if d.is_dir() and not any(d.iterdir()):
+                        d.rmdir()
+                (dst / "fiji_log.txt").write_text(r.stdout + "\n" + r.stderr)
+                return table
+            finally:
+                shutil.rmtree(work, ignore_errors=True)  # also after an error or Cancel
 
-    def show_results(self, table: pd.DataFrame, save: bool = True):
+        self._start_job(f"Measuring {len(marks)} marks with FIJIDTAcc ({variant})", run,
+                        lambda t: self.show_results(t, variant=variant), indeterminate=True)
+
+    def show_results(self, table: pd.DataFrame, save: bool = True, variant: str = "raw"):
         self.results = table
+        self.result_variant = variant
         if save and self.path is not None and self._ensure_workspace() is not None:
-            self.ws.save_results(self.path, table)
+            self.ws.save_results(self.path, table, variant)
             self._refresh_list()
         data, features, colors, sizes = convert.results_layer(table, self.info.get("pixel_um", 1.0))
         if RESULTS in self.viewer.layers:
@@ -504,7 +600,12 @@ class EBMNWidget(QWidget):
                     f"{float(row['circularity']):.3f}" if "circularity" in table else "", row["Slice"]]
             for j, v in enumerate(vals):
                 self.table.setItem(i, j, QTableWidgetItem(str(v)))
-        self._say(convert.summary(table))
+        text = convert.summary(table)
+        other = "deconvolved" if variant == "raw" else "raw"
+        prev = self.ws.load_results(self.path, other) if self.ws is not None and self.path is not None else None
+        if variant == "deconvolved" or prev is not None:
+            text = f"[{variant}] {text}" + (f"\n[{other}] {convert.summary(prev)}" if prev is not None else "")
+        self._say(text)
 
     def _jump_to_row(self, row, _col):
         if self.results.empty:
@@ -563,8 +664,6 @@ class EBMNWidget(QWidget):
                   + f". Training set: {int(table['label'].sum())} EBs from {n_img} image(s).")
 
     def train_cnn(self):
-        from napari.qt.threading import thread_worker
-
         from ..train import read_training_set, train
 
         csv = Path(self.training_csv.text())
@@ -575,9 +674,8 @@ class EBMNWidget(QWidget):
         out = ws.new_model_path() if ws else csv.parent / f"ebmn_cnn_{pd.Timestamp.now():%Y%m%d_%H%M%S}.pth"
         cfg, epochs = self.cfg, self.epochs.value()
 
-        @thread_worker
-        def run():
-            return train(table, cfg, out, epochs=epochs, log=lambda m: None)
+        def run(progress):
+            return train(table, cfg, out, epochs=epochs, log=lambda m: None, progress=progress)
 
         def done(r):
             self.weights.setText(str(r["path"]))
@@ -593,12 +691,188 @@ class EBMNWidget(QWidget):
             self._say(f"New CNN saved to {r['path']} and selected. " + (f"Held-out check: {val}." if val else
                       "Add 3 or more images to get a held-out check."))
 
-        worker = run()
-        worker.returned.connect(done)
-        worker.errored.connect(lambda e: self._say(f"Training failed: {e}"))
-        self._say(f"Training on {int(table['label'].sum())} EBs from {table['image_path'].nunique()} image(s) for {epochs} epochs…")
+        self._start_job(f"Training on {int(table['label'].sum())} EBs from {table['image_path'].nunique()} image(s), "
+                        f"{epochs} epochs", run, done)
+
+    # ------------------------------------------------------------------ long steps: progress and Cancel
+    def _start_job(self, label: str, fn, on_done, indeterminate: bool = False):
+        """Run ``fn(progress)`` in a background thread with a progress bar and a Cancel button."""
+        if self._job is not None:
+            return self._say(f"Wait for '{self._job[0]}' to finish, or cancel it.")
+        from napari.qt.threading import thread_worker
+
+        cancel = threading.Event()
+        signals = self._job_signals
+
+        def progress(done, total):
+            if cancel.is_set():
+                raise Cancelled()
+            signals.progress.emit(int(done), int(total))
+
+        def body():
+            try:
+                return fn(progress)
+            except Cancelled:
+                return Cancelled  # a normal outcome, not an error
+
+        worker = thread_worker(body)()
+        self._job = (label, time.monotonic(), cancel)
+        self.job_bar.setRange(0, 0 if indeterminate else 100)
+        self.job_bar.setValue(0)
+        self.cancel_btn.setEnabled(True)
+        self.job_box.show()
+        self._lock(True)
+        self._job_tick()
+        self._job_timer.start(1000)
+
+        def ok(result):
+            if result is Cancelled:
+                self._say(f"Cancelled: {label}. Nothing was saved.")
+            else:
+                on_done(result)
+
+        def failed(e):
+            self._say(f"{label} failed: {e}")
+
+        worker.returned.connect(ok)
+        worker.errored.connect(failed)
+        worker.finished.connect(self._end_job)
+        self._say(f"{label}…")
+        self._worker = worker
         worker.start()
 
+    def cancel_job(self):
+        if self._job is not None:
+            self._job[2].set()
+            self.cancel_btn.setEnabled(False)
+            self.job_label.setText(f"Cancelling {self._job[0].lower()}…")
+
+    def _job_progress(self, done, total):
+        if total > 0:
+            self.job_bar.setRange(0, 100)
+            self.job_bar.setValue(int(100 * done / total))
+
+    def _job_tick(self):
+        if self._job is None:
+            return
+        label, start, cancel = self._job
+        if not cancel.is_set():
+            self.job_label.setText(f"{label}… {int(time.monotonic() - start)} s")
+
+    def _end_job(self):
+        self._job = None
+        self._worker = None
+        self._job_timer.stop()
+        self.job_box.hide()
+        self._lock(False)
+
+    def _lock(self, busy: bool):
+        """While a long step runs, steps that would clash with it are greyed out."""
+        for w in (self.detect_btn, self.measure_btn, self.train_btn, self.decon_btn, self.add_train_btn,
+                  self.open_btn, self.image_list, self.config, self.channel):
+            w.setEnabled(not busy)
+
+    def _saving_changed(self, *_):
+        if self.ws is not None:
+            self.ws.save_settings(saving={"deconvolved_stacks": self.keep_decon.isChecked(),
+                                          "fijidtacc_images": self.keep_fiji_images.isChecked()})
+
+    # ------------------------------------------------------------------ PSF / deconvolution
+    def psf_settings(self) -> PSFSettings:
+        return PSFSettings(na=self.psf_na.value() or None, immersion_index=IMMERSION[self.psf_immersion.currentText()],
+                           emission_um=self.psf_emission.value() / 1000.0, iterations=self.psf_iter.value(),
+                           bead_psf=self.psf_bead.text() or None)
+
+    def _apply_psf(self, ps: PSFSettings):
+        widgets = (self.psf_na, self.psf_immersion, self.psf_emission, self.psf_iter, self.psf_bead)
+        for w in widgets:
+            w.blockSignals(True)
+        self.psf_na.setValue(ps.na or 0.0)
+        self.psf_immersion.setCurrentText(min(IMMERSION, key=lambda k: abs(IMMERSION[k] - ps.immersion_index)))
+        self.psf_emission.setValue(int(round(ps.emission_um * 1000)))
+        self.psf_iter.setValue(int(ps.iterations))
+        self.psf_bead.setText(ps.bead_psf or "")
+        for w in widgets:
+            w.blockSignals(False)
+
+    def _psf_changed(self, *_):
+        if self.ws is not None:
+            d = self.psf_settings().as_dict()
+            d.pop("immersion_index")
+            d["immersion"] = self.psf_immersion.currentText()
+            self.ws.save_settings(psf=d)
+
+    def variant(self) -> str:
+        """Which DAPI data the CNN and FIJIDTAcc use: raw unless deconvolved data is chosen."""
+        return "deconvolved" if self.use_decon.isChecked() and self.decon is not None else "raw"
+
+    def deconvolve(self):
+        if self.path is None:
+            return self._say("Open a stack first.")
+        ps = self.psf_settings()
+        try:
+            ps.check()
+        except ValueError as e:
+            return self._say(str(e))
+        from ..psf import deconvolve_dapi
+
+        path, ch, ws, info = self.path, self.channel.value(), self._ensure_workspace(), dict(self.info)
+        settings = {**ps.as_dict(), "immersion": self.psf_immersion.currentText(), "channel": ch}
+        keep = self.keep_decon.isChecked()
+        dtype = self.dapi.dtype
+
+        def run(progress):
+            decon, psf = deconvolve_dapi(path, ch, ps, progress)
+            ws.save_deconvolved(path, decon, psf, settings, info.get("pixel_um", 1.0), info.get("z_um", 1.0),
+                                keep_stack=keep, dtype=dtype)
+            return path, decon
+
+        def done(r):
+            if r[0] != self.path:
+                return
+            self.decon = r[1]
+            self.side_by_side.setChecked(True)
+            self._decon_display()
+            src = (f"bead PSF {Path(ps.bead_psf).name}" if ps.bead_psf else
+                   f"NA {ps.na}, {self.psf_immersion.currentText()}, {self.psf_emission.value()} nm")
+            self._say(f"Deconvolved {self.path.name} ({ps.iterations} iterations, {src}). Raw is on the left, "
+                      "deconvolved on the right. Tick 'Use for CNN + measuring' to analyse it; raw stays the default."
+                      + ("" if keep else " Not saved to disk (see Saving); it is redone if you reopen the image."))
+
+        self._start_job(f"Deconvolving {self.path.name}", run, done)
+
+    def _decon_display(self, *_):
+        """Deconvolved DAPI on top of the raw (when it is used) or to the right of it (side by side)."""
+        for name in (DECON, MIRROR):
+            if name in self.viewer.layers:
+                self.viewer.layers.remove(name)
+        marks = self._layer(MARKS)
+        if self.decon is None or self.path is None or marks is None:
+            return
+        side = self.side_by_side.isChecked()
+        if not side and not self.use_decon.isChecked():
+            return
+        sx = self._scale()[2]
+        shift = (0.0, 0.0, (self.decon.shape[2] + 20) * sx) if side else (0.0, 0.0, 0.0)
+        raw = self.viewer.layers[0]
+        layer = self.viewer.add_image(self.decon, name=DECON, scale=self._scale(), translate=shift, colormap="gray")
+        lo, hi = raw.contrast_limits
+        gain = float(self.decon.max()) / max(float(np.asarray(raw.data).max()), 1.0)
+        layer.contrast_limits = (lo, max(hi * gain, lo + 1))
+        self.viewer.layers.move(self.viewer.layers.index(layer), 1)  # just above the raw image
+        if side:
+            mirror = self.viewer.add_points(marks.data, name=MIRROR, scale=self._scale(), translate=shift, size=12,
+                                            face_color="transparent", border_color="cyan", border_width=0.15,
+                                            out_of_slice_display=False, ndim=3)
+            mirror.editable = False
+            marks.events.data.connect(self._update_mirror)
+            self.viewer.reset_view()
+        self.viewer.layers.selection.active = marks
+
+    def _update_mirror(self, _event=None):
+        mirror, marks = self._layer(MIRROR), self._layer(MARKS)
+        if mirror is not None and marks is not None:
+            mirror.data = marks.data
 
     # ------------------------------------------------------------------ view and undo
     def _watch_marks(self):

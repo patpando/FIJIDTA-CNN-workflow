@@ -37,3 +37,10 @@ detect:
   nms_iou: 0.3
   z_projection: max
   batch_size: 256
+
+psf:                       # optional deconvolution (ebmn.psf); raw data stays the default
+  na: null                 # objective NA: fill in from the objective barrel, e.g. 1.3
+  immersion: oil           # air, water, glycerol, silicone or oil
+  emission_um: 0.461       # DAPI emission
+  iterations: 20           # Richardson-Lucy iterations
+  bead_psf: null           # optional measured PSF: z-stack TIFF of one bead, same pixel size and z step

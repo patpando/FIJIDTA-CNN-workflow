@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -53,7 +54,9 @@ def _dir(p: str | Path) -> str:
 
 
 def run_fijidtacc(cfg: dict[str, Any], img_dir: str | Path, out_dir: str | Path,
-                  fiji_exe: str | None = None, timeout: int = 3600) -> subprocess.CompletedProcess:
+                  fiji_exe: str | None = None, timeout: int = 3600, progress=None) -> subprocess.CompletedProcess:
+    """Run FIJIDTAcc and wait. ``progress(0, 0)`` is called about once a second while Fiji runs;
+    if it raises (``jobs.Cancelled``), Fiji is stopped and the exception passes on."""
     exe = fiji_exe or os.environ.get("FIJI_EXE")
     if not exe:
         raise RuntimeError("Set FIJI_EXE to your Fiji launcher (ImageJ-linux64, ImageJ-win64.exe, ...)")
@@ -62,4 +65,23 @@ def run_fijidtacc(cfg: dict[str, Any], img_dir: str | Path, out_dir: str | Path,
     # closes the "Results" window, which -batch never opens. -macro runs it like a normal Fiji
     # session; the headless copy exits Fiji when done. On a Linux server, wrap in xvfb-run.
     cmd = [exe, "--console", "-macro", str(MACRO), build_args(cfg, img_dir, out_dir)]
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+    if progress is None:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+    import time
+
+    with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
+        proc = subprocess.Popen(cmd, stdout=out, stderr=err, text=True)
+        start = time.monotonic()
+        try:
+            while proc.poll() is None:
+                if time.monotonic() - start > timeout:
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+                progress(0, 0)
+                time.sleep(0.5)
+        except BaseException:
+            proc.kill()
+            proc.wait()
+            raise
+        out.seek(0)
+        err.seek(0)
+        return subprocess.CompletedProcess(cmd, proc.returncode, out.read(), err.read())
