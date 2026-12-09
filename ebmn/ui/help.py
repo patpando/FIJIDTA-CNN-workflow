@@ -120,11 +120,28 @@ HELP: dict[str, tuple[str, str, str | None]] = {
     "measure": (
         "Step 4: FIJIDTAcc measures every mark (area, intensity, circularity) and rates it good, bad or saturated.",
         "FIJIDTAcc finds the brightest pixel near each mark across nearby slices, thresholds the EB there and "
-        "measures it. Green = good, red = bad, yellow = saturated. Needs a known pixel size.", None),
+        "measures it: area, mean intensity and circularity (4π · area / perimeter², 1 for a perfect circle). Green = "
+        "good, red = bad, yellow = saturated. Needs a known pixel size.", "circularity.gif"),
     "train": (
         "Steps 5 and 6: teach the CNN from your reviewed images; every round improves the suggestions.",
         "Add at least 3 reviewed images, then train (30 epochs is a good start, a few minutes on a laptop). "
-        "The new model is checked on an image it did not train on and selected for step 2.", "cnn.gif"),
+        "The new model is checked on an image it did not train on and selected for step 2. Next comes CNN2 "
+        "(U-Net), which learns to draw each EB's outline from FIJIDTAcc's masks.", "pipeline.gif"),
+    "filters": (
+        "What the CNN sees: top-hat, difference of Gaussians, CLAHE, Gaussian blur. 'Show filtered' adds them as layers.",
+        "These are the filters from your CNN notebooks, in the same order (DoG <i>or</i> top-hat, then CLAHE, then "
+        "Gaussian). <b>Top-hat</b> keeps bright things smaller than its disk and removes the macronucleus and uneven "
+        "background; <b>DoG</b> is a band-pass alternative; <b>CLAHE</b> boosts local contrast; <b>Gaussian</b> "
+        "smooths pixel noise. The look-only filters (median, Laplacian of Gaussian for round spots) are not used by "
+        "the CNN. The model you use keeps the filters it was trained with; tick <b>Use for new CNN training</b> to "
+        "train the next one with yours.", "filters.gif"),
+    "eb_boxes": (
+        "FIJIDTAcc's per-EB boxes (smallStack), context stack (bigStack) and masks (_BW): the U-Net's training data.",
+        "When <b>Keep FIJIDTAcc's EB images</b> is ticked, FIJIDTAcc's EB box stack (one slice per EB), the bigger "
+        "context stack and the binary masks of each EB are kept. They open here in a second window, mask in green. "
+        "These boxes and masks are the ground truth that CNN2 (U-Net) learns from.", "pipeline.gif"),
+    "circularity": (
+        "4π · area / perimeter²: 1 for a perfect circle, lower for elongated or irregular shapes.", "", "circularity.gif"),
 }
 
 

@@ -198,6 +198,46 @@ class EBMNWidget(QWidget):
         lay.addWidget(box)
 
         # --- point spread function / deconvolution
+        # --- filters: what the CNN sees (preprocessing), shown as layers; optional settings for new models
+        box = self._box("Filters (what the CNN sees)", "filters")
+        form = QFormLayout(box)
+        self.f_tophat = QCheckBox("Top-hat")
+        self.f_tophat_size = QSpinBox(minimum=3, maximum=101, singleStep=2, suffix=" px")
+        self.f_dog = QCheckBox("Difference of Gaussians")
+        self.f_dog_s1 = QDoubleSpinBox(minimum=0.3, maximum=20, singleStep=0.5, decimals=1, prefix="σ1 ")
+        self.f_dog_s2 = QDoubleSpinBox(minimum=0.5, maximum=50, singleStep=0.5, decimals=1, prefix="σ2 ")
+        self.f_clahe = QCheckBox("CLAHE")
+        self.f_clahe_clip = QDoubleSpinBox(minimum=0.5, maximum=40, singleStep=0.5, decimals=1, prefix="clip ")
+        self.f_gauss = QCheckBox("Gaussian blur")
+        self.f_gauss_sigma = QDoubleSpinBox(minimum=0.1, maximum=10, singleStep=0.1, decimals=1, prefix="σ ")
+        for check, *params in ((self.f_tophat, self.f_tophat_size), (self.f_dog, self.f_dog_s1, self.f_dog_s2),
+                               (self.f_clahe, self.f_clahe_clip), (self.f_gauss, self.f_gauss_sigma)):
+            row = QHBoxLayout()
+            for w in params:
+                row.addWidget(w)
+            form.addRow(check, row)
+        row = QHBoxLayout()
+        self.f_extra = QComboBox()
+        for text, key in (("none", None), ("median", "median"), ("Laplacian of Gaussian (round spots)", "log")):
+            self.f_extra.addItem(text, key)
+        self.f_extra_size = QDoubleSpinBox(minimum=0.5, maximum=25, value=2.0, singleStep=0.5, decimals=1, suffix=" px")
+        row.addWidget(self.f_extra, 1)
+        self.f_extra_size.setMinimumWidth(90)
+        row.addWidget(self.f_extra_size)
+        form.addRow(self._label("Look-only filter", "filters"), row)
+        row = QHBoxLayout()
+        self._button(row, "Show filtered", lambda: self.show_filtered(steps=False))
+        self._button(row, "Show each step", lambda: self.show_filtered(steps=True))
+        self.f_for_training = QCheckBox("Use for new CNN training")
+        row.addWidget(self.f_for_training)
+        form.addRow(row)
+        self._set_filters((self._base_preprocess()))
+        for w in (self.f_tophat, self.f_dog, self.f_clahe, self.f_gauss, self.f_for_training):
+            w.toggled.connect(self._filters_changed)
+        for w in (self.f_tophat_size, self.f_dog_s1, self.f_dog_s2, self.f_clahe_clip, self.f_gauss_sigma):
+            w.valueChanged.connect(self._filters_changed)
+        lay.addWidget(box)
+
         box = self._box("PSF / deconvolution (optional)", "psf")
         form = QFormLayout(box)
         self.psf_emission = QSpinBox(minimum=350, maximum=800, value=461, suffix=" nm")
@@ -334,6 +374,10 @@ class EBMNWidget(QWidget):
         self._button(row, "Save premarked TIFF…", self.save_premarked)
         self._button(row, "Export marks CSV…", self.export_marks)
         self._button(row, "Export results CSV…", self.export_results)
+        lay.addLayout(row)
+        row = QHBoxLayout()
+        self.eb_boxes_btn = self._button(row, "Show EB boxes, stacks and masks", self.show_eb_boxes)
+        row.addWidget(self._info("eb_boxes", "EB boxes, stacks and masks"))
         lay.addLayout(row)
 
         # --- teach the CNN
@@ -563,6 +607,11 @@ class EBMNWidget(QWidget):
         if saved_psf:
             self._apply_psf(PSFSettings.from_dict(saved_psf))
             self._psf_changed()
+        if self.ws.settings.get("filters"):
+            self._set_filters(self.ws.settings["filters"].get("preprocess", self._base_preprocess()))
+            self.f_for_training.blockSignals(True)
+            self.f_for_training.setChecked(bool(self.ws.settings["filters"].get("for_training")))
+            self.f_for_training.blockSignals(False)
         saving = self.ws.settings.get("saving", {})
         for c, key in ((self.keep_decon, "deconvolved_stacks"), (self.keep_fiji_images, "fijidtacc_images")):
             c.blockSignals(True)
@@ -1098,6 +1147,8 @@ class EBMNWidget(QWidget):
         ws = self.ws if self.ws is not None and Path(csv).resolve() == self.ws.training_csv.resolve() else None
         out = ws.new_model_path() if ws else csv.parent / f"ebmn_cnn_{pd.Timestamp.now():%Y%m%d_%H%M%S}.pth"
         cfg, epochs = self.cfg, self.epochs.value()
+        if self.f_for_training.isChecked():  # stored in the new model, so detection uses the same filters
+            cfg = {**cfg, "preprocess": self.filter_settings()}
 
         def run(progress):
             return train(table, cfg, out, epochs=epochs, log=lambda m: None, progress=progress)
@@ -1199,6 +1250,117 @@ class EBMNWidget(QWidget):
         for w in (self.detect_btn, self.measure_btn, self.train_btn, self.decon_btn, self.add_train_btn,
                   self.open_btn, self.image_list, self.batch_detect_btn, self.batch_measure_btn, self.channel, *self.part_boxes.values()):
             w.setEnabled(not busy)
+
+    # ------------------------------------------------------------------ filters (CNN preprocessing)
+    def _base_preprocess(self) -> dict:
+        from ..config import load_config
+
+        return load_config("tetrahymena_eb_40x")["preprocess"] if not hasattr(self, "cfg") else self.cfg["preprocess"]
+
+    def _set_filters(self, p: dict):
+        widgets = (self.f_tophat, self.f_tophat_size, self.f_dog, self.f_dog_s1, self.f_dog_s2, self.f_clahe,
+                   self.f_clahe_clip, self.f_gauss, self.f_gauss_sigma)
+        for w in widgets:
+            w.blockSignals(True)
+        self.f_tophat.setChecked(bool(p["tophat"]["enabled"]))
+        self.f_tophat_size.setValue(int(p["tophat"]["se_size"]))
+        self.f_dog.setChecked(bool(p["dog"]["enabled"]))
+        self.f_dog_s1.setValue(float(p["dog"]["sigma1"]))
+        self.f_dog_s2.setValue(float(p["dog"]["sigma2"]))
+        self.f_clahe.setChecked(bool(p["clahe"]["enabled"]))
+        self.f_clahe_clip.setValue(float(p["clahe"]["clip_limit"]))
+        self.f_gauss.setChecked(bool(p["gaussian"]["enabled"]))
+        self.f_gauss_sigma.setValue(float(p["gaussian"]["sigma"]))
+        self._filter_extra = {k: p[k] for k in p if k not in ("tophat", "dog", "clahe", "gaussian")}
+        self._filter_rest = {"clahe": p["clahe"].get("tile_grid_size", [4, 4]), "gaussian": p["gaussian"].get("ksize", 3)}
+        for w in widgets:
+            w.blockSignals(False)
+
+    def filter_settings(self) -> dict:
+        """The Filters box as a ``preprocess`` config section (same format as configs/base.yaml)."""
+        return {**self._filter_extra, "enabled": True,
+                "tophat": {"enabled": self.f_tophat.isChecked(), "se_size": self.f_tophat_size.value()},
+                "dog": {"enabled": self.f_dog.isChecked(), "sigma1": self.f_dog_s1.value(), "sigma2": self.f_dog_s2.value()},
+                "clahe": {"enabled": self.f_clahe.isChecked(), "clip_limit": self.f_clahe_clip.value(),
+                          "tile_grid_size": list(self._filter_rest["clahe"])},
+                "gaussian": {"enabled": self.f_gauss.isChecked(), "ksize": int(self._filter_rest["gaussian"]),
+                             "sigma": self.f_gauss_sigma.value()}}
+
+    def _filters_changed(self, *_):
+        if self.ws is not None:
+            self.ws.save_settings(filters={"preprocess": self.filter_settings(),
+                                           "for_training": self.f_for_training.isChecked()})
+
+    def show_filtered(self, steps: bool = False):
+        """Show the max projection after the filters as image layers (on top of the stack, all slices).
+
+        Only for looking: the CNN model in use keeps the filters it was trained with. Tick
+        'Use for new CNN training' to train the next model with these.
+        """
+        if self.dapi is None:
+            return self._say("Open a stack first.")
+        from ..preprocess import dapi_2d, extra_filter, preprocess_steps
+
+        img, _ = dapi_2d(np.asarray(self.dapi), "max", scaling="percentile")
+        layers = preprocess_steps(img, self.filter_settings())
+        if not steps:
+            layers = layers[-1:]
+        key = self.f_extra.currentData()
+        if key:
+            layers.append((self.f_extra.currentText().split(" (")[0], extra_filter(img, key, self.f_extra_size.value())))
+        for name in [l.name for l in self.viewer.layers if l.name.startswith("Filtered: ")]:
+            self.viewer.layers.remove(name)
+        z, py, px = self._scale()
+        for i, (name, im) in enumerate(layers):
+            self.viewer.add_image(im, name=f"Filtered: {name}", scale=(py, px), colormap="gray",
+                                  visible=i == len(layers) - 1, contrast_limits=(0, 255))
+        if MARKS in self.viewer.layers:  # keep the marks on top and selected
+            self.viewer.layers.move(self.viewer.layers.index(MARKS), len(self.viewer.layers))
+            self.viewer.layers.selection.active = self.viewer.layers[MARKS]
+        self._say(f"Showing {', '.join(n for n, _ in layers)} (max projection). Toggle the 'Filtered:' layers' eye "
+                  "icons to compare. The CNN in use keeps the filters it was trained with.")
+
+    # ------------------------------------------------------------------ FIJIDTAcc's EB boxes and masks
+    def eb_box_files(self) -> list[tuple[Path, Path | None]]:
+        """FIJIDTAcc's EB box stacks (``*smallStack.tif``) for this image, each with its mask (``*_BW.tif``)."""
+        if self.path is None or self.ws is None:
+            return []
+        out = []
+        for variant in ("raw", "deconvolved"):
+            d = self.ws.root / "images" / self.ws.image_id(self.path) / ("fijidtacc" if variant == "raw" else "fijidtacc_deconvolved")
+            if not d.exists():
+                continue
+            masks = {m.name[:-len("_BW.tif")]: m for m in d.rglob("*smallStack_BW.tif")}
+            for s in sorted(d.rglob("*smallStack.tif")):
+                out.append((s, masks.get(s.stem)))
+        return out
+
+    def show_eb_boxes(self):
+        """Open FIJIDTAcc's EB boxes (one slice per EB), the big context stack and the masks in a second
+        window: this is the ground truth CNN2 (U-Net) learns from."""
+        found = self.eb_box_files()
+        if not found:
+            return self._say("No EB boxes for this image. Tick 'Keep FIJIDTAcc's EB images' under Saving and measure "
+                             "again: FIJIDTAcc's EB boxes, stacks and masks (the U-Net training data) are then kept "
+                             "and shown here.")
+        import napari
+        import tifffile
+
+        v = napari.Viewer(title=f"EB boxes and masks: {self.path.name}", show=self.isVisible())
+        for stack_file, mask_file in found:
+            data = tifffile.imread(stack_file)
+            v.add_image(data, name=stack_file.stem, colormap="gray")
+            if mask_file is not None:
+                m = tifffile.imread(mask_file)
+                v.add_image((m > 0).astype(np.uint8), name=mask_file.stem, colormap="green", blending="additive",
+                            opacity=0.45, contrast_limits=(0, 1))
+            big = list(stack_file.parent.parent.rglob(stack_file.name.replace("smallStack", "bigStack")))
+            if big:
+                v.add_image(tifffile.imread(big[0]), name=big[0].stem, colormap="gray", visible=False)
+        self.eb_viewer = v
+        self._say(f"Opened {len(found)} EB box stack(s) in a new window: one slice per EB, mask in green. Scroll the "
+                  "slider to step through EBs.")
+        return v
 
     def _saving_changed(self, *_):
         if self.ws is not None:

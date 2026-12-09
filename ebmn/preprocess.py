@@ -101,8 +101,15 @@ def dapi_2d(stack: np.ndarray, z_projection: str | None = "max", target_slice: i
 
 def preprocess(image_8bit: np.ndarray, cfg: dict[str, Any]) -> np.ndarray:
     """DoG or top-hat, then CLAHE, then Gaussian blur. ``cfg`` is the ``preprocess`` section of a config."""
+    return preprocess_steps(image_8bit, cfg)[-1][1]
+
+
+def preprocess_steps(image_8bit: np.ndarray, cfg: dict[str, Any]) -> list[tuple[str, np.ndarray]]:
+    """Every intermediate image of :func:`preprocess`, as ``[(name, image), ...]``: the input first,
+    the final (what the CNN sees) last. Used to show the filters in the app."""
+    steps = [("input", image_8bit.copy())]
     if not cfg.get("enabled", True):
-        return image_8bit.copy()
+        return steps
     out = image_8bit.copy()
     use_dog = cfg.get("dog", {}).get("enabled", False)
     use_tophat = cfg.get("tophat", {}).get("enabled", False) and not use_dog
@@ -119,6 +126,7 @@ def preprocess(image_8bit: np.ndarray, cfg: dict[str, Any]) -> np.ndarray:
         dog[dog < 0] = 0
         m = dog.max()
         out = (dog / (m + 1e-6) * 255.0).astype(np.uint8) if m > 1e-6 else np.zeros_like(out)
+        steps.append(("difference of Gaussians", out))
     elif use_tophat:
         k = int(cfg["tophat"]["se_size"])
         k += 1 - k % 2
@@ -129,13 +137,32 @@ def preprocess(image_8bit: np.ndarray, cfg: dict[str, Any]) -> np.ndarray:
             out = ((out.astype(np.float32) - lo) / (hi - lo) * 255.0).astype(np.uint8)
         elif hi > 0:
             out = np.full_like(out, 255)
+        steps.append(("top-hat", out))
     clahe = cfg.get("clahe", {})
     if clahe.get("enabled", False):
         grid = tuple(int(v) for v in clahe.get("tile_grid_size", (8, 8)))
         out = cv2.createCLAHE(clipLimit=float(clahe["clip_limit"]), tileGridSize=grid).apply(out)
+        steps.append(("CLAHE", out))
     blur = cfg.get("gaussian", {})
     if blur.get("enabled", False):
         k = int(blur["ksize"])
         k += 1 - k % 2
         out = cv2.GaussianBlur(out, (k, k), float(blur["sigma"]))
-    return out
+        steps.append(("Gaussian blur", out))
+    return steps
+
+
+def extra_filter(image_8bit: np.ndarray, name: str, size: float) -> np.ndarray:
+    """Filters for looking only (the CNN does not use them): ``median`` (size = window, px) and
+    ``log`` (Laplacian of Gaussian, size = sigma, px; bright round spots of radius ≈ sigma·√2 light up)."""
+    if name == "median":
+        k = int(size) + 1 - int(size) % 2
+        return cv2.medianBlur(image_8bit, max(3, k))
+    if name == "log":
+        k = int(max(3, 2 * np.ceil(4 * size) + 1)) | 1
+        g = cv2.GaussianBlur(image_8bit.astype(np.float32), (k, k), float(size))
+        log = -cv2.Laplacian(g, cv2.CV_32F, ksize=3) * float(size) ** 2
+        log[log < 0] = 0
+        m = log.max()
+        return (log / m * 255).astype(np.uint8) if m > 0 else np.zeros_like(image_8bit)
+    raise ValueError(f"unknown filter {name!r}")

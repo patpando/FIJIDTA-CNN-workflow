@@ -163,8 +163,15 @@ pixel size every area is wrong; with coarse pixels a small EB's outline is count
 *From the [FIJIDTA README](https://github.com/patpando/FIJIDTA), Appendix A Figure 2: a circle of
 radius 1.02 µm (area 3.27 µm²) captured on 0.17 µm pixels measures 3.58 µm².*
 
+**Circularity.** FIJIDTAcc also reports how round each EB is: 4π · area / perimeter², 1 for a
+perfect circle, lower for elongated, lobed or touching EBs.
+
+![Circularity](ebmn/ui/explainers/circularity.gif)
+
 **Numerical aperture (NA).** NA = n · sin θ: the refractive index between objective and slide
 (air 1.0, oil 1.515) times the sine of the half angle of the light cone the objective collects.
+A wider front lens at the same focal distance catches a wider cone of the (blue) DAPI light;
+oil lets the steepest rays in instead of bending them away.
 A higher NA blurs each point less: resolution ≈ 0.61 · λ / NA, about 0.22 µm for DAPI at NA 1.3.
 It is printed on the objective barrel ("40x/1.30 Oil").
 
@@ -181,11 +188,28 @@ of light in x, y and z; on a widefield about 3× more in z. Deconvolution (optio
 estimates the image before that blur, using NA, immersion and emission wavelength, or a z-stack of
 one bead.
 
+**Filters.** Before the CNN looks, the max projection goes through the filters from the CNN
+notebooks: top-hat (or difference of Gaussians) removes the macronucleus and uneven background,
+CLAHE boosts local contrast, a small Gaussian blur smooths noise. The **Filters** box in the app
+shows each step as a layer, adds look-only filters (median, Laplacian of Gaussian for round
+spots), and can train the next CNN with your settings (a model always keeps the filters it was
+trained with).
+
+![Filters step by step](ebmn/ui/explainers/filters.gif)
+
 **The CNN (CNN1).** A 50 × 50 px window slides over the preprocessed max projection, 5 px at a
 time, and a small convolutional network scores each position for "EB or not". Overlapping hits are
 merged into one point per EB (non-maximum suppression); those are the candidates you review.
 
 ![How CNN1 finds candidates](ebmn/ui/explainers/cnn.gif)
+
+**From CNN1 to CNN2.** CNN1 finds EBs; FIJIDTAcc measures the ones you reviewed and, with **Keep
+FIJIDTAcc's EB images** ticked, keeps a box around each EB (`smallStack`), a bigger context stack
+(`bigStack`) and each EB's binary mask (`_BW`). **Show EB boxes, stacks and masks** opens them in
+a second window. Those boxes and masks are the ground truth CNN2 (a U-Net, next stage) learns from,
+so it can draw each EB's outline itself and be checked against FIJIDTAcc.
+
+![From CNN1 to CNN2](ebmn/ui/explainers/pipeline.gif)
 
 ## Big data: SharePoint, network drives, OME-Zarr
 

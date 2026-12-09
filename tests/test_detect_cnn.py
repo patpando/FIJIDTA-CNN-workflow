@@ -69,3 +69,27 @@ def test_real_weights_load():
     m = load_model(WEIGHTS / "eb_patch_classifier_cnn50_loss_combined2.pth")
     out = detect_image(m, np.zeros((100, 100), np.uint8), CFG)
     assert set(out.columns) >= {"x", "y", "confidence"}
+
+
+def test_preprocess_unchanged_and_steps():
+    """preprocess() must stay pixel-identical (weights were trained on it); preprocess_steps shows its stages."""
+    import copy
+
+    from ebmn.preprocess import extra_filter, preprocess_steps
+    from tests._frozen_preprocess import preprocess_old
+
+    rng = np.random.default_rng(5)
+    img = to_uint8((rng.random((90, 110)) * 4095).astype(np.uint16) * 16)
+    variants = [CFG["preprocess"]]
+    v = copy.deepcopy(CFG["preprocess"])
+    v["dog"]["enabled"] = True
+    variants.append(v)
+    v = copy.deepcopy(CFG["preprocess"])
+    v["enabled"] = False
+    variants.append(v)
+    for cfg in variants:
+        np.testing.assert_array_equal(preprocess(img, cfg), preprocess_old(img, cfg))
+        steps = preprocess_steps(img, cfg)
+        np.testing.assert_array_equal(steps[-1][1], preprocess_old(img, cfg))
+    assert [n for n, _ in preprocess_steps(img, CFG["preprocess"])] == ["input", "top-hat", "CLAHE", "Gaussian blur"]
+    assert extra_filter(img, "median", 5).shape == img.shape and extra_filter(img, "log", 2).dtype == np.uint8

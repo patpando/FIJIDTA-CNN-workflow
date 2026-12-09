@@ -503,7 +503,7 @@ def test_help_tooltips_and_explainers(widget, qtbot):
     from ebmn.ui.help import HELP, gif_path
 
     assert all(HELP[k][0] for k in HELP)
-    for gif in ("pixel_size.gif", "numerical_aperture.gif", "cnn.gif"):
+    for gif in ("pixel_size.gif", "numerical_aperture.gif", "cnn.gif", "circularity.gif", "filters.gif", "pipeline.gif"):
         assert any(gif_path(k) and gif_path(k).name == gif for k in HELP)
     labels = [l for l in widget.findChildren(QLabel) if "ⓘ" in l.text()]
     assert len(labels) >= 12 and all(l.toolTip() for l in labels)
@@ -514,3 +514,43 @@ def test_help_tooltips_and_explainers(widget, qtbot):
     dlg = widget.show_help("saving", "Saving")
     assert dlg.movie is None
     dlg.close()
+
+
+def test_filters_preview_and_training_settings(widget, marked_stack):
+    from ebmn.config import load_config
+
+    widget.load(str(marked_stack))
+    base = load_config("tetrahymena_eb_40x")["preprocess"]
+    assert all(widget.filter_settings()[k] == base[k] for k in ("tophat", "dog", "clahe", "gaussian"))
+    widget.show_filtered(steps=True)
+    names = [l.name for l in widget.viewer.layers if l.name.startswith("Filtered: ")]
+    assert names == ["Filtered: input", "Filtered: top-hat", "Filtered: CLAHE", "Filtered: Gaussian blur"]
+    assert widget.viewer.layers[-1].name == MARKS
+    widget.f_tophat_size.setValue(21)
+    widget.f_extra.setCurrentIndex(widget.f_extra.findData("log"))
+    widget.show_filtered()
+    names = [l.name for l in widget.viewer.layers if l.name.startswith("Filtered: ")]
+    assert names == ["Filtered: Gaussian blur", "Filtered: Laplacian of Gaussian"]
+    widget.f_for_training.setChecked(True)
+    assert widget.ws.settings["filters"]["preprocess"]["tophat"]["se_size"] == 21
+    assert widget.ws.settings["filters"]["for_training"] is True
+
+
+def test_eb_boxes_and_masks(widget, marked_stack):
+    import tifffile
+
+    widget.load(str(marked_stack))
+    widget.show_eb_boxes()
+    assert "Keep FIJIDTAcc's EB images" in widget.status.text()
+    d = widget.ws.fijidtacc_dir(marked_stack)
+    (d / "smallImgs").mkdir()
+    (d / "bigImgs" / "MaskedImgs").mkdir(parents=True)
+    boxes = np.random.default_rng(0).integers(0, 4000, (3, 50, 50), dtype=np.uint16)
+    tifffile.imwrite(d / "smallImgs" / "markedsmallStack.tif", boxes)
+    tifffile.imwrite(d / "bigImgs" / "MaskedImgs" / "markedsmallStack_BW.tif", (boxes > 3000).astype(np.uint8) * 255)
+    tifffile.imwrite(d / "bigImgs" / "markedbigStack.tif", boxes)
+    found = widget.eb_box_files()
+    assert len(found) == 1 and found[0][1].name == "markedsmallStack_BW.tif"
+    v = widget.show_eb_boxes()
+    assert [l.name for l in v.layers] == ["markedsmallStack", "markedsmallStack_BW", "markedbigStack"]
+    v.close()
