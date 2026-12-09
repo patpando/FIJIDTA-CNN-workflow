@@ -1,0 +1,13 @@
+label: Chromatin extrusion body (EB, Tetrahymena)
+organism: tetrahymena
+object: EB
+
+fijidtacc:                 # Lee lab defaults, same as the FIJIDTAcc dialog
+  box_um: 8.5
+  min_circle_radius_um: 0.5
+  z_search_um: 9
+  context_box_um: 50
+  min_circularity: 0.5
+
+detect:
+  weights: weights/eb_patch_classifier_cnn50_loss_combined2.pth   # not in git, see weights/README.md

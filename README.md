@@ -18,6 +18,11 @@ pip install -e ".[ui]"
 ebmn ui path/to/stack.tif        # or open napari and pick Plugins > EB / MN workflow
 ```
 
+0. **Settings**: choose the **Body type** (EB, MN, or *Other* for any other extranuclear DNA
+   body), the **Objective** (40x or 63x: sets NA and immersion) and the **Microscope** (widefield
+   or confocal: sets the PSF model). They are independent, so MN at 40x on a confocal works as
+   well as EBs at 63x. Add your own as YAML files in `configs/bodies`, `configs/objectives` or
+   `configs/microscopes`; on the command line use `-c mn/63x/confocal`.
 0. **Data folder**: pick the folder with your stacks (subfolders included). It can be a local
    folder, a mapped network drive, or a SharePoint/Teams library synced with OneDrive. The stacks
    are read where they are and never changed. Outputs go to **Save outputs in** (default

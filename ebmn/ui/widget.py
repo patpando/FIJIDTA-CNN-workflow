@@ -27,7 +27,7 @@ from .. import io, overlay, stack
 from ..jobs import Cancelled
 from ..psf import IMMERSION, PSFSettings
 from ..workspace import Workspace
-from ..config import CONFIG_DIR, load_config
+from ..config import CONFIG_DIR, DEFAULTS, PARTS, choices, compose
 from . import convert
 
 MARKS = "EB marks"
@@ -35,7 +35,6 @@ CANDIDATES = "CNN candidates"
 RESULTS = "FIJIDTAcc results"
 DECON = "DAPI deconvolved"
 MIRROR = "EB marks (deconvolved side)"
-DEFAULT_CONFIG = "tetrahymena_eb_40x"
 DEFAULT_TRAINING = CONFIG_DIR.parent / "training" / "training_set.csv"
 OUTPUT_FOLDER = "ebmn_output"   # default workspace name, inside the data folder
 LAZY_GB = 1.0                   # DAPI channels bigger than this are read slice by slice
@@ -105,11 +104,17 @@ class EBMNWidget(QWidget):
         # --- settings
         box = QGroupBox("Settings")
         form = QFormLayout(box)
-        self.config = QComboBox()
-        self.config.addItems(sorted(p.stem for p in CONFIG_DIR.glob("*.yaml")))
-        self.config.setCurrentText(DEFAULT_CONFIG)
-        self.config.currentTextChanged.connect(self._config_changed)
-        form.addRow("Config", self.config)
+        # three independent choices (configs/bodies, objectives, microscopes)
+        self.part_boxes = {}
+        for part, label in (("body", "Body type"), ("objective", "Objective"), ("microscope", "Microscope")):
+            box_ = QComboBox()
+            for name, text in choices(part).items():
+                box_.addItem(text, name)
+            box_.setCurrentIndex(max(box_.findData(DEFAULTS[part]), 0))
+            box_.currentIndexChanged.connect(self._config_changed)
+            form.addRow(label, box_)
+            self.part_boxes[part] = box_
+        self.body, self.objective, self.microscope = (self.part_boxes[p] for p in PARTS)
         self.channel = QSpinBox(minimum=1, maximum=8)
         form.addRow("DAPI channel", self.channel)
         self.channel.valueChanged.connect(self._channel_changed)
@@ -245,7 +250,7 @@ class EBMNWidget(QWidget):
         self.table.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         lay.addWidget(self.table, 1)
 
-        self._config_changed(self.config.currentText())
+        self._config_changed()
 
     # ------------------------------------------------------------------ helpers
     def _button(self, layout, text, slot):
@@ -282,17 +287,41 @@ class EBMNWidget(QWidget):
         if path:
             edit.setText(path)
 
-    def _config_changed(self, name):
-        if not name:
-            return
-        self.cfg = load_config(name)
-        self.channel.setValue(int(self.cfg["image"]["dapi_channel"]))
-        w = Path(self.cfg["detect"].get("weights", ""))
-        if not w.is_absolute():
-            w = CONFIG_DIR.parent / w
-        self.weights.setText(str(w))
+    def uses(self) -> dict[str, str]:
+        """The chosen body type, objective and microscope (names of files in configs/)."""
+        return {part: self.part_boxes[part].currentData() for part in PARTS}
+
+    def settings_name(self) -> str:
+        u = self.uses()
+        return f"{u['body']}/{u['objective']}/{u['microscope']}"
+
+    def set_uses(self, uses: dict):
+        for part, name in (uses or {}).items():
+            box_ = self.part_boxes.get(part)
+            if box_ is not None and box_.findData(name) >= 0:
+                box_.blockSignals(True)
+                box_.setCurrentIndex(box_.findData(name))
+                box_.blockSignals(False)
+        self._config_changed()
+
+    def _config_changed(self, *_):
+        """Body type, objective or microscope changed: rebuild the settings from the three parts."""
+        first = not hasattr(self, "cfg")
+        self.cfg = compose(**self.uses())
+        if first:  # afterwards the DAPI channel is the user's choice, whatever else changes
+            self.channel.setValue(int(self.cfg["image"]["dapi_channel"]))
+        w = self.cfg["detect"].get("weights")
+        if w:
+            w = Path(w)
+            self.weights.setText(str(w if w.is_absolute() else CONFIG_DIR.parent / w))
         if self.cfg.get("psf"):
-            self._apply_psf(PSFSettings.from_dict(self.cfg["psf"]))
+            ps = PSFSettings.from_dict(self.cfg["psf"])
+            if self.psf_bead.text():
+                ps.bead_psf = self.psf_bead.text()  # keep a measured bead PSF the user picked
+            self._apply_psf(ps)
+        if getattr(self, "ws", None) is not None:
+            self.ws.save_settings(uses=self.uses(), config=self.settings_name())
+            self._psf_changed()
 
     def _channel_changed(self, _):
         if self.path is not None and self.dapi is not None:
@@ -349,12 +378,18 @@ class EBMNWidget(QWidget):
         data = self.data_dir.text() or None
         self._auto_ws = auto
         old = {str(DEFAULT_TRAINING), str(self.ws.training_csv) if self.ws is not None else ""}
-        self.ws = Workspace(folder, data_dir=data, config=self.config.currentText(), dapi_channel=self.channel.value())
+        self.ws = Workspace(folder, data_dir=data, dapi_channel=self.channel.value())
+        saved_psf = self.ws.settings.get("psf")
+        if self.ws.settings.get("uses"):
+            self.set_uses(self.ws.settings["uses"])  # this output folder's body type, objective, microscope
+        else:
+            self.ws.save_settings(uses=self.uses(), config=self.settings_name())
         self.workspace_dir.setText(str(self.ws.root))
         if self.training_csv.text() in old:  # keep a training set the user picked themselves
             self.training_csv.setText(str(self.ws.training_csv))
-        if self.ws.settings.get("psf"):
-            self._apply_psf(PSFSettings.from_dict(self.ws.settings["psf"]))
+        if saved_psf:
+            self._apply_psf(PSFSettings.from_dict(saved_psf))
+            self._psf_changed()
         saving = self.ws.settings.get("saving", {})
         for c, key in ((self.keep_decon, "deconvolved_stacks"), (self.keep_fiji_images, "fijidtacc_images")):
             c.blockSignals(True)
@@ -418,6 +453,10 @@ class EBMNWidget(QWidget):
         self.path = Path(path)
         si = stack.stack_info(self.path)
         self.info = {**si.as_dict(), "n_channels": si.shape[1]}
+        nominal = (self.cfg.get("objective") or {}).get("pixel_um")
+        uncalibrated = str(si.unit).lower() in ("pixel", "pixels", "") and si.pixel_um == 1.0
+        if uncalibrated and nominal:  # no pixel size in the file: use the objective's nominal one
+            self.info.update(pixel_um=float(nominal), pixel_um_y=float(nominal))
         for name in [l.name for l in self.viewer.layers]:
             self.viewer.layers.remove(name)
         ch = self.channel.value()
@@ -449,6 +488,10 @@ class EBMNWidget(QWidget):
         self._loaded_marks = pts
         self.ws.update(self.path, n_marks=len(pts))
         self._refresh_list()
+        if uncalibrated:
+            self._say(f"{self.path.name} has no pixel size in the file; using "
+                      + (f"the objective's {nominal} µm/px." if nominal else "1 px = 1 µm. Calibrate it in Fiji."))
+            return
         self._say(f"{self.path.name}: {si.shape[0]} slices, {si.shape[1]} channels ({si.gigabytes:.2f} GB, "
                   f"DAPI only loaded{', slice by slice' if big else ''}), {self.info['pixel_um']:.4f} µm/px, "
                   f"{len(pts)} {'saved' if saved is not None else 'existing'} marks.")
@@ -681,7 +724,7 @@ class EBMNWidget(QWidget):
             self.weights.setText(str(r["path"]))
             if ws is not None:
                 ws.write_model_card(r["path"], {
-                    "config": self.config.currentText(), "epochs": epochs, "training_set": str(csv),
+                    "config": self.settings_name(), "epochs": epochs, "training_set": str(csv),
                     "images": sorted(table["image_path"].unique()), "eb_marks": int(table["label"].sum()),
                     "deleted_suggestions": int((table["label"] == 0).sum()),
                     "final_loss": r["history"][-1]["loss"] if r["history"] else None,
@@ -769,7 +812,7 @@ class EBMNWidget(QWidget):
     def _lock(self, busy: bool):
         """While a long step runs, steps that would clash with it are greyed out."""
         for w in (self.detect_btn, self.measure_btn, self.train_btn, self.decon_btn, self.add_train_btn,
-                  self.open_btn, self.image_list, self.config, self.channel):
+                  self.open_btn, self.image_list, self.channel, *self.part_boxes.values()):
             w.setEnabled(not busy)
 
     def _saving_changed(self, *_):
@@ -779,9 +822,11 @@ class EBMNWidget(QWidget):
 
     # ------------------------------------------------------------------ PSF / deconvolution
     def psf_settings(self) -> PSFSettings:
+        psf = self.cfg.get("psf", {})
         return PSFSettings(na=self.psf_na.value() or None, immersion_index=IMMERSION[self.psf_immersion.currentText()],
                            emission_um=self.psf_emission.value() / 1000.0, iterations=self.psf_iter.value(),
-                           bead_psf=self.psf_bead.text() or None)
+                           bead_psf=self.psf_bead.text() or None, model=psf.get("model", "widefield"),
+                           excitation_um=float(psf.get("excitation_um", 0.405)))
 
     def _apply_psf(self, ps: PSFSettings):
         widgets = (self.psf_na, self.psf_immersion, self.psf_emission, self.psf_iter, self.psf_bead)
@@ -799,6 +844,7 @@ class EBMNWidget(QWidget):
         if self.ws is not None:
             d = self.psf_settings().as_dict()
             d.pop("immersion_index")
+            d.pop("model")  # comes from the Microscope choice
             d["immersion"] = self.psf_immersion.currentText()
             self.ws.save_settings(psf=d)
 

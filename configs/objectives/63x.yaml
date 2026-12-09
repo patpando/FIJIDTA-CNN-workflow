@@ -1,0 +1,6 @@
+label: 63x oil, NA 1.40
+magnification: 63
+pixel_um: null             # set for your camera; only used when an image has no calibration
+psf:
+  na: 1.40                 # typical 63x oil objective: check the objective barrel (e.g. "63x/1.40 Oil")
+  immersion: oil

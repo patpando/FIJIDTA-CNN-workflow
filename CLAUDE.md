@@ -2,9 +2,13 @@
 
 ## What this is
 A framework for measuring **extranuclear DNA bodies**: chromatin extrusion bodies (EBs) in
-*Tetrahymena thermophila* and micronuclei (MN) in mammalian cells. They are structurally similar,
-so they are one object type with two configs (`configs/tetrahymena_eb_40x.yaml`,
-`configs/human_mn_63x.yaml`), not two tools. This is Patrick Pando's thesis work (WWU, Lee lab).
+*Tetrahymena thermophila*, micronuclei (MN) in mammalian cells, and other such bodies. They are
+structurally similar, so they are one object type. Settings are three independent choices in
+`configs/`: **body type** (`bodies/eb.yaml`, `mn.yaml`, `other.yaml`), **objective**
+(`objectives/40x.yaml`, `63x.yaml`: NA, immersion, nominal pixel size) and **microscope**
+(`microscopes/widefield.yaml`, `confocal.yaml`: PSF model, detector range), layered on
+`base.yaml` by `ebmn/config.py`. Presets such as `tetrahymena_eb_40x.yaml` just name the three.
+This is Patrick Pando's thesis work (WWU, Lee lab).
 
 Pipeline: **detect** (CNN1 patch classifier) → **review** points → **measure** (FIJIDTAcc
 macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
@@ -34,7 +38,8 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
 - `ebmn/psf.py`: PSF (calculated widefield model or measured bead) and Richardson-Lucy deconvolution.
   Deconvolved DAPI is always an *extra* variant (`results_deconvolved.csv`); raw stays the default
   and is what the golden test locks.
-- `configs/`: all parameters. Sizes are in **microns** so they carry across magnifications.
+- `configs/`: all parameters (see above). Sizes are in **microns** so they carry across
+  magnifications; never put a body size in an objective file or vice versa.
 - `tests/golden/`: golden test that locks FIJIDTAcc output.
 
 ## Rules

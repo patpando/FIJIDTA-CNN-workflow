@@ -166,8 +166,10 @@ def test_deconvolve_side_by_side_and_use(widget, marked_stack, qtbot):
     from ebmn.ui.widget import DECON, MIRROR
 
     widget.load(str(marked_stack))
+    assert widget.psf_na.value() == 1.3  # from the 40x objective preset
+    widget.psf_na.setValue(0)
     widget.deconvolve()
-    assert "NA" in widget.status.text()  # NA not set yet: asks for it
+    assert "NA" in widget.status.text()  # NA not set: asks for it
     widget.psf_na.setValue(1.3)
     widget.psf_iter.setValue(3)
     widget.keep_decon.setChecked(True)
@@ -273,3 +275,23 @@ def test_cancel_measure_stops_fiji(widget, marked_stack, tmp_path, qtbot):
     qtbot.waitUntil(lambda: widget._job is None, timeout=10000)
     assert widget.status.text().startswith("Cancelled")
     assert widget.ws.load_results(marked_stack) is None
+
+
+
+def test_body_objective_microscope_choices(widget, marked_stack, tmp_path):
+    from ebmn.config import load_config
+
+    assert widget.uses() == {"body": "eb", "objective": "40x", "microscope": "widefield"}
+    assert widget.cfg["fijidtacc"] == load_config("tetrahymena_eb_40x")["fijidtacc"]
+    widget.channel.setValue(1)
+    widget.objective.setCurrentIndex(widget.objective.findData("63x"))
+    widget.microscope.setCurrentIndex(widget.microscope.findData("confocal"))
+    widget.body.setCurrentIndex(widget.body.findData("mn"))
+    assert widget.psf_na.value() == 1.4 and widget.psf_settings().model == "confocal"
+    assert widget.cfg["fijidtacc"]["saturated_value"] == 65535 and widget.cfg["object"] == "MN"
+    assert widget.channel.value() == 1  # the user's DAPI channel is kept
+    widget.load(str(marked_stack))  # creates the workspace: it remembers the three choices
+    assert widget.ws.settings["uses"] == {"body": "mn", "objective": "63x", "microscope": "confocal"}
+    widget.body.setCurrentIndex(widget.body.findData("eb"))
+    widget.set_workspace(str(widget.ws.root))
+    assert widget.uses()["body"] == "eb"

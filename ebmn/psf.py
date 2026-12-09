@@ -6,9 +6,10 @@ estimates the unblurred image; the app keeps it *next to* the raw data (raw stay
 FIJIDTAcc's published numbers are unchanged) and can run the CNN and FIJIDTAcc on either.
 
 PSF sources:
-- **calculated** (:func:`widefield_psf`): scalar widefield model from the objective's NA, the
-  immersion refractive index and the emission wavelength (DAPI ~0.461 um), sampled at the stack's
-  pixel size and z step. Good when no bead images exist.
+- **calculated** (:func:`widefield_psf`, :func:`confocal_psf`): scalar model from the objective's
+  NA, the immersion refractive index and the emission wavelength (DAPI ~0.461 um), sampled at the
+  stack's pixel size and z step. Widefield uses the emission PSF; confocal multiplies excitation and
+  emission PSFs (a pinhole of about 1 Airy unit or smaller). Good when no bead images exist.
 - **measured** (:func:`psf_from_beads`): a z-stack of one sub-resolution fluorescent bead taken
   with the same objective and settings. Best, because it includes the real aberrations.
 
@@ -30,6 +31,8 @@ class PSFSettings:
     na: float | None = None          # objective numerical aperture (required for a calculated PSF)
     immersion_index: float = 1.515   # refractive index of the immersion medium (oil 1.515, water 1.333, air 1.0)
     emission_um: float = 0.461       # emission wavelength; DAPI ~461 nm
+    model: str = "widefield"         # "widefield" or "confocal"
+    excitation_um: float = 0.405     # excitation wavelength (confocal model); DAPI ~405 nm laser
     iterations: int = 20             # Richardson-Lucy iterations
     bead_psf: str | None = None      # optional measured PSF (TIFF z-stack of one bead)
 
@@ -45,6 +48,8 @@ class PSFSettings:
         return asdict(self)
 
     def check(self):
+        if self.model not in ("widefield", "confocal"):
+            raise ValueError(f"PSF model must be widefield or confocal, not {self.model!r}")
         if self.bead_psf:
             return
         if not self.na:
@@ -93,6 +98,20 @@ def widefield_psf(pixel_um: float, z_um: float, na: float, immersion_index: floa
     return (psf / psf.sum()).astype(np.float32)
 
 
+def confocal_psf(pixel_um: float, z_um: float, na: float, immersion_index: float = 1.515,
+                 emission_um: float = 0.461, excitation_um: float = 0.405, **kw) -> np.ndarray:
+    """Calculated point-scanning confocal PSF: excitation PSF x emission PSF (small-pinhole limit).
+
+    A pinhole of about 1 Airy unit gives a PSF between this and the widefield one; a measured
+    bead PSF is better when the pinhole is wide open.
+    """
+    em = widefield_psf(pixel_um, z_um, na, immersion_index, emission_um, **kw)
+    ex = widefield_psf(pixel_um, z_um, na, immersion_index, excitation_um, nz=em.shape[0], nxy=em.shape[1],
+                       **{k: v for k, v in kw.items() if k not in ("nz", "nxy")})
+    psf = em.astype(np.float64) * ex
+    return (psf / psf.sum()).astype(np.float32)
+
+
 def psf_from_beads(path: str | Path, channel: int = 1, half_xy: int = 15, half_z: int | None = None) -> np.ndarray:
     """Measured PSF from a z-stack of one bead: background removed, centred on the bead, sums to 1.
 
@@ -116,7 +135,11 @@ def make_psf(settings: PSFSettings, pixel_um: float, z_um: float, nz_image: int)
     settings.check()
     if settings.bead_psf:
         return psf_from_beads(settings.bead_psf)
-    psf = widefield_psf(pixel_um, z_um, float(settings.na), settings.immersion_index, settings.emission_um)
+    if settings.model == "confocal":
+        psf = confocal_psf(pixel_um, z_um, float(settings.na), settings.immersion_index, settings.emission_um,
+                           settings.excitation_um)
+    else:
+        psf = widefield_psf(pixel_um, z_um, float(settings.na), settings.immersion_index, settings.emission_um)
     if psf.shape[0] > 2 * nz_image - 1:  # no point modelling blur from further away than the stack is deep
         c, h = psf.shape[0] // 2, nz_image - 1
         psf = psf[c - h:c + h + 1]
