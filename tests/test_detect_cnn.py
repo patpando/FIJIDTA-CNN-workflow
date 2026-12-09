@@ -76,7 +76,7 @@ def test_preprocess_unchanged_and_steps():
     import copy
 
     from ebmn.preprocess import extra_filter, preprocess_steps
-    from tests._frozen_preprocess import preprocess_old
+    from _frozen_preprocess import preprocess_old  # tests/ is on sys.path (pytest rootdir insert)
 
     rng = np.random.default_rng(5)
     img = to_uint8((rng.random((90, 110)) * 4095).astype(np.uint16) * 16)
