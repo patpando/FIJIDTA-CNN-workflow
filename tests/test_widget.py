@@ -120,3 +120,42 @@ def test_lazy_loading_for_big_stacks(widget, marked_stack, monkeypatch):
     assert type(widget.dapi).__module__.startswith("dask")
     widget._show_candidates(pd.DataFrame({"x": [20.0], "y": [30.0], "confidence": [0.9]}))
     assert int(widget.viewer.layers[CANDIDATES].data[0, 0]) == 1  # brightest slice 2 -> napari 1
+
+
+def test_undo_redo_marks(widget, marked_stack):
+    widget.load(str(marked_stack))
+    layer = widget.viewer.layers[MARKS]
+    assert not widget.undo_btn.isEnabled()
+    layer.add([1, 40, 40])            # add a mark
+    layer.selected_data = {0}
+    layer.remove_selected()           # delete one
+    assert len(layer.data) == 2
+    widget.undo()
+    assert len(layer.data) == 3
+    widget.undo()
+    assert len(layer.data) == 2 and [1, 40, 40] not in layer.data.tolist()
+    widget.redo()
+    widget.redo()
+    assert len(layer.data) == 2
+    widget.undo()
+    layer.add([2, 10, 10])            # a new edit clears redo
+    assert not widget.redo_btn.isEnabled()
+    widget.accept_candidates()        # no candidates: nothing changes, nothing recorded
+    widget.undo()
+    assert len(layer.data) == 3
+
+
+def test_slice_slider_and_reset_view(widget, marked_stack):
+    widget.load(str(marked_stack))
+    assert widget.slice_slider.maximum() == 5
+    widget.slice_slider.setValue(4)
+    assert widget.viewer.dims.current_step[0] == 3
+    widget.viewer.dims.set_current_step(0, 1)
+    assert widget.slice_label.text() == "2 / 5"
+    widget.toggle_3d()
+    assert widget.viewer.dims.ndisplay == 3 and not widget.slice_slider.isEnabled()
+    widget.viewer.dims.order = (2, 1, 0)
+    widget.reset_view()
+    assert widget.viewer.dims.ndisplay == 2 and tuple(widget.viewer.dims.order) == (0, 1, 2)
+    assert widget.slice_slider.isEnabled()
+    assert widget.minimumWidth() >= 480

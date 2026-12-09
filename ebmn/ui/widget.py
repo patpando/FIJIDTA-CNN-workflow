@@ -15,9 +15,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from qtpy.QtWidgets import (
-    QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
-    QLineEdit, QListWidget, QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QGroupBox, QHBoxLayout, QLabel,
+    QLineEdit, QListWidget, QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox, QTableWidget,
+    QTableWidgetItem, QVBoxLayout, QWidget,
 )
+from qtpy.QtCore import Qt
 
 from .. import io, overlay, stack
 from ..workspace import Workspace
@@ -31,6 +33,8 @@ DEFAULT_CONFIG = "tetrahymena_eb_40x"
 DEFAULT_TRAINING = CONFIG_DIR.parent / "training" / "training_set.csv"
 OUTPUT_FOLDER = "ebmn_output"   # default workspace name, inside the data folder
 LAZY_GB = 1.0                   # DAPI channels bigger than this are read slice by slice
+PANEL_WIDTH = 480               # px; the dock is never narrower than this
+UNDO_LIMIT = 200                # mark edits kept for Ctrl+Z
 STATUS_MARK = {"new": "○", "candidates": "◔", "reviewed": "◑", "measured": "●", "in_training": "★"}
 
 
@@ -47,8 +51,24 @@ class EBMNWidget(QWidget):
         self._auto_ws = False
         self._loaded_marks = io.empty_points()
         self.images: list[Path] = []
+        self._undo: list[np.ndarray] = []   # earlier states of the EB marks layer (Ctrl+Z)
+        self._redo: list[np.ndarray] = []
+        self._committed = np.empty((0, 3))  # marks as of the last finished edit
+        self._restoring = False
 
-        lay = QVBoxLayout(self)
+        # Everything sits in a scroll area, so a short screen scrolls the panel instead of
+        # squeezing napari's canvas (which hid its slice slider).
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        inner = QWidget()
+        scroll.setWidget(inner)
+        outer.addWidget(scroll)
+        self.setMinimumWidth(PANEL_WIDTH)
+        lay = QVBoxLayout(inner)
 
         # --- settings
         box = QGroupBox("Settings")
@@ -77,7 +97,7 @@ class EBMNWidget(QWidget):
         self.recursive.setChecked(True)
         form.addRow("", self.recursive)
         self.image_list = QListWidget()
-        self.image_list.setMaximumHeight(140)
+        self.image_list.setMinimumHeight(150)
         self.image_list.currentRowChanged.connect(self._pick_image)
         form.addRow(self.image_list)
         row = QHBoxLayout()
@@ -86,6 +106,32 @@ class EBMNWidget(QWidget):
         self._button(row, "Package outputs (.zip)", self.package)
         form.addRow(row)
         lay.addWidget(box)
+
+        # --- view: always-visible slice slider, 2D/3D, reset, undo
+        box = QGroupBox("View")
+        vlay = QVBoxLayout(box)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Slice"))
+        self.slice_slider = QSlider(Qt.Horizontal)
+        self.slice_slider.setMinimum(1)
+        self.slice_slider.setMaximum(1)
+        self.slice_slider.valueChanged.connect(self._slider_moved)
+        row.addWidget(self.slice_slider, 1)
+        self.slice_label = QLabel("– / –")
+        self.slice_label.setMinimumWidth(60)
+        row.addWidget(self.slice_label)
+        vlay.addLayout(row)
+        row = QHBoxLayout()
+        self.ndisplay_btn = self._button(row, "3D view", self.toggle_3d)
+        self._button(row, "Reset view", self.reset_view)
+        self.undo_btn = self._button(row, "Undo (Ctrl+Z)", self.undo)
+        self.redo_btn = self._button(row, "Redo (Ctrl+Y)", self.redo)
+        vlay.addLayout(row)
+        lay.addWidget(box)
+        self.viewer.dims.events.current_step.connect(self._sync_slider)
+        self.viewer.dims.events.ndisplay.connect(self._sync_slider)
+        for key, slot in (("Control-Z", self.undo), ("Control-Shift-Z", self.redo), ("Control-Y", self.redo)):
+            self.viewer.bind_key(key, lambda _v, f=slot: f(), overwrite=True)
 
         # --- workflow buttons
         self.open_btn = self._button(lay, "1. Open one stack…", self.open_stack)
@@ -123,7 +169,9 @@ class EBMNWidget(QWidget):
         self.table = QTableWidget(0, 5)
         self.table.setHorizontalHeaderLabels(["Mark", "Quality", "Area µm²", "Circularity", "Slice"])
         self.table.cellClicked.connect(self._jump_to_row)
-        lay.addWidget(self.table)
+        self.table.setMinimumHeight(180)
+        self.table.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        lay.addWidget(self.table, 1)
 
         self._config_changed(self.config.currentText())
 
@@ -303,8 +351,9 @@ class EBMNWidget(QWidget):
                                face_color="transparent", border_color="cyan", border_width=0.15,
                                out_of_slice_display=False, ndim=3)
         self.viewer.layers.selection.active = self.viewer.layers[MARKS]
-        if not big:
-            self.viewer.dims.set_point(0, int(np.argmax(self.dapi.reshape(self.dapi.shape[0], -1).mean(1))) * self._scale()[0])
+        self._watch_marks()
+        self._best_slice = int(np.argmax(self.dapi.reshape(self.dapi.shape[0], -1).mean(1))) if not big else self.dapi.shape[0] // 2
+        self.reset_view()
         self.results = pd.DataFrame()
         self.reviewed_suggestions = io.empty_points()
         self.table.setRowCount(0)
@@ -551,8 +600,99 @@ class EBMNWidget(QWidget):
         worker.start()
 
 
+    # ------------------------------------------------------------------ view and undo
+    def _watch_marks(self):
+        """Start a fresh undo history for the marks layer of the image just opened."""
+        layer = self._layer(MARKS)
+        self._undo.clear()
+        self._redo.clear()
+        self._committed = np.array(layer.data, copy=True)
+        layer.events.data.connect(self._marks_changed)
+        self._update_undo_buttons()
+
+
+    def _marks_changed(self, event):
+        if self._restoring or getattr(event, "action", "added") in ("adding", "removing", "changing"):
+            return  # wait for the edit to finish; a drag is one step, not hundreds
+        layer = self._layer(MARKS)
+        now = np.array(layer.data, copy=True)
+        if now.shape == self._committed.shape and np.allclose(now, self._committed):
+            return
+        self._undo.append(self._committed)
+        del self._undo[:-UNDO_LIMIT]
+        self._redo.clear()
+        self._committed = now
+        self._update_undo_buttons()
+
+
+    def _restore(self, data):
+        layer = self._layer(MARKS)
+        self._restoring = True
+        try:
+            layer.data = data
+            layer.selected_data = set()
+        finally:
+            self._restoring = False
+        self._committed = np.array(data, copy=True)
+        self._update_undo_buttons()
+
+
+    def undo(self):
+        if self._layer(MARKS) is None or not self._undo:
+            return self._say("Nothing to undo.")
+        self._redo.append(self._committed)
+        self._restore(self._undo.pop())
+        self._say(f"Undone. {len(self._committed)} marks.")
+
+
+    def redo(self):
+        if self._layer(MARKS) is None or not self._redo:
+            return self._say("Nothing to redo.")
+        self._undo.append(self._committed)
+        self._restore(self._redo.pop())
+        self._say(f"Redone. {len(self._committed)} marks.")
+
+
+    def _update_undo_buttons(self):
+        self.undo_btn.setEnabled(bool(self._undo))
+        self.redo_btn.setEnabled(bool(self._redo))
+
+
+    def _sync_slider(self, _event=None):
+        """Keep the panel's slice slider in step with napari (and greyed out in 3D)."""
+        nz = int(self.dapi.shape[0]) if self.dapi is not None else 1
+        z = int(self.viewer.dims.current_step[0]) if self.viewer.dims.ndim >= 3 else 0
+        is3d = self.viewer.dims.ndisplay == 3
+        self.slice_slider.blockSignals(True)
+        self.slice_slider.setMaximum(max(nz, 1))
+        self.slice_slider.setValue(z + 1)
+        self.slice_slider.blockSignals(False)
+        self.slice_slider.setEnabled(not is3d and nz > 1)
+        self.slice_label.setText("3D" if is3d else f"{z + 1} / {nz}")
+        self.ndisplay_btn.setText("2D view" if is3d else "3D view")
+
+
+    def _slider_moved(self, value):
+        if self.viewer.dims.ndim >= 3:
+            self.viewer.dims.set_current_step(0, int(value) - 1)
+
+
+    def toggle_3d(self):
+        self.viewer.dims.ndisplay = 2 if self.viewer.dims.ndisplay == 3 else 3
+
+
+    def reset_view(self):
+        """Back to the starting view: 2D, normal axis order, whole image, brightest slice."""
+        self.viewer.dims.ndisplay = 2
+        self.viewer.dims.order = tuple(range(self.viewer.dims.ndim))
+        self.viewer.reset_view()
+        if self.dapi is not None and self.viewer.dims.ndim >= 3:
+            self.viewer.dims.set_current_step(0, getattr(self, "_best_slice", 0))
+        self._sync_slider()
+
 def _limits(lazy) -> tuple[float, float]:
     """Contrast limits from the middle slice, so napari doesn't read the whole lazy stack."""
     mid = np.asarray(lazy[lazy.shape[0] // 2])
     lo, hi = np.percentile(mid, [0.5, 99.9])
     return float(lo), float(max(hi, lo + 1))
+
