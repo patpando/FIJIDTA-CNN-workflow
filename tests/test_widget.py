@@ -495,3 +495,22 @@ def test_batch_find_candidates(widget, tmp_path, qtbot):
     assert widget.status.text().startswith("Found candidates in 3 images"), widget.status.text()
     m = widget.ws.manifest()
     assert (m["status"] == "candidates").sum() == 3
+
+
+def test_help_tooltips_and_explainers(widget, qtbot):
+    from qtpy.QtWidgets import QLabel
+
+    from ebmn.ui.help import HELP, gif_path
+
+    assert all(HELP[k][0] for k in HELP)
+    for gif in ("pixel_size.gif", "numerical_aperture.gif", "cnn.gif"):
+        assert any(gif_path(k) and gif_path(k).name == gif for k in HELP)
+    labels = [l for l in widget.findChildren(QLabel) if "ⓘ" in l.text()]
+    assert len(labels) >= 12 and all(l.toolTip() for l in labels)
+    assert widget.detect_btn.toolTip() and widget.batch_measure_btn.toolTip()
+    dlg = widget.show_help("na", "Objective NA")
+    assert "n · sin θ" in dlg.text.text() and dlg.movie is not None and dlg.movie.isValid()
+    dlg.close()
+    dlg = widget.show_help("saving", "Saving")
+    assert dlg.movie is None
+    dlg.close()

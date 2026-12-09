@@ -1,0 +1,166 @@
+"""Short explanations for every part of the app: hover tooltips and ⓘ help windows.
+
+``HELP[key] = (tooltip, longer text, animation or None)``. The animations are made by
+``scripts/make_explainers.py`` and live in ``ebmn/ui/explainers/``. Thesis figures are linked
+from the FIJIDTA README (not copied).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from qtpy.QtCore import QSize, Qt
+from qtpy.QtGui import QMovie
+from qtpy.QtWidgets import QDialog, QLabel, QPushButton, QVBoxLayout
+
+EXPLAINERS = Path(__file__).resolve().parent / "explainers"
+FIJIDTA = "https://github.com/patpando/FIJIDTA"
+THESIS_FIGS = f"<a href=\"{FIJIDTA}\" style=\"color:#6ab0ff\">FIJIDTA README</a>"
+
+HELP: dict[str, tuple[str, str, str | None]] = {
+    "body": (
+        "What you are measuring: EBs, micronuclei (MN) or another extranuclear DNA body.",
+        "Chromatin extrusion bodies (EBs, <i>Tetrahymena</i>), micronuclei (MN, mammalian cells) and other "
+        "extranuclear DNA bodies are measured the same way. The body type sets FIJIDTAcc's box and size limits, in "
+        "µm, so they work at any magnification.", None),
+    "objective": (
+        "Magnification (40x or 63x). Recorded with your results; NA and pixel size are set under Image info.",
+        "The magnification is saved with your outputs. The objective's NA and the camera's pixel size differ "
+        "between microscopes, so they are never guessed from it: see <b>Image info</b>.", None),
+    "microscope": (
+        "Widefield or confocal: changes the PSF model used for deconvolution and the detector's saturation value.",
+        "<b>Widefield</b>: the whole field is lit and each point blurs above and below focus (emission PSF only). "
+        "<b>Confocal</b>: a pinhole removes most out-of-focus light (excitation × emission PSF). It also sets "
+        "the value FIJIDTAcc treats as saturated (4095 for a 12-bit camera, 65535 for 16-bit).", None),
+    "channel": (
+        "Which channel holds DAPI (1-based, as in Fiji). Only this channel is loaded.",
+        "The app reads only the DAPI channel from each stack, which keeps big files fast. Lee lab stacks use "
+        "channel 2. If the image looks black or shows the wrong stain, change this number.", None),
+    "weights": (
+        "The CNN model (.pth) used by 'Find candidates'.",
+        "A CNN1 model file. Use one from Patrick, or train your own with steps 5 and 6; new models are "
+        "saved in the output folder's <code>models/</code> and selected automatically.", "cnn.gif"),
+    "fiji": (
+        "The Fiji launcher, e.g. ImageJ-win64.exe or fiji-windows-x64.exe. FIJIDTAcc runs inside it.",
+        "Point this at the Fiji program once. FIJIDTAcc runs in Fiji in the background when you measure; "
+        "your results are the same as running the macro by hand.", None),
+    "training_set": (
+        "The CSV that collects reviewed EBs (and deleted CNN suggestions) for training.",
+        "Step 5 adds the open image to this file: EBs FIJIDTAcc rated good are examples of EBs, CNN "
+        "suggestions you deleted are examples of what is not an EB. Step 6 trains on it.", None),
+    "pixel_size": (
+        "Width of one pixel in µm. FIJIDTAcc's areas (µm²) depend on it. 'known' = from the file or set by you.",
+        "Every area is <i>number of pixels × pixel width²</i>, so the pixel size must be right. It is read from "
+        "the file when Fiji saved it with a calibration; otherwise it shows <b>unknown: set</b>. Find it in "
+        "Fiji (Image › Properties) or as camera pixel ÷ magnification (e.g. 6.5 µm ÷ 40 ≈ 0.16 µm). Smaller "
+        "pixels count an EB's outline more finely; see Figure 2 of Appendix A in the " + THESIS_FIGS + ".",
+        "pixel_size.gif"),
+    "z_step": (
+        "Distance between slices in µm. Used for 3D display and deconvolution.",
+        "The focus step between z-slices. FIJIDTAcc measures each EB on one slice, so its areas do not "
+        "depend on it, but the 3D view and the PSF for deconvolution do.", None),
+    "na": (
+        "Numerical aperture, printed on the objective (e.g. '40x/1.30 Oil' = NA 1.30). Used for deconvolution.",
+        "NA = n · sin θ: the refractive index of the medium (air 1.0, oil 1.515) times the sine of the half "
+        "angle of light the objective collects. A higher NA collects a wider cone of light and blurs a point "
+        "less: resolution ≈ 0.61 · λ / NA (about 0.22 µm for DAPI at NA 1.3). Read it off the objective "
+        "barrel; only deconvolution uses it. See Figure 1 of Appendix A in the " + THESIS_FIGS + ".",
+        "numerical_aperture.gif"),
+    "immersion": (
+        "What is between objective and slide: air, water, glycerol, silicone or oil.",
+        "Sets the refractive index n in NA = n · sin θ. An NA above 1.0 needs oil, glycerol or water.",
+        "numerical_aperture.gif"),
+    "psf": (
+        "Optional: sharpen DAPI by removing the microscope's blur (Richardson-Lucy). Raw data stays the default.",
+        "Every point of light is spread out by the microscope into its point spread function (PSF), about 3× "
+        "more in z than in x/y on a widefield. Deconvolution estimates the image before that blur. The "
+        "deconvolved copy is kept <i>next to</i> the raw data: tick <b>Use for CNN + measuring</b> to analyse "
+        "it, and compare both results. A z-stack of one small bead (Bead PSF) is the most accurate PSF.",
+        "numerical_aperture.gif"),
+    "saving": (
+        "Big files are only written when ticked; marks, tables and logs are always saved.",
+        "Deconvolved stacks are about one channel's size each and can be remade from <code>psf.json</code>. "
+        "FIJIDTAcc's per-EB images are needed later for U-Net training.", None),
+    "data_folder": (
+        "The folder with your stacks: local, network drive or a synced SharePoint/OneDrive folder. Never changed.",
+        "Every stack in this folder (and its subfolders) is listed. Files are read where they are; nothing is "
+        "copied or changed. For SharePoint, click <b>Sync</b> in the browser and pick the folder in File "
+        "Explorer. <b>Add another folder…</b> brings in more folders.", None),
+    "outputs": (
+        "Where marks, results, groups and models are saved (default: ebmn_output inside the data folder).",
+        "One subfolder per image plus <code>results/</code>, <code>training/</code>, <code>models/</code> "
+        "and <code>groups.yaml</code>. Pick a folder in your own Documents to keep results private.", None),
+    "image_list": (
+        "○ new  ◔ CNN run  ◑ reviewed  ● measured  ★ in training. Ctrl/Shift-click to select several.",
+        "Click an image to open it; your marks are saved when you switch. Select several for groups and "
+        "batch steps. Groups are shown in brackets.", None),
+    "filter": (
+        "Show only images whose line contains all the words, e.g. 'N2KO set2 measured'.",
+        "Filters by name, status or group. Previous / Next and 'All images shown' use only the shown images.",
+        None),
+    "batch": (
+        "Run the CNN or FIJIDTAcc on many images at once. Cancel keeps what is finished.",
+        "<b>Find candidates</b> runs the CNN on each image (review them afterwards). <b>Measure reviewed</b> "
+        "runs FIJIDTAcc on every image with saved marks, 20 images per Fiji start. Images without marks or "
+        "without a known pixel size are skipped.", None),
+    "groups": (
+        "Put images into strains, conditions or working sets (WT, WT/replicate 1) to compare them.",
+        "Type a group (use / for subgroups) and add the selected images. <b>Compare groups…</b> shows mean EB "
+        "area, % good and more per group, and can group hundreds of images by their file names.", None),
+    "view": (
+        "Slice slider, 2D/3D, Reset view, and undo/redo for mark edits (Ctrl+Z / Ctrl+Y).", "", None),
+    "detect": (
+        "Step 2: the CNN suggests where EBs are. Suggestions are not marks until you accept them.",
+        "CNN1 looks at the max projection through a 50 × 50 px window that slides over the image and scores "
+        "each position for 'EB or not'. Overlapping hits are merged into one point per EB. Raise "
+        "<b>Min confidence</b> to see fewer, surer suggestions; click <b>Accept shown</b> to make them marks.",
+        "cnn.gif"),
+    "min_conf": (
+        "Show only suggestions the CNN is at least this sure about (0 to 1).", "", "cnn.gif"),
+    "measure": (
+        "Step 4: FIJIDTAcc measures every mark (area, intensity, circularity) and rates it good, bad or saturated.",
+        "FIJIDTAcc finds the brightest pixel near each mark across nearby slices, thresholds the EB there and "
+        "measures it. Green = good, red = bad, yellow = saturated. Needs a known pixel size.", None),
+    "train": (
+        "Steps 5 and 6: teach the CNN from your reviewed images; every round improves the suggestions.",
+        "Add at least 3 reviewed images, then train (30 epochs is a good start, a few minutes on a laptop). "
+        "The new model is checked on an image it did not train on and selected for step 2.", "cnn.gif"),
+}
+
+
+def tooltip(key: str) -> str:
+    text = HELP.get(key, ("", "", None))[0]
+    return f"<p style='white-space:normal'>{text}</p>" if text else ""
+
+
+def gif_path(key: str) -> Path | None:
+    g = HELP.get(key, ("", "", None))[2]
+    return EXPLAINERS / g if g and (EXPLAINERS / g).exists() else None
+
+
+class HelpDialog(QDialog):
+    """The ⓘ window: the longer explanation and, where there is one, an animation."""
+
+    def __init__(self, key: str, title: str, parent=None):
+        super().__init__(parent)
+        tip, text, _ = HELP[key]
+        self.setWindowTitle(f"About: {title}")
+        lay = QVBoxLayout(self)
+        self.text = QLabel(f"<p>{text or tip}</p>")
+        self.text.setWordWrap(True)
+        self.text.setOpenExternalLinks(True)
+        self.text.setTextFormat(Qt.RichText)
+        lay.addWidget(self.text)
+        self.movie = None
+        g = gif_path(key)
+        if g is not None:
+            anim = QLabel()
+            self.movie = QMovie(str(g))
+            self.movie.setScaledSize(QSize(720, 360))
+            anim.setMovie(self.movie)
+            lay.addWidget(anim)
+            self.movie.start()
+        close = QPushButton("Close")
+        close.clicked.connect(self.accept)
+        lay.addWidget(close)
+        self.resize(760, 520 if g is not None else 200)

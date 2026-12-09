@@ -98,6 +98,13 @@ class CompareWindow(QWidget):
         self.rules_label.setWordWrap(True)
         rl_.addLayout(row)
         rl_.addWidget(self.rules_label)
+        self.rule_pattern.setToolTip("<p style='white-space:normal'>A regular expression searched in each file name. "
+                                     "Parts in ( ) are numbered {1}, {2}, ... Use __ in the pattern to match "
+                                     "subfolder names too.</p>")
+        self.rule_group.setToolTip("<p style='white-space:normal'>The group name, built from the matched parts: "
+                                   "{1} for strain, {1}/{2} for strain and set as a subgroup.</p>")
+        self.tree.setToolTip("<p style='white-space:normal'>Tick a group to compare it. A group includes its "
+                             "subgroups' images. Select a group, then use the buttons below.</p>")
         ll.addWidget(rb)
         split.addWidget(left)
 
@@ -125,6 +132,13 @@ class CompareWindow(QWidget):
         rl.addLayout(row)
         self.table = QTableWidget(0, len(COLUMNS))
         self.table.setHorizontalHeaderLabels([c[1] for c in COLUMNS])
+        tips = {"Measured": "images with FIJIDTAcc results", "EBs": "EBs measured (all qualities)",
+                "% good": "share FIJIDTAcc rated G", "n": "EBs used for Mean/SD/SEM/Median",
+                "SEM": "standard error of the mean = SD / √n",
+                "p vs reference": "two-sided Mann-Whitney U test against the first row's group"}
+        for j, (_, head) in enumerate(COLUMNS):
+            if head in tips:
+                self.table.horizontalHeaderItem(j).setToolTip(tips[head])
         rl.addWidget(self.table, 1)
         self.note = QLabel("")
         self.note.setWordWrap(True)

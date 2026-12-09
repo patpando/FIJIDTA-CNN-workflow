@@ -30,6 +30,7 @@ from ..workspace import Workspace
 from ..config import CONFIG_DIR, DEFAULTS, PARTS, choices, compose
 from ..groups import Groups
 from . import convert
+from .help import HelpDialog, tooltip
 
 MARKS = "EB marks"
 CANDIDATES = "CNN candidates"
@@ -152,7 +153,7 @@ class EBMNWidget(QWidget):
         lay = QVBoxLayout(inner)
 
         # --- settings
-        box = QGroupBox("Settings")
+        box = self._box("Settings", "body")
         form = QFormLayout(box)
         # three independent choices (configs/bodies, objectives, microscopes)
         self.part_boxes = {}
@@ -162,42 +163,42 @@ class EBMNWidget(QWidget):
                 box_.addItem(text, name)
             box_.setCurrentIndex(max(box_.findData(DEFAULTS[part]), 0))
             box_.currentIndexChanged.connect(self._config_changed)
-            form.addRow(label, box_)
+            form.addRow(self._label(label, part), box_)
             self.part_boxes[part] = box_
         self.body, self.objective, self.microscope = (self.part_boxes[p] for p in PARTS)
         self.channel = QSpinBox(minimum=1, maximum=8)
-        form.addRow("DAPI channel", self.channel)
+        form.addRow(self._label("DAPI channel", "channel"), self.channel)
         self.channel.valueChanged.connect(self._channel_changed)
-        self.weights = self._path_row(form, "CNN weights", "Model weights (*.pth *.pt)")
-        self.fiji = self._path_row(form, "Fiji launcher", "Fiji (*)")
+        self.weights = self._path_row(form, self._label("CNN weights", "weights"), "Model weights (*.pth *.pt)")
+        self.fiji = self._path_row(form, self._label("Fiji launcher", "fiji"), "Fiji (*)")
         self.fiji.setText(os.environ.get("FIJI_EXE", ""))
-        self.training_csv = self._path_row(form, "Training set", "CSV (*.csv)")
+        self.training_csv = self._path_row(form, self._label("Training set", "training_set"), "CSV (*.csv)")
         self.training_csv.setText(str(DEFAULT_TRAINING))
         lay.addWidget(box)
 
         # --- what is known about the image and objective: from the file, set by the user, or unknown
-        box = QGroupBox("Image info")
+        box = self._box("Image info", "pixel_size")
         form = QFormLayout(box)
         self.pixel_edit = QDoubleSpinBox(minimum=0.0, maximum=100.0, singleStep=0.01, decimals=4, suffix=" µm")
         self.pixel_edit.setSpecialValueText("forget")
         self.pixel_row = InfoRow(self.pixel_edit, " µm", lambda v: self.set_calibration("pixel_um", v))
-        form.addRow("Pixel size", self.pixel_row)
+        form.addRow(self._label("Pixel size", "pixel_size"), self.pixel_row)
         self.z_edit = QDoubleSpinBox(minimum=0.0, maximum=100.0, singleStep=0.1, decimals=3, suffix=" µm")
         self.z_edit.setSpecialValueText("forget")
         self.z_row = InfoRow(self.z_edit, " µm", lambda v: self.set_calibration("z_um", v))
-        form.addRow("Z step", self.z_row)
+        form.addRow(self._label("Z step", "z_step"), self.z_row)
         self.psf_na = QDoubleSpinBox(minimum=0.0, maximum=1.7, singleStep=0.01, decimals=2)
         self.psf_na.setSpecialValueText("not set")
         self.na_row = InfoRow(self.psf_na, "", lambda _v: self._show_info())
-        form.addRow("Objective NA", self.na_row)
+        form.addRow(self._label("Objective NA", "na"), self.na_row)
         self.psf_immersion = QComboBox()
         self.psf_immersion.addItems(list(IMMERSION))
         self.psf_immersion.setCurrentText("oil")
-        form.addRow("Immersion", self.psf_immersion)
+        form.addRow(self._label("Immersion", "immersion"), self.psf_immersion)
         lay.addWidget(box)
 
         # --- point spread function / deconvolution
-        box = QGroupBox("PSF / deconvolution (optional)")
+        box = self._box("PSF / deconvolution (optional)", "psf")
         form = QFormLayout(box)
         self.psf_emission = QSpinBox(minimum=350, maximum=800, value=461, suffix=" nm")
         form.addRow("Emission", self.psf_emission)
@@ -220,7 +221,7 @@ class EBMNWidget(QWidget):
         lay.addWidget(box)
 
         # --- what is written to disk besides marks and result tables
-        box = QGroupBox("Saving")
+        box = self._box("Saving", "saving")
         vb = QVBoxLayout(box)
         self.keep_decon = QCheckBox("Keep deconvolved stacks on disk (about one channel's size each)")
         self.keep_fiji_images = QCheckBox("Keep FIJIDTAcc's EB images (needed later for U-Net training)")
@@ -230,10 +231,10 @@ class EBMNWidget(QWidget):
         lay.addWidget(box)
 
         # --- data and outputs
-        box = QGroupBox("Data")
+        box = self._box("Data", "data_folder")
         form = QFormLayout(box)
-        self.data_dir = self._dir_row(form, "Data folder", self.open_folder)
-        self.workspace_dir = self._dir_row(form, "Save outputs in", self.set_workspace)
+        self.data_dir = self._dir_row(form, self._label("Data folder", "data_folder"), self.open_folder)
+        self.workspace_dir = self._dir_row(form, self._label("Save outputs in", "outputs"), self.set_workspace)
         self.recursive = QCheckBox("Include subfolders")
         self.recursive.setChecked(True)
         row = QHBoxLayout()
@@ -246,6 +247,8 @@ class EBMNWidget(QWidget):
         self.list_filter.textChanged.connect(self._apply_filter)
         form.addRow(self.list_filter)
         self.image_list = QListWidget()
+        self.image_list.setToolTip(tooltip("image_list"))
+        self.list_filter.setToolTip(tooltip("filter"))
         self.image_list.setMinimumHeight(150)
         self.image_list.setSelectionMode(QAbstractItemView.ExtendedSelection)  # Ctrl/Shift-click to group
         self.image_list.currentRowChanged.connect(self._pick_image)
@@ -262,11 +265,11 @@ class EBMNWidget(QWidget):
         row.addWidget(self.batch_scope)
         self.batch_detect_btn = self._button(row, "Find candidates", self.batch_detect)
         self.batch_measure_btn = self._button(row, "Measure reviewed", self.batch_measure)
-        form.addRow("Batch", row)
+        form.addRow(self._label("Batch", "batch"), row)
         lay.addWidget(box)
 
         # --- groups (strains, conditions, working sets) and groups of groups
-        box = QGroupBox("Groups (strains, working sets)")
+        box = self._box("Groups (strains, working sets)", "groups")
         vb = QVBoxLayout(box)
         self.group_label = QLabel("This image is in: –")
         self.group_label.setWordWrap(True)
@@ -282,7 +285,7 @@ class EBMNWidget(QWidget):
         lay.addWidget(box)
 
         # --- view: always-visible slice slider, 2D/3D, reset, undo
-        box = QGroupBox("View")
+        box = self._box("View", "view")
         vlay = QVBoxLayout(box)
         row = QHBoxLayout()
         row.addWidget(QLabel("Slice"))
@@ -309,9 +312,12 @@ class EBMNWidget(QWidget):
 
         # --- workflow buttons
         self.open_btn = self._button(lay, "1. Open one stack…", self.open_stack)
-        self.detect_btn = self._button(lay, "2. Find candidates (CNN)", self.detect)
         row = QHBoxLayout()
-        row.addWidget(QLabel("Min confidence"))
+        self.detect_btn = self._button(row, "2. Find candidates (CNN)", self.detect)
+        row.addWidget(self._info("detect", "Find candidates (CNN)"))
+        lay.addLayout(row)
+        row = QHBoxLayout()
+        row.addWidget(self._label("Min confidence", "min_conf"))
         self.min_conf = QDoubleSpinBox(minimum=0.0, maximum=1.0, singleStep=0.05, value=0.5)
         self.min_conf.valueChanged.connect(self._filter_candidates)
         row.addWidget(self.min_conf)
@@ -320,7 +326,10 @@ class EBMNWidget(QWidget):
         row.addWidget(self.accept_btn)
         lay.addLayout(row)
         lay.addWidget(QLabel("3. Review: add/delete points on the 'EB marks' layer (on each EB's slice)."))
-        self.measure_btn = self._button(lay, "4. Measure with FIJIDTAcc", self.measure)
+        row = QHBoxLayout()
+        self.measure_btn = self._button(row, "4. Measure with FIJIDTAcc", self.measure)
+        row.addWidget(self._info("measure", "Measure with FIJIDTAcc"))
+        lay.addLayout(row)
         row = QHBoxLayout()
         self._button(row, "Save premarked TIFF…", self.save_premarked)
         self._button(row, "Export marks CSV…", self.export_marks)
@@ -328,7 +337,10 @@ class EBMNWidget(QWidget):
         lay.addLayout(row)
 
         # --- teach the CNN
-        self.add_train_btn = self._button(lay, "5. Add this image to the training set", self.add_to_training)
+        row = QHBoxLayout()
+        self.add_train_btn = self._button(row, "5. Add this image to the training set", self.add_to_training)
+        row.addWidget(self._info("train", "Teaching the CNN"))
+        lay.addLayout(row)
         row = QHBoxLayout()
         row.addWidget(QLabel("Epochs"))
         self.epochs = QSpinBox(minimum=1, maximum=500, value=30)
@@ -347,7 +359,12 @@ class EBMNWidget(QWidget):
         self.table.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         lay.addWidget(self.table, 1)
 
+        for w, key in ((self.detect_btn, "detect"), (self.measure_btn, "measure"), (self.add_train_btn, "train"),
+                       (self.train_btn, "train"), (self.min_conf, "min_conf"), (self.batch_detect_btn, "batch"),
+                       (self.batch_measure_btn, "batch"), (self.decon_btn, "psf"), (self.group_pick, "groups")):
+            w.setToolTip(tooltip(key))
         self._config_changed()
+        self._show_info()
 
     # ------------------------------------------------------------------ helpers
     def _button(self, layout, text, slot):
@@ -355,6 +372,33 @@ class EBMNWidget(QWidget):
         b.clicked.connect(slot)
         layout.addWidget(b)
         return b
+
+    # ------------------------------------------------------------------ help: tooltips and ⓘ windows
+    def _label(self, text: str, key: str) -> QLabel:
+        """A form label with an ⓘ link: hover for a short tip, click for the explanation (and animation)."""
+        lab = QLabel(f'{text} <a href="{key}" style="color:#6ab0ff; text-decoration:none">ⓘ</a>')
+        lab.setTextFormat(Qt.RichText)
+        lab.setToolTip(tooltip(key))
+        lab.linkActivated.connect(lambda _k, k=key, t=text: self.show_help(k, t))
+        return lab
+
+    def _info(self, key: str, title: str) -> QPushButton:
+        b = QPushButton("ⓘ")
+        b.setMaximumWidth(30)
+        b.setToolTip(tooltip(key))
+        b.clicked.connect(lambda: self.show_help(key, title))
+        return b
+
+    def _box(self, title: str, key: str) -> QGroupBox:
+        box = QGroupBox(title)
+        box.setToolTip(tooltip(key))
+        return box
+
+    def show_help(self, key: str, title: str):
+        dlg = HelpDialog(key, title, self)
+        dlg.show()
+        self._help_dialog = dlg  # keep a reference while it is open
+        return dlg
 
     def _path_row(self, form, label, filt):
         edit = QLineEdit()
@@ -679,6 +723,9 @@ class EBMNWidget(QWidget):
     def _show_info(self):
         for key, row, edit in (("pixel_um", self.pixel_row, self.pixel_edit), ("z_um", self.z_row, self.z_edit)):
             value, src = self.calib.get(key, (None, ""))
+            if self.path is None:
+                row.label.setText("<span style='color:gray'>– (open an image)</span>")
+                continue
             row.set_state(None if value is None else f"{value:.4g}", src)
             edit.blockSignals(True)
             edit.setValue(value or 0.0)

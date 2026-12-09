@@ -36,6 +36,7 @@ packages = ["ebmn", "ebmn.ui"]
 
 [tool.setuptools.package-data]
 ebmn = ["napari.yaml"]
+"ebmn.ui" = ["explainers/*.gif"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
