@@ -554,3 +554,22 @@ def test_eb_boxes_and_masks(widget, marked_stack):
     v = widget.show_eb_boxes()
     assert [l.name for l in v.layers] == ["markedsmallStack", "markedsmallStack_BW", "markedbigStack"]
     v.close()
+
+
+def test_other_channels_and_luts(widget, marked_stack):
+    widget.load(str(marked_stack))
+    assert not widget._channel_layers()
+    widget.other_channels_btn.setChecked(True)
+    layers = widget._channel_layers()
+    assert [l.name for l in layers] == ["Ch 1"] and layers[0].blending == "additive"
+    assert widget.viewer.layers[-1].name == MARKS  # marks stay on top
+    widget.set_lut("fire", layer="DAPI (marked.tif)")
+    widget.set_lut("magenta", layer="Ch 1")
+    assert widget.viewer.layers["DAPI (marked.tif)"].colormap.name == "fire"
+    assert widget.ws.settings["luts"] == {"DAPI": "fire", "Ch 1": "magenta"}
+    widget.load(str(marked_stack))  # reopening keeps the channels and colors
+    assert widget.viewer.layers["Ch 1"].colormap.name == "magenta"
+    assert widget.viewer.layers["DAPI (marked.tif)"].colormap.name == "fire"
+    assert "Ch 1" in [widget.lut_layer.itemText(i) for i in range(widget.lut_layer.count())]
+    widget.other_channels_btn.setChecked(False)
+    assert not widget._channel_layers()

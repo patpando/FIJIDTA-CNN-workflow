@@ -94,6 +94,11 @@ The symbol in front of each image shows its progress: ○ new, ◔ CNN run, ◑ 
    its measured size: green = good, red = bad, yellow = saturated. Click a table row to jump to it.
 5. **Next ▶.** Marks are saved automatically when you switch, and come back when you return.
 
+**Other channels and colors.** **Load other channels** (in *View*) adds every other channel as its
+own colored layer (stays on for the next images); DAPI is still what is analysed. **Color (LUT)**
+sets a lookup table for any image layer: gray, fire, HiLo (saturated in red), ice, inferno,
+magma, green, magenta and more. Colors are remembered per channel.
+
 A blue bar at the top shows progress of long steps, with **Cancel**. **Save premarked TIFF**
 gives a file FIJIDTAcc opens as usual; `marks_rois.zip` in the output folder loads into Fiji's
 ROI Manager.
@@ -153,6 +158,11 @@ rule, so images added later are grouped the same way.
 These animations are also in the app (click ⓘ next to *Pixel size*, *Objective NA* or *Find
 candidates*). They are made by `scripts/make_explainers.py` from formulas and synthetic images.
 
+**Slices.** A z-stack is a series of focal planes, one z step apart. Each EB is sharpest on one
+slice; mark it there.
+
+![Slices](ebmn/ui/explainers/slices.gif)
+
 **Pixel size.** FIJIDTAcc's areas are *number of pixels × pixel width²*. With a wrong or missing
 pixel size every area is wrong; with coarse pixels a small EB's outline is counted roughly.
 
@@ -184,9 +194,12 @@ of a widefield fluorescence microscope, NA, Airy disks for low and high NA, and 
 criterion.*
 
 **Point spread function (PSF) and deconvolution.** The PSF is how the microscope spreads one point
-of light in x, y and z; on a widefield about 3× more in z. Deconvolution (optional, below)
-estimates the image before that blur, using NA, immersion and emission wavelength, or a z-stack of
-one bead.
+of light in x, y and z: an hourglass, about 3× longer in z than wide on a widefield. Every image
+is the true sample blurred by it. Deconvolution (optional, below) estimates the image before that
+blur, using NA, immersion and emission wavelength, or a z-stack of one bead. The animation uses
+the app's own PSF and Richardson-Lucy code.
+
+![PSF and deconvolution](ebmn/ui/explainers/psf.gif)
 
 **Filters.** Before the CNN looks, the max projection goes through the filters from the CNN
 notebooks: top-hat (or difference of Gaussians) removes the macronucleus and uneven background,
@@ -203,6 +216,12 @@ merged into one point per EB (non-maximum suppression); those are the candidates
 
 ![How CNN1 finds candidates](ebmn/ui/explainers/cnn.gif)
 
+**Training.** The CNN learns from examples: reviewed EBs and suggestions you deleted. Each epoch
+it sees every example once and adjusts its filters to make fewer mistakes. The animation is a real
+(tiny) training run of the app's CNN on synthetic patches.
+
+![Training the CNN](ebmn/ui/explainers/training.gif)
+
 **From CNN1 to CNN2.** CNN1 finds EBs; FIJIDTAcc measures the ones you reviewed and, with **Keep
 FIJIDTAcc's EB images** ticked, keeps a box around each EB (`smallStack`), a bigger context stack
 (`bigStack`) and each EB's binary mask (`_BW`). **Show EB boxes, stacks and masks** opens them in
@@ -210,6 +229,11 @@ a second window. Those boxes and masks are the ground truth CNN2 (a U-Net, next 
 so it can draw each EB's outline itself and be checked against FIJIDTAcc.
 
 ![From CNN1 to CNN2](ebmn/ui/explainers/pipeline.gif)
+
+A U-Net squeezes the EB box down to find the EB, then expands it back to full size to draw the
+outline; skip connections carry the fine detail across.
+
+![CNN2 (U-Net)](ebmn/ui/explainers/unet.gif)
 
 ## Big data: SharePoint, network drives, OME-Zarr
 

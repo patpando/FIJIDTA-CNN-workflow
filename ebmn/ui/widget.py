@@ -42,6 +42,9 @@ OUTPUT_FOLDER = "ebmn_output"   # default workspace name, inside the data folder
 LAZY_GB = 1.0                   # DAPI channels bigger than this are read slice by slice
 PANEL_WIDTH = 480               # px; the dock is never narrower than this
 UNDO_LIMIT = 200                # mark edits kept for Ctrl+Z
+CHANNEL_COLORS = ["green", "magenta", "yellow", "red", "cyan", "blue"]  # other channels, in order
+LUTS = ["gray", "fire", "HiLo", "ice", "inferno", "magma", "viridis", "turbo", "green", "magenta", "cyan",
+        "yellow", "red", "blue", "I Orange", "I Purple", "I Forest", "I Blue", "I Bordeaux"]
 STATUS_MARK = {"new": "○", "candidates": "◔", "reviewed": "◑", "measured": "●", "in_training": "★"}
 
 
@@ -344,7 +347,25 @@ class EBMNWidget(QWidget):
         self.undo_btn = self._button(row, "Undo (Ctrl+Z)", self.undo)
         self.redo_btn = self._button(row, "Redo (Ctrl+Y)", self.redo)
         vlay.addLayout(row)
+        row = QHBoxLayout()
+        self.other_channels_btn = QPushButton("Load other channels")
+        self.other_channels_btn.setCheckable(True)
+        self.other_channels_btn.setToolTip(tooltip("channels"))
+        self.other_channels_btn.toggled.connect(self.show_other_channels)
+        row.addWidget(self.other_channels_btn)
+        row.addWidget(self._label("Color (LUT)", "lut"))
+        self.lut_layer = QComboBox()
+        self.lut_layer.setMinimumWidth(110)
+        self.lut_layer.currentIndexChanged.connect(self._lut_layer_picked)
+        row.addWidget(self.lut_layer, 1)
+        self.lut = QComboBox()
+        self.lut.addItems(LUTS)
+        self.lut.currentTextChanged.connect(self.set_lut)
+        row.addWidget(self.lut)
+        vlay.addLayout(row)
         lay.addWidget(box)
+        self.viewer.layers.events.inserted.connect(self._refresh_lut_layers)
+        self.viewer.layers.events.removed.connect(self._refresh_lut_layers)
         self.viewer.dims.events.current_step.connect(self._sync_slider)
         self.viewer.dims.events.ndisplay.connect(self._sync_slider)
         for key, slot in (("Control-Z", self.undo), ("Control-Shift-Z", self.redo), ("Control-Y", self.redo)):
@@ -714,8 +735,11 @@ class EBMNWidget(QWidget):
         ch = self.channel.value()
         big = si.gigabytes / si.shape[1] > LAZY_GB
         self.dapi = stack.lazy_dapi(self.path, ch) if big else stack.read_dapi(self.path, ch)
-        self.viewer.add_image(self.dapi, name=f"DAPI ({self.path.name})", scale=self._scale(), colormap="gray",
+        self.viewer.add_image(self.dapi, name=f"DAPI ({self.path.name})", scale=self._scale(),
+                              colormap=self._saved_lut("DAPI", "gray"),
                               contrast_limits=None if not big else _limits(self.dapi))
+        if self.other_channels_btn.isChecked():
+            self._add_other_channels(big)
         saved = self.ws.load_marks(self.path)
         pts = saved if saved is not None else stack.read_marks(self.path)
         self.viewer.add_points(convert.points_to_layer(pts), name=MARKS, scale=self._scale(), size=12,
@@ -748,6 +772,75 @@ class EBMNWidget(QWidget):
         self._say(f"{self.path.name}: {si.shape[0]} slices, {si.shape[1]} channels ({si.gigabytes:.2f} GB, "
                   f"DAPI only loaded{', slice by slice' if big else ''}), {self.info['pixel_um']:.4f} µm/px, "
                   f"{len(pts)} {'saved' if saved is not None else 'existing'} marks.")
+
+    # ------------------------------------------------------------------ other channels and colors
+    def _channel_layers(self):
+        return [l for l in self.viewer.layers if l.name.startswith("Ch ")]
+
+    def _add_other_channels(self, big: bool):
+        """Every channel except DAPI as its own layer (additive colors). DAPI stays what is analysed."""
+        n = int(self.info.get("n_channels", 1))
+        others = [c for c in range(1, n + 1) if c != self.channel.value()]
+        for i, c in enumerate(others):
+            data = stack.lazy_dapi(self.path, c) if big else stack.read_dapi(self.path, c)
+            self.viewer.add_image(data, name=f"Ch {c}", scale=self._scale(), blending="additive",
+                                  colormap=self._saved_lut(f"Ch {c}", CHANNEL_COLORS[i % len(CHANNEL_COLORS)]),
+                                  contrast_limits=None if not big else _limits(data))
+        for name in (RESULTS, MARKS):  # points stay on top
+            if name in self.viewer.layers:
+                self.viewer.layers.move(self.viewer.layers.index(name), len(self.viewer.layers))
+        if MARKS in self.viewer.layers:
+            self.viewer.layers.selection.active = self.viewer.layers[MARKS]
+        return len(others)
+
+    def show_other_channels(self, on: bool = True):
+        """Load (or hide) the image's other channels, now and for each image opened afterwards."""
+        for l in self._channel_layers():
+            self.viewer.layers.remove(l)
+        if not on or self.path is None:
+            return
+        n = self._add_other_channels(self.dapi is not None and not isinstance(self.dapi, np.ndarray))
+        dapi = self.channel.value()
+        self._say(f"Loaded {n} more channel{'s' if n != 1 else ''} as colored layers. DAPI (channel {dapi}) is still "
+                  "the one the CNN and FIJIDTAcc use." if n else "This image has only the DAPI channel.")
+
+    @staticmethod
+    def _lut_key(name: str) -> str:
+        return "DAPI" if name.startswith("DAPI (") else name
+
+    def _saved_lut(self, key: str, default: str) -> str:
+        luts = (self.ws.settings.get("luts") or {}) if self.ws is not None else {}
+        return luts.get(key, default)
+
+    def _refresh_lut_layers(self, *_):
+        names = [l.name for l in self.viewer.layers if l.__class__.__name__ == "Image"]
+        current = self.lut_layer.currentText()
+        self.lut_layer.blockSignals(True)
+        self.lut_layer.clear()
+        self.lut_layer.addItems(names)
+        if current in names:
+            self.lut_layer.setCurrentText(current)
+        self.lut_layer.blockSignals(False)
+        self._lut_layer_picked()
+
+    def _lut_layer_picked(self, *_):
+        name = self.lut_layer.currentText()
+        if name in self.viewer.layers:
+            self.lut.blockSignals(True)
+            self.lut.setCurrentText(self.viewer.layers[name].colormap.name)
+            self.lut.blockSignals(False)
+
+    def set_lut(self, lut: str, layer: str | None = None):
+        """Color lookup table (e.g. fire) for an image layer; remembered per channel in this output folder."""
+        name = layer or self.lut_layer.currentText()
+        if name not in self.viewer.layers or not lut:
+            return
+        self.viewer.layers[name].colormap = lut
+        if self.ws is not None and not name.startswith(("Filtered: ",)):
+            luts = dict(self.ws.settings.get("luts") or {})
+            luts[self._lut_key(name)] = lut
+            self.ws.save_settings(luts=luts)
+        self._lut_layer_picked()
 
     # ------------------------------------------------------------------ image info
     def _calibration(self, si, path=None) -> dict:

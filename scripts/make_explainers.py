@@ -357,7 +357,233 @@ def cnn():
     _save(frames, "cnn.gif", ms=300, hold_last=10)
 
 
+# ----------------------------------------------------------------------------------------------- slices
+def _blob3d(shape=(15, 64, 64), centres=((7, 32, 32),), sxy=2.0, sz=3.0):
+    z, y, x = np.mgrid[:shape[0], :shape[1], :shape[2]]
+    out = np.zeros(shape, np.float32)
+    for cz, cy, cx in centres:
+        out += np.exp(-((x - cx) ** 2 + (y - cy) ** 2) / (2 * sxy ** 2) - (z - cz) ** 2 / (2 * sz ** 2))
+    return out
+
+
+def slices():
+    """A z-stack: the focus steps through the cell; an EB is sharpest on one slice (mark it there)."""
+    dz = 0.3
+    vol = _blob3d(centres=((6, 30, 22), (9, 36, 44)), sxy=2.2, sz=2.4)
+    vol += 0.04 * np.random.default_rng(2).standard_normal(vol.shape)
+    frames = []
+    for k in range(vol.shape[0]):
+        fig, (a, b) = plt.subplots(1, 2, figsize=(7.2, 3.6), gridspec_kw={"width_ratios": [1, 1]})
+        side = vol[:, 30, :] + vol[:, 36, :]
+        a.imshow(side, cmap="gray", aspect=dz / 0.17, origin="lower", vmin=0, vmax=1.2)
+        a.axhline(k, color=WARN, lw=2)
+        a.set_xlabel("x (pixels)")
+        a.set_ylabel(f"slice (z step {dz} µm)")
+        a.set_title("side view (x-z) of two EBs", fontsize=9)
+        b.imshow(vol[k], cmap="gray", vmin=0, vmax=1.1)
+        b.axis("off")
+        sharp = {6: "left EB sharpest: mark it on this slice", 9: "right EB sharpest: mark it on this slice"}
+        b.set_title(f"slice {k + 1} of {vol.shape[0]}  (z = {k * dz:.1f} µm)", fontsize=9)
+        if k in sharp:
+            b.text(32, 60, sharp[k], color=GOOD, ha="center", fontsize=9)
+        fig.suptitle("Slices: the microscope images one focal plane at a time", fontsize=11)
+        fig.tight_layout()
+        frames.append(_frame(fig))
+    _save(frames, "slices.gif", ms=450, hold_last=2)
+
+
+# -------------------------------------------------------------------------------------------------- PSF
+def psf():
+    """The point spread function (calculated with ebmn.psf, NA 1.3 oil, DAPI), and what deconvolution does."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from ebmn.psf import richardson_lucy, widefield_psf
+
+    px, dz = 0.1, 0.2
+    h = widefield_psf(px, dz, na=1.3, nz=31, nxy=31)
+    hz = h / h.max()
+    frames = []
+    c = h.shape[0] // 2
+    for k in list(range(2, h.shape[0] - 2, 2)):
+        fig, (a, b) = plt.subplots(1, 2, figsize=(7.2, 3.6))
+        a.imshow(hz[:, c, :] ** 0.4, cmap="inferno", aspect=dz / px, origin="lower")
+        a.axhline(k, color=ACCENT, lw=1.5)
+        a.set_xticks([])
+        a.set_yticks([])
+        a.set_title("one point, side view (x-z): an hourglass", fontsize=9)
+        b.imshow((hz[k] / hz[k].max()) ** 0.6, cmap="inferno", vmin=0, vmax=1)
+        b.axis("off")
+        b.set_title(f"x-y at {(k - c) * dz:+.1f} µm from focus ({100 * hz[k].max():.0f}% as bright)", fontsize=9)
+        fig.suptitle("PSF: how the microscope spreads one point of light (widefield, NA 1.3)", fontsize=11)
+        fig.tight_layout()
+        frames.append(_frame(fig))
+    # blur and deconvolution, side view
+    truth = np.zeros((31, 48, 48), np.float32)
+    for z, y, x in ((15, 24, 14), (15, 24, 22), (12, 24, 34)):
+        truth[z - 1:z + 1, y - 1:y + 2, x - 1:x + 2] = 1
+    from scipy.signal import fftconvolve
+
+    blurred = np.clip(fftconvolve(truth, h, mode="same"), 0, None)
+    blurred += 0.002 * np.random.default_rng(0).random(blurred.shape)
+    decon = richardson_lucy(blurred, h, iterations=30)
+    for title, vol in (("true EBs (sharp)", truth), ("recorded = true blurred by the PSF", blurred),
+                       ("deconvolved (Richardson-Lucy, 30 iterations)", decon)):
+        fig, (a, b) = plt.subplots(1, 2, figsize=(7.2, 3.6))
+        a.imshow(vol[:, 24, :], cmap="inferno", aspect=dz / px, origin="lower")
+        a.set_title("side view (x-z)", fontsize=9)
+        a.axis("off")
+        b.imshow(vol[15], cmap="inferno")
+        b.set_title("x-y at focus", fontsize=9)
+        b.axis("off")
+        fig.suptitle(title, fontsize=11)
+        fig.tight_layout()
+        frames += [_frame(fig)] * 4
+    _save(frames, "psf.gif", ms=350, hold_last=2)
+
+
+# -------------------------------------------------------------------------------------- CNN training
+def _patches(n, rng, P=50):
+    yy, xx = np.mgrid[:P, :P]
+    X, y = [], []
+    for i in range(n):
+        img = 0.1 + 0.08 * rng.standard_normal((P, P))
+        kind = i % 4
+        if kind in (0, 1):  # EB: small round spot near the centre
+            cx, cy = 25 + rng.normal(0, 2, 2)
+            img += rng.uniform(0.15, 0.6) * np.exp(-((xx - cx) ** 2 + (yy - cy) ** 2) / (2 * rng.uniform(1.5, 2.5) ** 2))
+            label = 1
+        elif kind == 2:  # piece of a macronucleus: big and bright
+            cx, cy = rng.uniform(-10, 60, 2)
+            img += 0.6 * np.exp(-((xx - cx) ** 2 + (yy - cy) ** 2) / (2 * 15 ** 2))
+            label = 0
+        else:  # background, maybe an off-centre spot
+            if rng.random() < 0.6:
+                cx, cy = rng.choice([5, 45]), rng.uniform(0, 50)
+                img += 0.5 * np.exp(-((xx - cx) ** 2 + (yy - cy) ** 2) / 8)
+            label = 0
+        X.append(np.clip(img, 0, 1))
+        y.append(label)
+    return np.array(X, np.float32), np.array(y)
+
+
+def training():
+    """A real (tiny) training run of the app's CNN on synthetic patches: it learns from your examples."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    import torch
+
+    from ebmn.detect_cnn import SimplePatchClassifier
+
+    rng = np.random.default_rng(0)
+    torch.manual_seed(0)
+    X, y = _patches(160, rng)
+    Xt, yt = _patches(8, np.random.default_rng(42))
+    order = [0, 2, 1, 3, 4, 6, 5, 7]
+    Xt, yt = Xt[order], yt[order]
+    model = SimplePatchClassifier(50)
+    opt = torch.optim.SGD(model.parameters(), lr=0.004, momentum=0.5)
+    tx = torch.from_numpy((X - 0.5) / 0.5)[:, None]
+    ty = torch.from_numpy(y).long()
+    ttx = torch.from_numpy((Xt - 0.5) / 0.5)[:, None]
+    losses, frames = [], []
+    for epoch in range(0, 13):
+        if epoch:
+            model.train()
+            perm = torch.randperm(len(tx))
+            tot = 0.0
+            for i in range(0, len(tx), 32):
+                idx = perm[i:i + 32]
+                opt.zero_grad()
+                loss = torch.nn.functional.cross_entropy(model(tx[idx]), ty[idx])
+                loss.backward()
+                opt.step()
+                tot += float(loss.detach()) * len(idx)
+            losses.append(tot / len(tx))
+        model.eval()
+        with torch.no_grad():
+            p = torch.softmax(model(ttx), 1)[:, 1].numpy()
+        w = model.features[0].weight.detach().numpy()[:, 0]
+        fig = plt.figure(figsize=(7.2, 3.6))
+        for j in range(8):
+            ax = fig.add_axes([0.02 + (j % 4) * 0.105, 0.44 - (j // 4) * 0.4, 0.095, 0.3])
+            ax.imshow(Xt[j], cmap="gray", vmin=0, vmax=1)
+            ax.set_xticks([])
+            ax.set_yticks([])
+            ok = (p[j] > 0.5) == bool(yt[j])
+            ax.set_title(f"{'EB' if yt[j] else 'not'}: {p[j]:.2f}", fontsize=8, color=GOOD if ok else WARN)
+        fig.text(0.02, 0.84, "new patches it never saw: P(EB)", fontsize=8.5, color=FG)
+        la = fig.add_axes([0.5, 0.16, 0.22, 0.62])
+        la.plot(range(1, len(losses) + 1), losses, "o-", color=ACCENT, ms=3)
+        la.set_xlim(0.5, 12.5)
+        la.set_ylim(0, 0.75)
+        la.set_xlabel("epoch")
+        la.set_title("loss (lower = fewer mistakes)", fontsize=8.5)
+        for j in range(16):
+            ax = fig.add_axes([0.76 + (j % 4) * 0.055, 0.6 - (j // 4) * 0.13, 0.05, 0.1])
+            ax.imshow(w[j], cmap="RdBu_r", vmin=-0.6, vmax=0.6)
+            ax.set_xticks([])
+            ax.set_yticks([])
+        fig.text(0.76, 0.76, "first-layer filters\n(what it learned to look for)", fontsize=8, color=FG)
+        fig.suptitle(f"Training the CNN: epoch {epoch} of 12", fontsize=11)
+        frames.append(_frame(fig))
+    _save(frames, "training.gif", ms=650, hold_last=4)
+
+
+# ------------------------------------------------------------------------------------------------ U-Net
+def unet():
+    """CNN2 (U-Net): EB box in, mask out; it learns from FIJIDTAcc's masks."""
+    P = 50
+    yy, xx = np.mgrid[:P, :P]
+    rng = np.random.default_rng(1)
+    box = 0.1 + 0.05 * rng.standard_normal((P, P)) + 0.9 * np.exp(-(((xx - 26) / 4.5) ** 2 + ((yy - 24) / 3.6) ** 2))
+    truth = np.hypot((xx - 26) / 4.5, (yy - 24) / 3.6) < 1.2
+    # encoder / decoder blocks: (x, width, height, label)
+    blocks = [(0.04, 0.13, 0.5, "EB box"), (0.22, 0.07, 0.4, "conv 25²"), (0.33, 0.06, 0.28, "conv 12²"),
+              (0.43, 0.05, 0.16, "6²"), (0.52, 0.06, 0.28, "up 12²"), (0.62, 0.07, 0.4, "up 25²"),
+              (0.73, 0.13, 0.5, "mask")]
+    frames = []
+    for k in range(len(blocks) + 2):
+        fig = plt.figure(figsize=(7.2, 3.6))
+        bg = fig.add_axes([0, 0, 1, 1])
+        bg.set_xlim(0, 1)
+        bg.set_ylim(0, 1)
+        bg.axis("off")
+        for j, (x, w, h, lab) in enumerate(blocks):
+            on = j <= k
+            y0 = 0.47 - h / 2
+            if j in (0, len(blocks) - 1):
+                ax = fig.add_axes([x, y0, w, h])
+                ax.imshow(box if j == 0 else (truth if k >= len(blocks) else np.zeros_like(truth)),
+                          cmap="gray" if j == 0 else "Greens", vmin=0, vmax=1)
+                ax.set_xticks([])
+                ax.set_yticks([])
+                if j == 0 and k >= len(blocks) + 1:
+                    ax.contour(truth, levels=[0.5], colors=[ACCENT], linewidths=1.5)
+            else:
+                bg.add_patch(Rectangle((x, y0), w, h, fc=ACCENT if on else "#3a3f4a", ec="#888", alpha=0.85 if on else 1))
+            bg.text(x + w / 2, y0 - 0.03, lab, ha="center", va="top", fontsize=8, color=FG)
+            if j < len(blocks) - 1:
+                nx = blocks[j + 1][0]
+                bg.annotate("", xy=(nx, 0.47), xytext=(x + w, 0.47),
+                            arrowprops=dict(arrowstyle="->", color=FG if j < k else "#555", lw=1))
+        for a_, b_ in ((1, 5), (2, 4)):  # skip connections keep fine detail for the outline
+            xa = blocks[a_][0] + blocks[a_][1] / 2
+            xb = blocks[b_][0] + blocks[b_][1] / 2
+            ya = 0.47 + blocks[a_][2] / 2
+            col = WARN if k >= b_ else "#555"
+            top = 0.47 + blocks[1][2] / 2 + (0.1 if a_ == 1 else 0.05)
+            bg.plot([xa, xa, xb, xb], [ya, top, top, ya], color=col, lw=1, ls="--")
+        bg.text(0.5, 0.82, "skip connections (dashed) carry fine detail across, so the outline stays sharp",
+                ha="center", fontsize=8.5, color=FG)
+        msg = ("output: a mask of the EB; checked against FIJIDTAcc's mask (IoU), then area and circularity "
+               "are measured from it" if k >= len(blocks) else "the image is squeezed to find the EB, then expanded "
+               "back to full size to draw its outline")
+        bg.text(0.5, 0.06, msg, ha="center", fontsize=8.5, color=GOOD if k >= len(blocks) else FG)
+        fig.suptitle("CNN2 (U-Net): from an EB box to its outline", fontsize=11)
+        frames.append(_frame(fig))
+    _save(frames, "unet.gif", ms=700, hold_last=4)
+
+
 if __name__ == "__main__":
-    which = sys.argv[1:] or ["pixel_size", "numerical_aperture", "circularity", "filters", "pipeline", "cnn"]
+    which = sys.argv[1:] or ["pixel_size", "numerical_aperture", "circularity", "filters", "pipeline", "cnn", "slices",
+                             "psf", "training", "unet"]
     for name in which:
         globals()[name]()

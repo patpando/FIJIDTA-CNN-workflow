@@ -39,7 +39,7 @@ HELP: dict[str, tuple[str, str, str | None]] = {
     "weights": (
         "The CNN model (.pth) used by 'Find candidates'.",
         "A CNN1 model file. Use one from Patrick, or train your own with steps 5 and 6; new models are "
-        "saved in the output folder's <code>models/</code> and selected automatically.", "cnn.gif"),
+        "saved in the output folder's <code>models/</code> and selected automatically.", "pipeline.gif"),
     "fiji": (
         "The Fiji launcher, e.g. ImageJ-win64.exe or fiji-windows-x64.exe. FIJIDTAcc runs inside it.",
         "Point this at the Fiji program once. FIJIDTAcc runs in Fiji in the background when you measure; "
@@ -57,8 +57,9 @@ HELP: dict[str, tuple[str, str, str | None]] = {
         "pixel_size.gif"),
     "z_step": (
         "Distance between slices in µm. Used for 3D display and deconvolution.",
-        "The focus step between z-slices. FIJIDTAcc measures each EB on one slice, so its areas do not "
-        "depend on it, but the 3D view and the PSF for deconvolution do.", None),
+        "The microscope records one focal plane at a time; the z step is the distance between them. Each EB is "
+        "sharpest on one slice: mark it there. FIJIDTAcc measures each EB on one slice, so its areas do not depend "
+        "on the z step, but the 3D view and the PSF for deconvolution do.", "slices.gif"),
     "na": (
         "Numerical aperture, printed on the objective (e.g. '40x/1.30 Oil' = NA 1.30). Used for deconvolution.",
         "NA = n · sin θ: the refractive index of the medium (air 1.0, oil 1.515) times the sine of the half "
@@ -76,7 +77,7 @@ HELP: dict[str, tuple[str, str, str | None]] = {
         "more in z than in x/y on a widefield. Deconvolution estimates the image before that blur. The "
         "deconvolved copy is kept <i>next to</i> the raw data: tick <b>Use for CNN + measuring</b> to analyse "
         "it, and compare both results. A z-stack of one small bead (Bead PSF) is the most accurate PSF.",
-        "numerical_aperture.gif"),
+        "psf.gif"),
     "saving": (
         "Big files are only written when ticked; marks, tables and logs are always saved.",
         "Deconvolved stacks are about one channel's size each and can be remade from <code>psf.json</code>. "
@@ -108,7 +109,9 @@ HELP: dict[str, tuple[str, str, str | None]] = {
         "Type a group (use / for subgroups) and add the selected images. <b>Compare groups…</b> shows mean EB "
         "area, % good and more per group, and can group hundreds of images by their file names.", None),
     "view": (
-        "Slice slider, 2D/3D, Reset view, and undo/redo for mark edits (Ctrl+Z / Ctrl+Y).", "", None),
+        "Slice slider, 2D/3D, Reset view, undo/redo (Ctrl+Z / Ctrl+Y), other channels and colors.",
+        "Move through the z-slices with the slider; each EB is sharpest on one of them. <b>3D view</b> shows the "
+        "whole stack; <b>Reset view</b> returns to the flat view on the brightest slice.", "slices.gif"),
     "detect": (
         "Step 2: the CNN suggests where EBs are. Suggestions are not marks until you accept them.",
         "CNN1 looks at the max projection through a 50 × 50 px window that slides over the image and scores "
@@ -126,7 +129,7 @@ HELP: dict[str, tuple[str, str, str | None]] = {
         "Steps 5 and 6: teach the CNN from your reviewed images; every round improves the suggestions.",
         "Add at least 3 reviewed images, then train (30 epochs is a good start, a few minutes on a laptop). "
         "The new model is checked on an image it did not train on and selected for step 2. Next comes CNN2 "
-        "(U-Net), which learns to draw each EB's outline from FIJIDTAcc's masks.", "pipeline.gif"),
+        "(U-Net), which learns to draw each EB's outline from FIJIDTAcc's masks.", "training.gif"),
     "filters": (
         "What the CNN sees: top-hat, difference of Gaussians, CLAHE, Gaussian blur. 'Show filtered' adds them as layers.",
         "These are the filters from your CNN notebooks, in the same order (DoG <i>or</i> top-hat, then CLAHE, then "
@@ -139,7 +142,17 @@ HELP: dict[str, tuple[str, str, str | None]] = {
         "FIJIDTAcc's per-EB boxes (smallStack), context stack (bigStack) and masks (_BW): the U-Net's training data.",
         "When <b>Keep FIJIDTAcc's EB images</b> is ticked, FIJIDTAcc's EB box stack (one slice per EB), the bigger "
         "context stack and the binary masks of each EB are kept. They open here in a second window, mask in green. "
-        "These boxes and masks are the ground truth that CNN2 (U-Net) learns from.", "pipeline.gif"),
+        "These boxes and masks are the ground truth that CNN2 (U-Net) learns from.", "unet.gif"),
+    "channels": (
+        "Show the image's other channels as colored layers. Only DAPI is measured; the others are for looking.",
+        "Each channel opens as its own layer with its own color, mixed additively. Switch one off with its eye icon "
+        "in the layer list. The CNN and FIJIDTAcc always use the DAPI channel set in Settings. Stays on for the "
+        "next images until you click again.", None),
+    "lut": (
+        "Color lookup table for the chosen layer: gray, fire, HiLo, ice, inferno, green, magenta and more.",
+        "A LUT only changes how intensities are shown, never the data. <b>fire</b> and <b>inferno</b> make faint "
+        "differences easy to see; <b>HiLo</b> shows saturated pixels in red and zero in blue (useful before "
+        "measuring). The choice is remembered per channel for this output folder.", None),
     "circularity": (
         "4π · area / perimeter²: 1 for a perfect circle, lower for elongated or irregular shapes.", "", "circularity.gif"),
 }
