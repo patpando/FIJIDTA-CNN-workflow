@@ -516,6 +516,21 @@ def test_help_tooltips_and_explainers(widget, qtbot):
     dlg.close()
 
 
+def test_learn_gallery_has_every_animation(widget):
+    from ebmn.ui.help import EXPLAINERS, LEARN
+
+    gifs = [g for _t, g, _c in LEARN]
+    assert sorted(gifs) == sorted(p.name for p in EXPLAINERS.glob("*.gif"))  # every animation, once
+    win = widget.open_learn()
+    assert win.topics.count() == len(LEARN) and win.movie is not None and win.movie.isValid()
+    assert "Fluorescence" in win.caption.text() and not win.prev_btn.isEnabled()
+    win.next_btn.click()
+    assert win.topics.currentRow() == 1 and "pixel size" in win.caption.text()
+    win.show_topic(len(LEARN) - 1)
+    assert "U-Net" in win.caption.text() and not win.next_btn.isEnabled()
+    win.close()
+
+
 def test_filters_preview_and_training_settings(widget, marked_stack):
     from ebmn.config import load_config
 

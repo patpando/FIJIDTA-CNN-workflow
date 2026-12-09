@@ -30,7 +30,7 @@ from ..workspace import Workspace
 from ..config import CONFIG_DIR, DEFAULTS, PARTS, choices, compose
 from ..groups import Groups
 from . import convert
-from .help import HelpDialog, tooltip
+from .help import HelpDialog, LearnWindow, tooltip
 
 MARKS = "EB marks"
 CANDIDATES = "CNN candidates"
@@ -154,6 +154,10 @@ class EBMNWidget(QWidget):
         outer.addWidget(scroll)
         self.setMinimumWidth(PANEL_WIDTH)
         lay = QVBoxLayout(inner)
+        self.learn_btn = QPushButton("Learn: how it works (animations)…")
+        self.learn_btn.setToolTip(tooltip("learn"))
+        self.learn_btn.clicked.connect(self.open_learn)
+        lay.addWidget(self.learn_btn)
 
         # --- settings
         box = self._box("Settings", "body")
@@ -458,6 +462,20 @@ class EBMNWidget(QWidget):
         box = QGroupBox(title)
         box.setToolTip(tooltip(key))
         return box
+
+    def open_learn(self, topic: int = 0):
+        """The gallery of every explainer animation."""
+        win = LearnWindow(self)
+        try:  # match napari's theme, as the Compare window does
+            from napari.qt import get_stylesheet
+
+            win.setStyleSheet(get_stylesheet(str(self.viewer.theme)))
+        except Exception:  # noqa: BLE001
+            pass
+        win.show_topic(topic)
+        win.show()
+        self._learn_window = win
+        return win
 
     def show_help(self, key: str, title: str):
         dlg = HelpDialog(key, title, self)

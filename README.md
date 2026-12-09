@@ -17,7 +17,7 @@ its numbers never change.
 **Contents:** [Install](#install-once) · [Start a session](#start-a-session) ·
 [Analyze an image](#analyze-each-image) · [Train the CNN](#train-the-cnn) ·
 [Groups](#groups-strains-conditions-working-sets) · [Hundreds of images](#hundreds-of-images) ·
-[Background: pixel size, NA, PSF, CNN](#background-pixel-size-numerical-aperture-and-the-cnn) ·
+[Learn: how it works (animations)](#learn-how-it-works) ·
 [Outputs](#where-outputs-are-saved) · [Tips](#tips) · [Troubleshooting](#troubleshooting) ·
 [Command line](#command-line) · [For developers](#for-developers)
 
@@ -73,7 +73,7 @@ output folders are separate, so updating never touches results.
    file ("known: 0.1705 µm (from the file)"), or "unknown: set" when the file has none; click
    *set* to enter it. **Objective NA** and **Immersion** come from the objective barrel (e.g.
    "40x/1.30 Oil"); nothing is guessed from the magnification. FIJIDTAcc needs the pixel size;
-   only deconvolution needs NA. See [Background](#background-pixel-size-numerical-aperture-and-the-cnn).
+   only deconvolution needs NA. See [Learn](#learn-how-it-works).
 5. **Data folder:** pick the folder with your stacks (subfolders included). The originals are read
    where they are and never changed. Outputs go to **Save outputs in** (default `ebmn_output`
    inside the data folder; pick your own Documents to keep them private).
@@ -153,87 +153,60 @@ rule, so images added later are grouped the same way.
   window respond instantly; re-reading all results takes about half a second.
 
 
-## Background: pixel size, numerical aperture and the CNN
+## Learn: how it works
 
-These animations are also in the app (click ⓘ next to *Pixel size*, *Objective NA* or *Find
-candidates*). They are made by `scripts/make_explainers.py` from formulas and synthetic images.
+Twelve short animations, in reading order. The same ones are in the app: **Learn: how it works**
+at the top of the panel, or the ⓘ next to each setting. They are drawn from formulas, synthetic
+images and the app's own code (PSF, Richardson-Lucy, the CNN) by `scripts/make_explainers.py`;
+captions live in `ebmn/ui/help.py` (`LEARN`).
 
-**Slices.** A z-stack is a series of focal planes, one z step apart. Each EB is sharpest on one
-slice; mark it there.
+<table>
+<tr>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/fluorescence.gif" width="400" alt="Fluorescence and DAPI"><br><b>1. Fluorescence and DAPI.</b> DAPI sits in AT-rich DNA, absorbs UV (~358 nm) and emits blue (~461 nm); a dichroic mirror and filters send only that blue light to the camera, so DNA glows on a dark background.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/magnification.gif" width="400" alt="Magnification sets the pixel size"><br><b>2. Magnification sets the pixel size.</b> pixel size = camera pixel / magnification. More magnification: more pixels per EB, smaller field of view. Nyquist: pixels about 2.3x smaller than the resolution keep every detail.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/pixel_size.gif" width="400" alt="Pixel size and area"><br><b>3. Pixel size and area.</b> Area is counted in pixels and converted with the pixel size squared, so a wrong pixel size scales every area.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/numerical_aperture.gif" width="400" alt="Numerical aperture"><br><b>4. Numerical aperture.</b> A wider front lens collects light at steeper angles (higher NA), so the blur spot is smaller (0.61·λ/NA). Oil lets NA go above 1.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/slices.gif" width="400" alt="Slices (z-stack)"><br><b>5. Slices (z-stack).</b> A stack is many focal planes. FIJIDTAcc finds each EB's brightest slice and measures there.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/psf.gif" width="400" alt="PSF and deconvolution"><br><b>6. PSF and deconvolution.</b> Each point blurs in an hourglass shape above and below focus. Deconvolution puts light back where it came from; it is an extra copy, raw stays the default.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/filters.gif" width="400" alt="Filters the CNN sees"><br><b>7. Filters the CNN sees.</b> Background subtraction (top-hat or difference of Gaussians), CLAHE and a light blur make EBs stand out before the CNN looks.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/cnn.gif" width="400" alt="CNN1: finding EBs"><br><b>8. CNN1: finding EBs.</b> A 50 px window slides over the image; the CNN scores each position, and the peaks become suggestions.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/training.gif" width="400" alt="Training on your review"><br><b>9. Training on your review.</b> Kept marks are label 1, deleted suggestions label 0. Each epoch the loss drops and accuracy rises; then the new model scores whole images.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/circularity.gif" width="400" alt="Circularity"><br><b>10. Circularity.</b> 4π·area/perimeter²: 1 for a circle, lower for elongated, star-shaped, granulated or merged objects. FIJIDTAcc's default minimum is 0.5 and Watershed splits EBs from touching nuclei.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/pipeline.gif" width="400" alt="CNN1 to FIJIDTAcc to CNN2"><br><b>11. CNN1 to FIJIDTAcc to CNN2.</b> CNN1 finds EBs, FIJIDTAcc measures them and saves EB boxes and masks, CNN2 learns to draw the masks.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/unet.gif" width="400" alt="CNN2 (U-Net) as dots"><br><b>12. CNN2 (U-Net) as dots.</b> Every dot is a pixel or neuron: weighted sums with ReLU going down and back up, then a sigmoid gives each pixel a probability of being EB.</td>
+</tr>
+</table>
 
-![Slices](ebmn/ui/explainers/slices.gif)
+Thesis figures from the [FIJIDTA README](https://github.com/patpando/FIJIDTA), Appendix A:
 
-**Pixel size.** FIJIDTAcc's areas are *number of pixels × pixel width²*. With a wrong or missing
-pixel size every area is wrong; with coarse pixels a small EB's outline is counted roughly.
+<img width="400" alt="Appendix A Figure 1 from the FIJIDTA README: light path, numerical aperture and Airy disks" src="https://github.com/user-attachments/assets/4f2b460f-ad0e-4e8e-ba03-3bae61908a0e" /> <img width="400" alt="Appendix A Figure 2 from the FIJIDTA README: a circle captured on a grid of 0.17 µm pixels" src="https://github.com/user-attachments/assets/3bec9233-4a7f-43c9-b1f9-9715488d1aac" />
 
-![Pixel size and measured area](ebmn/ui/explainers/pixel_size.gif)
+*Figure 1: light path of a widefield fluorescence microscope, NA, Airy disks for low and high NA,
+and the Rayleigh criterion. Figure 2: a circle of radius 1.02 µm (area 3.27 µm²) captured on
+0.17 µm pixels measures 3.58 µm².*
 
-<img width="420" alt="Appendix A Figure 2 from the FIJIDTA README: a circle captured on a grid of 0.17 µm pixels" src="https://github.com/user-attachments/assets/3bec9233-4a7f-43c9-b1f9-9715488d1aac" />
+A few numbers worth knowing:
 
-*From the [FIJIDTA README](https://github.com/patpando/FIJIDTA), Appendix A Figure 2: a circle of
-radius 1.02 µm (area 3.27 µm²) captured on 0.17 µm pixels measures 3.58 µm².*
-
-**Circularity.** FIJIDTAcc also reports how round each EB is: 4π · area / perimeter², 1 for a
-perfect circle, lower for elongated, lobed or touching EBs.
-
-![Circularity](ebmn/ui/explainers/circularity.gif)
-
-**Numerical aperture (NA).** NA = n · sin θ: the refractive index between objective and slide
-(air 1.0, oil 1.515) times the sine of the half angle of the light cone the objective collects.
-A wider front lens at the same focal distance catches a wider cone of the (blue) DAPI light;
-oil lets the steepest rays in instead of bending them away.
-A higher NA blurs each point less: resolution ≈ 0.61 · λ / NA, about 0.22 µm for DAPI at NA 1.3.
-It is printed on the objective barrel ("40x/1.30 Oil").
-
-![Numerical aperture and the Airy disk](ebmn/ui/explainers/numerical_aperture.gif)
-
-<img width="420" alt="Appendix A Figure 1 from the FIJIDTA README: light path, numerical aperture and Airy disks" src="https://github.com/user-attachments/assets/4f2b460f-ad0e-4e8e-ba03-3bae61908a0e" />
-
-*From the [FIJIDTA README](https://github.com/patpando/FIJIDTA), Appendix A Figure 1: light path
-of a widefield fluorescence microscope, NA, Airy disks for low and high NA, and the Rayleigh
-criterion.*
-
-**Point spread function (PSF) and deconvolution.** The PSF is how the microscope spreads one point
-of light in x, y and z: an hourglass, about 3× longer in z than wide on a widefield. Every image
-is the true sample blurred by it. Deconvolution (optional, below) estimates the image before that
-blur, using NA, immersion and emission wavelength, or a z-stack of one bead. The animation uses
-the app's own PSF and Richardson-Lucy code.
-
-![PSF and deconvolution](ebmn/ui/explainers/psf.gif)
-
-**Filters.** Before the CNN looks, the max projection goes through the filters from the CNN
-notebooks: top-hat (or difference of Gaussians) removes the macronucleus and uneven background,
-CLAHE boosts local contrast, a small Gaussian blur smooths noise. The **Filters** box in the app
-shows each step as a layer, adds look-only filters (median, Laplacian of Gaussian for round
-spots), and can train the next CNN with your settings (a model always keeps the filters it was
-trained with).
-
-![Filters step by step](ebmn/ui/explainers/filters.gif)
-
-**The CNN (CNN1).** A 50 × 50 px window slides over the preprocessed max projection, 5 px at a
-time, and a small convolutional network scores each position for "EB or not". Overlapping hits are
-merged into one point per EB (non-maximum suppression); those are the candidates you review.
-
-![How CNN1 finds candidates](ebmn/ui/explainers/cnn.gif)
-
-**Training.** The CNN learns from examples: reviewed EBs and suggestions you deleted. Each epoch
-it sees every example once and adjusts its filters to make fewer mistakes. The animation is a real
-(tiny) training run of the app's CNN on synthetic patches.
-
-![Training the CNN](ebmn/ui/explainers/training.gif)
-
-**From CNN1 to CNN2.** CNN1 finds EBs; FIJIDTAcc measures the ones you reviewed and, with **Keep
-FIJIDTAcc's EB images** ticked, keeps a box around each EB (`smallStack`), a bigger context stack
-(`bigStack`) and each EB's binary mask (`_BW`). **Show EB boxes, stacks and masks** opens them in
-a second window. Those boxes and masks are the ground truth CNN2 (a U-Net, next stage) learns from,
-so it can draw each EB's outline itself and be checked against FIJIDTAcc.
-
-![From CNN1 to CNN2](ebmn/ui/explainers/pipeline.gif)
-
-A U-Net squeezes the EB box down to find the EB, then expands it back to full size to draw the
-outline; skip connections carry the fine detail across.
-
-![CNN2 (U-Net)](ebmn/ui/explainers/unet.gif)
+- **NA** = n · sin θ, printed on the objective ("40x/1.30 Oil"). Resolution ≈ 0.61 · λ / NA, about
+  0.22 µm for DAPI (λ ≈ 461 nm) at NA 1.3.
+- **Pixel size** = camera pixel / magnification, e.g. 6.5 µm / 40 = 0.16 µm. Read it from the
+  file or set it under Image info; it is never guessed.
+- **PSF**: on a widefield the blur is about 3× longer in z than wide. Deconvolution is an optional
+  extra copy; raw stays what FIJIDTAcc measures by default.
+- **Circularity** = 4π · area / perimeter². FIJIDTAcc's default minimum for a good EB is 0.5.
+- **CNN1** scores 50 × 50 px windows every 5 px of the filtered max projection and keeps one point
+  per EB (non-maximum suppression). **CNN2** (U-Net, next stage) learns EB masks from FIJIDTAcc's
+  `smallStack` boxes and `_BW` masks (**Show EB boxes, stacks and masks** in the app).
 
 ## Big data: SharePoint, network drives, OME-Zarr
 

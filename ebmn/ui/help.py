@@ -1,8 +1,9 @@
 """Short explanations for every part of the app: hover tooltips and ⓘ help windows.
 
-``HELP[key] = (tooltip, longer text, animation or None)``. The animations are made by
-``scripts/make_explainers.py`` and live in ``ebmn/ui/explainers/``. Thesis figures are linked
-from the FIJIDTA README (not copied).
+``HELP[key] = (tooltip, longer text, animation or None)``. ``LEARN`` is the ordered gallery of every
+animation with a one-line caption (the app's Learn window and the README's "Learn" section). The
+animations are made by ``scripts/make_explainers.py`` and live in ``ebmn/ui/explainers/``. Thesis
+figures are linked from the FIJIDTA README (not copied).
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ from pathlib import Path
 
 from qtpy.QtCore import QSize, Qt
 from qtpy.QtGui import QMovie
-from qtpy.QtWidgets import QDialog, QLabel, QPushButton, QVBoxLayout
+from qtpy.QtWidgets import QDialog, QHBoxLayout, QLabel, QListWidget, QPushButton, QVBoxLayout
 
 EXPLAINERS = Path(__file__).resolve().parent / "explainers"
 FIJIDTA = "https://github.com/patpando/FIJIDTA"
@@ -26,7 +27,8 @@ HELP: dict[str, tuple[str, str, str | None]] = {
     "objective": (
         "Magnification (40x or 63x). Recorded with your results; NA and pixel size are set under Image info.",
         "The magnification is saved with your outputs. The objective's NA and the camera's pixel size differ "
-        "between microscopes, so they are never guessed from it: see <b>Image info</b>.", None),
+        "between microscopes, so they are never guessed from it: see <b>Image info</b>. The animation shows how "
+        "magnification sets the pixel size with a 6.5 µm camera pixel.", "magnification.gif"),
     "microscope": (
         "Widefield or confocal: changes the PSF model used for deconvolution and the detector's saturation value.",
         "<b>Widefield</b>: the whole field is lit and each point blurs above and below focus (emission PSF only). "
@@ -35,7 +37,7 @@ HELP: dict[str, tuple[str, str, str | None]] = {
     "channel": (
         "Which channel holds DAPI (1-based, as in Fiji). Only this channel is loaded.",
         "The app reads only the DAPI channel from each stack, which keeps big files fast. Lee lab stacks use "
-        "channel 2. If the image looks black or shows the wrong stain, change this number.", None),
+        "channel 2. If the image looks black or shows the wrong stain, change this number.", "fluorescence.gif"),
     "weights": (
         "The CNN model (.pth) used by 'Find candidates'.",
         "A CNN1 model file. Use one from Patrick, or train your own with steps 5 and 6; new models are "
@@ -153,9 +155,49 @@ HELP: dict[str, tuple[str, str, str | None]] = {
         "A LUT only changes how intensities are shown, never the data. <b>fire</b> and <b>inferno</b> make faint "
         "differences easy to see; <b>HiLo</b> shows saturated pixels in red and zero in blue (useful before "
         "measuring). The choice is remembered per channel for this output folder.", None),
+    "learn": (
+        "Short animations: fluorescence, pixel size, NA, slices, PSF, filters, CNNs, training, circularity, U-Net.",
+        "", None),
     "circularity": (
         "4π · area / perimeter²: 1 for a perfect circle, lower for elongated or irregular shapes.", "", "circularity.gif"),
 }
+
+
+# The Learn gallery, in reading order: (title, animation, one-line caption).
+LEARN: list[tuple[str, str, str]] = [
+    ("Fluorescence and DAPI", "fluorescence.gif",
+     "DAPI sits in AT-rich DNA, absorbs UV (~358 nm) and emits blue (~461 nm); a dichroic mirror and filters "
+     "send only that blue light to the camera, so DNA glows on a dark background."),
+    ("Magnification sets the pixel size", "magnification.gif",
+     "pixel size = camera pixel / magnification. More magnification: more pixels per EB, smaller field of view. "
+     "Nyquist: pixels about 2.3x smaller than the resolution keep every detail."),
+    ("Pixel size and area", "pixel_size.gif",
+     "Area is counted in pixels and converted with the pixel size squared, so a wrong pixel size scales every area."),
+    ("Numerical aperture", "numerical_aperture.gif",
+     "A wider front lens collects light at steeper angles (higher NA), so the blur spot is smaller "
+     "(0.61·λ/NA). Oil lets NA go above 1."),
+    ("Slices (z-stack)", "slices.gif",
+     "A stack is many focal planes. FIJIDTAcc finds each EB's brightest slice and measures there."),
+    ("PSF and deconvolution", "psf.gif",
+     "Each point blurs in an hourglass shape above and below focus. Deconvolution puts light back where it came "
+     "from; it is an extra copy, raw stays the default."),
+    ("Filters the CNN sees", "filters.gif",
+     "Background subtraction (top-hat or difference of Gaussians), CLAHE and a light blur make EBs stand out "
+     "before the CNN looks."),
+    ("CNN1: finding EBs", "cnn.gif",
+     "A 50 px window slides over the image; the CNN scores each position, and the peaks become suggestions."),
+    ("Training on your review", "training.gif",
+     "Kept marks are label 1, deleted suggestions label 0. Each epoch the loss drops and accuracy rises; "
+     "then the new model scores whole images."),
+    ("Circularity", "circularity.gif",
+     "4π·area/perimeter²: 1 for a circle, lower for elongated, star-shaped, granulated or merged objects. "
+     "FIJIDTAcc's default minimum is 0.5 and Watershed splits EBs from touching nuclei."),
+    ("CNN1 to FIJIDTAcc to CNN2", "pipeline.gif",
+     "CNN1 finds EBs, FIJIDTAcc measures them and saves EB boxes and masks, CNN2 learns to draw the masks."),
+    ("CNN2 (U-Net) as dots", "unet.gif",
+     "Every dot is a pixel or neuron: weighted sums with ReLU going down and back up, then a sigmoid gives "
+     "each pixel a probability of being EB."),
+]
 
 
 def tooltip(key: str) -> str:
@@ -185,8 +227,7 @@ class HelpDialog(QDialog):
         g = gif_path(key)
         if g is not None:
             anim = QLabel()
-            self.movie = QMovie(str(g))
-            self.movie.setScaledSize(QSize(720, 360))
+            self.movie = _movie(g)
             anim.setMovie(self.movie)
             lay.addWidget(anim)
             self.movie.start()
@@ -194,3 +235,73 @@ class HelpDialog(QDialog):
         close.clicked.connect(self.accept)
         lay.addWidget(close)
         self.resize(760, 520 if g is not None else 200)
+
+
+def _movie(path: Path, width: int = 720) -> QMovie:
+    """A looping animation scaled to ``width`` with its own aspect ratio."""
+    movie = QMovie(str(path))
+    movie.jumpToFrame(0)
+    size = movie.currentImage().size()
+    if size.width() > 0:
+        movie.setScaledSize(QSize(width, round(width * size.height() / size.width())))
+    return movie
+
+
+class LearnWindow(QDialog):
+    """Every explainer animation in one place, in reading order, with a short caption."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Learn: how it works")
+        lay = QHBoxLayout(self)
+        self.topics = QListWidget()
+        self.topics.setMaximumWidth(220)
+        for i, (title, _gif, _cap) in enumerate(LEARN, 1):
+            self.topics.addItem(f"{i}. {title}")
+        lay.addWidget(self.topics)
+        right = QVBoxLayout()
+        self.anim = QLabel()
+        self.anim.setMinimumSize(720, 400)
+        self.anim.setAlignment(Qt.AlignCenter)
+        self.caption = QLabel()
+        self.caption.setWordWrap(True)
+        self.caption.setTextFormat(Qt.RichText)
+        self.caption.setOpenExternalLinks(True)
+        right.addWidget(self.anim)
+        right.addWidget(self.caption)
+        row = QHBoxLayout()
+        self.prev_btn = QPushButton("◀ Previous")
+        self.next_btn = QPushButton("Next ▶")
+        close = QPushButton("Close")
+        self.prev_btn.clicked.connect(lambda: self.show_topic(self.topics.currentRow() - 1))
+        self.next_btn.clicked.connect(lambda: self.show_topic(self.topics.currentRow() + 1))
+        close.clicked.connect(self.accept)
+        row.addWidget(self.prev_btn)
+        row.addWidget(self.next_btn)
+        row.addStretch(1)
+        row.addWidget(close)
+        right.addLayout(row)
+        lay.addLayout(right, 1)
+        self.movie = None
+        self.topics.currentRowChanged.connect(self._load)
+        self.show_topic(0)
+        self.resize(980, 560)
+
+    def show_topic(self, i: int):
+        self.topics.setCurrentRow(max(0, min(i, len(LEARN) - 1)))
+
+    def _load(self, i: int):
+        if i < 0:
+            return
+        title, gif, cap = LEARN[i]
+        if self.movie is not None:
+            self.movie.stop()
+        path = EXPLAINERS / gif
+        self.movie = _movie(path) if path.exists() else None
+        self.anim.setMovie(self.movie) if self.movie else self.anim.setText("(animation missing)")
+        if self.movie:
+            self.movie.start()
+        more = (f" Thesis figures: {THESIS_FIGS}." if gif in ("numerical_aperture.gif", "pixel_size.gif") else "")
+        self.caption.setText(f"<b>{title}</b><br>{cap}{more}")
+        self.prev_btn.setEnabled(i > 0)
+        self.next_btn.setEnabled(i < len(LEARN) - 1)
