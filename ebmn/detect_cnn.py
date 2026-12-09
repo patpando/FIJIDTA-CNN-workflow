@@ -94,8 +94,12 @@ def nms(boxes: np.ndarray, scores: np.ndarray, iou_threshold: float) -> list[int
 
 
 @torch.no_grad()
-def detect_image(model: nn.Module, image_2d: np.ndarray, cfg: dict[str, Any], device: str = "cpu") -> pd.DataFrame:
-    """Run the classifier over one preprocessed uint8 image. Returns centres and scores."""
+def detect_image(model: nn.Module, image_2d: np.ndarray, cfg: dict[str, Any], device: str = "cpu",
+                 progress=None) -> pd.DataFrame:
+    """Run the classifier over one preprocessed uint8 image. Returns centres and scores.
+
+    ``progress(done, total)`` is called after each batch of windows (see :mod:`ebmn.jobs`).
+    """
     d = cfg["detect"]
     patch, stride = int(d["patch_size"]), int(d["stride"])
     patches, coords = sliding_windows(image_2d, patch, stride)
@@ -106,8 +110,11 @@ def detect_image(model: nn.Module, image_2d: np.ndarray, cfg: dict[str, Any], de
     t = (torch.from_numpy(patches).float().unsqueeze(1) / 255.0 - 0.5) / 0.5
     scores = []
     bs = int(d.get("batch_size", 256))
-    for i in range(0, len(t), bs):
-        scores.append(torch.softmax(model(t[i:i + bs].to(device)), dim=1)[:, 1].cpu().numpy())
+    with torch.no_grad():
+        for i in range(0, len(t), bs):
+            scores.append(torch.softmax(model(t[i:i + bs].to(device)), dim=1)[:, 1].cpu().numpy())
+            if progress is not None:
+                progress(min(i + bs, len(t)), len(t))
     scores = np.concatenate(scores)
     sel = np.where(scores > float(d["threshold"]))[0]
     if sel.size == 0:

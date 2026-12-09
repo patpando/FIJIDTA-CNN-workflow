@@ -11,11 +11,11 @@ output, one subfolder per image, so a run can be resumed, shared or zipped::
         marks.csv                  reviewed marks (ebmn-points v1)  <- the source of truth
         marks_rois.zip             the same marks as a Fiji ROI Manager zip
         candidates.csv             last CNN suggestions, with the weights that made them
-        fijidtacc/                 everything FIJIDTAcc wrote for this image
+        fijidtacc/                 FIJIDTAcc's tables and logs (its EB images only with "Keep FIJIDTAcc's EB images")
         results.csv                FIJIDTAcc table (copy of the one in fijidtacc/)
-        dapi_deconvolved.tif       deconvolved DAPI channel (only if you deconvolved; see ebmn.psf)
-        psf.tif, psf.json          the PSF used for it and its settings
-        fijidtacc_deconvolved/     FIJIDTAcc run on the deconvolved data, results_deconvolved.csv
+        psf.json                   deconvolution settings, if you deconvolved (see ebmn.psf)
+        dapi_deconvolved.tif, psf.tif   the deconvolved DAPI and its PSF, only with "Keep deconvolved stacks"
+        results_deconvolved.csv    FIJIDTAcc on the deconvolved data, logs in fijidtacc_deconvolved/
       results/all_results.csv      every image's FIJIDTAcc rows, with ``image_id`` and ``data`` (raw/deconvolved)
       results/summary.csv          per image and data: EBs measured, G/B/S, mean area and intensity
       training/training_set.csv    reviewed marks + deleted suggestions for ebmn train
@@ -164,16 +164,25 @@ class Workspace:
     def deconvolved_path(self, image_path) -> Path:
         return self.root / "images" / self.image_id(image_path) / "dapi_deconvolved.tif"
 
-    def save_deconvolved(self, image_path, decon, psf, settings: dict, pixel_um: float, z_um: float) -> Path:
+    def save_deconvolved(self, image_path, decon, psf, settings: dict, pixel_um: float, z_um: float,
+                         keep_stack: bool = False, dtype="uint16") -> Path | None:
+        """Record a deconvolution: always ``psf.json`` (a few hundred bytes, enough to redo it);
+        the deconvolved stack (in the camera's integer type) and ``psf.tif`` only if ``keep_stack``."""
         import tifffile
 
+        from .psf import to_camera_dtype
+
         d = self.image_dir(image_path)
+        (d / "psf.json").write_text(json.dumps({**settings, "pixel_um": pixel_um, "z_um": z_um,
+                                                "psf_shape": list(psf.shape), "kept_stack": keep_stack,
+                                                "created": _now()}, indent=2))
+        if not keep_stack:
+            return None
         res = (1 / pixel_um, 1 / pixel_um)
         meta = {"axes": "ZYX", "spacing": z_um, "unit": "micron"}
-        tifffile.imwrite(d / "dapi_deconvolved.tif", decon.astype("float32"), imagej=True, resolution=res, metadata=meta)
+        tifffile.imwrite(d / "dapi_deconvolved.tif", to_camera_dtype(decon, dtype), imagej=True,
+                         resolution=res, metadata=meta)
         tifffile.imwrite(d / "psf.tif", psf.astype("float32"), imagej=True, resolution=res, metadata=meta)
-        (d / "psf.json").write_text(json.dumps({**settings, "pixel_um": pixel_um, "z_um": z_um,
-                                                "psf_shape": list(psf.shape), "created": _now()}, indent=2))
         return d / "dapi_deconvolved.tif"
 
     def load_deconvolved(self, image_path):

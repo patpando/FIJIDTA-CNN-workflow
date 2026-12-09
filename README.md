@@ -101,6 +101,14 @@ ebmn_output/
   exports/                     zips from "Package outputs"
 ```
 
+By default only small files are written: marks, ROIs, candidates, result tables and logs. Two
+switches in the *Saving* box add the big ones: **Keep deconvolved stacks** (otherwise the
+deconvolution is kept in memory and redone if you reopen the image) and **Keep FIJIDTAcc's EB
+images** (the per-EB TIFFs FIJIDTAcc makes; needed later for U-Net training).
+
+Long steps (deconvolution, CNN, FIJIDTAcc, training) show a blue bar at the top of the panel with
+progress, elapsed time and **Cancel**. Cancel stops the step (and Fiji) and saves nothing from it.
+
 **Package outputs (.zip)** (or `ebmn package ebmn_output`) zips the workspace for sharing or the
 thesis archive: no raw stacks, and no `.pth` unless you add `--weights`.
 

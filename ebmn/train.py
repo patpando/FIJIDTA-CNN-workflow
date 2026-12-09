@@ -163,7 +163,7 @@ def to_tensor(patches: np.ndarray) -> torch.Tensor:
 # --------------------------------------------------------------------------- training
 def train(table: pd.DataFrame, cfg: dict[str, Any], out: str | Path, epochs: int = 30, lr: float = 1e-3,
           batch_size: int = 64, seed: int = 0, val_images: list[str] | None = None, device: str = "cpu",
-          log=print) -> dict[str, Any]:
+          log=print, progress=None) -> dict[str, Any]:
     """Train a new CNN on the training table and save it (with its settings) to ``out``.
 
     Patches are re-sampled every epoch. ``val_images`` (image names) are held out to measure
@@ -210,6 +210,8 @@ def train(table: pd.DataFrame, cfg: dict[str, Any], out: str | Path, epochs: int
         sched.step()
         history.append({"epoch": epoch + 1, "loss": total / len(y), "patches": len(y), "positives": n_pos})
         log(f"epoch {epoch + 1}/{epochs}  loss {total / len(y):.4f}  ({len(y)} patches, {n_pos} EB)")
+        if progress is not None:
+            progress(epoch + 1, epochs)  # may raise jobs.Cancelled: nothing is saved then
 
     model.eval()
     settings = {"preprocess": cfg["preprocess"], "detect": {k: cfg["detect"][k] for k in ("patch_size", "z_projection", "scaling")},
