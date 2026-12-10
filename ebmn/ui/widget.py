@@ -440,6 +440,13 @@ class EBMNWidget(QWidget):
         row = QHBoxLayout()
         self.explain_btn = self._button(row, "Explain selected EB", self.explain_selected)
         self.gallery_btn = self._button(row, "EB gallery", self.show_gallery)
+        self.gallery_context = QComboBox()
+        for label, um in (("EB box", 0.0), ("20 µm", 20.0), ("50 µm", 50.0)):
+            self.gallery_context.addItem(label, um)
+        self.gallery_context.setToolTip("How much around each EB the gallery shows. Bigger boxes show neighbours "
+                                        "(macronucleus, other EBs); FIJIDTAcc's EB box is dashed.")
+        self.gallery_context.currentIndexChanged.connect(self._gallery_context_changed)
+        row.addWidget(self.gallery_context)
         row.addWidget(self._info("explain", "Pictures from your own data"))
         lay.addLayout(row)
         self.table.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
@@ -669,6 +676,10 @@ class EBMNWidget(QWidget):
             self.f_for_training.setChecked(bool(self.ws.settings["filters"].get("for_training")))
             self.f_for_training.blockSignals(False)
         saving = self.ws.settings.get("saving", {})
+        k = self.gallery_context.findData(float(self.ws.settings.get("gallery_context_um", 0.0) or 0.0))
+        self.gallery_context.blockSignals(True)
+        self.gallery_context.setCurrentIndex(max(k, 0))
+        self.gallery_context.blockSignals(False)
         for c, key, default in ((self.keep_decon, "deconvolved_stacks", False),
                                 (self.keep_fiji_images, "fijidtacc_images", False),
                                 (self.make_gallery, "gallery", True), (self.explain_all, "explain_all", False),
@@ -1269,9 +1280,43 @@ class EBMNWidget(QWidget):
         self._start_job(f"Drawing EB #{int(r['Mark'])}", run, done, indeterminate=True)
         return dst
 
+    def _gallery_context_changed(self, *_):
+        if self.ws is not None:
+            self.ws.save_settings(gallery_context_um=self.gallery_context.currentData())
+
+    def context_um(self) -> float | None:
+        return self.gallery_context.currentData() or None
+
     def show_gallery(self):
-        """Every measured EB of this image as tiles, largest first, with FIJIDTAcc's outline and area."""
+        """Measured: every EB as tiles, largest first, with FIJIDTAcc's outline and area. Not measured
+        yet: every mark on its slice, for review."""
+        if self.results.empty:
+            return self.marks_gallery()
         return self.make_eb_pictures(every_eb=False)
+
+    def marks_gallery(self):
+        """Every mark as a tile on its own slice (with context if chosen), to review them side by side."""
+        if self.path is None or self.dapi is None:
+            return self._say("Open a stack first.")
+        marks = self.marks()
+        if marks.empty:
+            return self._say("No marks yet.")
+        px = self.calib.get("pixel_um", (None,))[0]
+        if px is None:
+            return self._say("Pixel size is unknown: set it under Image info first.")
+        from .. import explain
+
+        out = (self.ws.image_dir(self.path) if self._ensure_workspace() is not None else
+               Path(tempfile.mkdtemp(prefix="ebmn_explain_"))) / "explain" / "marks_gallery.png"
+        dapi, cfg, ctx, title = self.dapi, self._explain_cfg(), self.context_um(), self.path.stem
+
+        def run(progress):
+            return explain.marks_gallery(dapi, marks, float(px), out, cfg, title, ctx)
+
+        self._start_job("Drawing the marks", run, lambda p: self._media(
+            p, f"Marks: {title}", "Every mark on its slice, for review. Measure to see FIJIDTAcc's outlines."),
+            indeterminate=True)
+        return out
 
     def make_eb_pictures(self, every_eb: bool = False):
         inputs = self._explain_inputs()
@@ -1284,9 +1329,10 @@ class EBMNWidget(QWidget):
         suffix = "_deconvolved" if self.result_variant == "deconvolved" else ""
         dst = out / f"eb_gallery{suffix}.png"
         title = self.path.stem
+        ctx = self.context_um()
 
         def run(progress):
-            explain.gallery({None: dapi}, table, px, dst, cfg, title=title, z_um=z_um)
+            explain.gallery({None: dapi}, table, px, dst, cfg, title=title, z_um=z_um, context_um=ctx)
             if every_eb:
                 for i, (_, r) in enumerate(table.iterrows()):
                     progress(i, len(table))
@@ -1502,7 +1548,7 @@ class EBMNWidget(QWidget):
     def _lock(self, busy: bool):
         """While a long step runs, steps that would clash with it are greyed out."""
         for w in (self.detect_btn, self.measure_btn, self.train_btn, self.decon_btn, self.add_train_btn,
-                  self.open_btn, self.image_list, self.batch_detect_btn, self.batch_measure_btn, self.channel, self.explain_btn, self.gallery_btn,
+                  self.open_btn, self.image_list, self.batch_detect_btn, self.batch_measure_btn, self.channel, self.explain_btn, self.gallery_btn, self.gallery_context,
                   *self.part_boxes.values()):
             w.setEnabled(not busy)
 

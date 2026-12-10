@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import matplotlib
+import matplotlib.lines  # noqa: F401
+import matplotlib.patches  # noqa: F401
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
@@ -192,64 +194,237 @@ def _outline(ax, mask, color, lw=1.4):
         ax.contour(mask.astype(float), levels=[0.5], colors=[color], linewidths=lw)
 
 
+def _tile(dapi, row: pd.Series, pixel_um: float, cfg, z_um, context_um: float | None):
+    """(image, mask or None, box half-size in tile px) for one measured EB, optionally in a bigger context box."""
+    v = eb_view(dapi, row, pixel_um, cfg, z_um)
+    if not context_um or context_um <= _settings(cfg)["box_um"]:
+        return v, v.box, v.mask, None
+    half_c = int(round(context_um / pixel_um / 2))
+    half = v.box.shape[0] // 2
+    cx, cy = int(float(row["Center X"])), int(float(row["Center Y"]))
+    img = _box_at(dapi[min(max(v.slice - 1, 0), dapi.shape[0] - 1)], cx, cy, half_c)
+    mask = np.zeros(img.shape, bool)
+    o = half_c - half
+    mask[o:o + 2 * half, o:o + 2 * half] = v.mask
+    return v, img, mask, (o, 2 * half)
+
+
+def _draw_tile(ax, img, mask, color, vmin, vmax, box=None, scale_um=None, pixel_um=None):
+    ax.imshow(img, cmap="gray", vmin=vmin, vmax=vmax)
+    if mask is not None:
+        _outline(ax, mask, color, 1.1)
+    if box is not None:  # where FIJIDTAcc's EB box sits inside the context
+        o, w = box
+        ax.add_patch(Rectangle((o - 0.5, o - 0.5), w, w, fill=False, ec="#9fc3ff", lw=0.7, ls="--"))
+    if scale_um and pixel_um:
+        nb = img.shape[0]
+        L = scale_um / pixel_um
+        ax.add_patch(Rectangle((nb - 0.06 * nb - L, nb - 0.09 * nb), L, 0.03 * nb, color="white"))
+        ax.text(nb - 0.06 * nb - L / 2, nb - 0.1 * nb, f"{scale_um:g} µm", color="white", fontsize=6, ha="center")
+    ax.set_xticks([])
+    ax.set_yticks([])
+    for sp in ax.spines.values():
+        sp.set_color(color)
+
+
+def _scale_for(context_um: float | None, box_um: float) -> float:
+    span = context_um or box_um
+    return 1 if span <= 12 else 5 if span <= 40 else 10
+
+
 def gallery(dapi_by_label: dict, results: pd.DataFrame, pixel_um: float, dst: str | Path,
             cfg: dict | None = None, title: str = "", per_row: int = 8, max_ebs: int = 64,
-            z_um: float | None = None) -> Path:
+            z_um: float | None = None, context_um: float | None = None) -> Path:
     """EB tiles sorted by area (largest first): FIJIDTAcc's outline in its quality colour, the area above,
     one shared intensity scale. ``dapi_by_label`` maps each results ``Label`` (or None for all) to a
-    DAPI stack (Z, Y, X)."""
+    DAPI stack (Z, Y, X). ``context_um``: show a bigger box around each EB (FIJIDTAcc's box dashed)."""
     rows = results.sort_values("Area", ascending=False).head(max_ebs)
-    views = []
+    tiles = []
     for _, r in rows.iterrows():
         dapi = dapi_by_label.get(str(r.get("Label", "")))
         if dapi is None:
             dapi = dapi_by_label.get(None)
         if dapi is not None:
-            views.append(eb_view(dapi, r, pixel_um, cfg, z_um))
-    if not views:
+            tiles.append(_tile(dapi, r, pixel_um, cfg, z_um, context_um))
+    if not tiles:
         raise ValueError("No measured EBs to show.")
-    vmax = float(np.percentile(np.concatenate([v.box.ravel() for v in views]), 99.8))
-    vmin = float(np.percentile(np.concatenate([v.box.ravel() for v in views]), 1))
-    ncol = min(per_row, len(views))
-    nrow = int(np.ceil(len(views) / ncol))
+    allpix = np.concatenate([t[0].box.ravel() for t in tiles])
+    vmin, vmax = float(np.percentile(allpix, 1)), float(np.percentile(allpix, 99.8))
+    box_um = _settings(cfg)["box_um"]
+    labels = [(f"{t[0].area:.2f} µm²" + ("" if t[0].exact else "*"), f"#{int(t[0].row.get('Mark', i + 1))} "
+               f"{str(t[0].row.get('Quality', ''))[:1]}", QUALITY_COLOR.get(str(t[0].row.get("Quality", ""))[:1], ACCENT))
+              for i, t in enumerate(tiles)]
+    note = ("* split by Watershed: outline redrawn approximately; area is FIJIDTAcc's"
+            if not all(t[0].exact for t in tiles) else "")
+    head = ((title + "   " if title else "") + f"{len(tiles)} EBs, largest first; outline = FIJIDTAcc's selection "
+            "(green good, red bad, yellow saturated)" + (f"; {context_um:g} µm context, dashed = EB box"
+                                                        if context_um and context_um > box_um else ""))
+    return _tile_figure([(t[1], t[2], t[3]) for t in tiles], labels, vmin, vmax, dst, head, note, per_row,
+                        _scale_for(context_um, box_um), pixel_um)
+
+
+def _tile_figure(tiles, labels, vmin, vmax, dst, head, note="", per_row=8, scale_um=1, pixel_um=None) -> Path:
+    ncol = min(per_row, len(tiles))
+    nrow = int(np.ceil(len(tiles) / ncol))
     with plt.rc_context(_STYLE):
         fig = plt.figure(figsize=(1.15 * ncol + 1.0, 1.35 * nrow + 0.9))
         W, H = fig.get_size_inches()
-        for i, v in enumerate(views):
-            x0 = (0.15 + (i % ncol) * 1.15) / W
-            y0 = 1 - (0.75 + (i // ncol + 1) * 1.35) / H
-            ax = fig.add_axes([x0, y0, 1.05 / W, 1.05 / H])
-            ax.imshow(v.box, cmap="gray", vmin=vmin, vmax=vmax)
-            q = str(v.row.get("Quality", ""))[:1]
-            _outline(ax, v.mask, QUALITY_COLOR.get(q, ACCENT), 1.1)
-            ax.set_xticks([])
-            ax.set_yticks([])
-            for sp in ax.spines.values():
-                sp.set_color(QUALITY_COLOR.get(q, "#555"))
-            mark = int(v.row.get("Mark", i + 1))
-            ax.set_title(f"{v.area:.2f} µm²" + ("" if v.exact else "*"), fontsize=8, pad=2)
-            ax.text(1, 1, f"#{mark} {q}", color="white", fontsize=6.5, ha="left", va="top",
-                    transform=ax.transData)
-            if i == 0:
-                nb = v.box.shape[0]
-                ax.add_patch(Rectangle((nb - 3 - 1 / pixel_um, nb - 4), 1 / pixel_um, 1.5, color="white"))
-                ax.text(nb - 3 - 0.5 / pixel_um, nb - 5, "1 µm", color="white", fontsize=6, ha="center")
+        for i, ((img, mask, box), (top, corner, color)) in enumerate(zip(tiles, labels)):
+            ax = fig.add_axes([(0.15 + (i % ncol) * 1.15) / W, 1 - (0.75 + (i // ncol + 1) * 1.35) / H,
+                               1.05 / W, 1.05 / H])
+            _draw_tile(ax, img, mask, color, vmin, vmax, box, scale_um if i == 0 else None, pixel_um)
+            ax.set_title(top, fontsize=8, pad=2)
+            ax.text(0.03, 0.97, corner, color="white", fontsize=6.5, ha="left", va="top", transform=ax.transAxes)
         bar = fig.add_axes([(0.3 + ncol * 1.15) / W, 1 - (0.75 + nrow * 1.35) / H, 0.12 / W, (nrow * 1.35 - 0.3) / H])
         bar.imshow(np.linspace(1, 0, 100)[:, None], cmap="gray", aspect="auto")
         bar.set_xticks([])
         bar.set_yticks([0, 99])
         bar.set_yticklabels([f"{vmax:.0f}", f"{vmin:.0f}"], fontsize=7)
         bar.yaxis.tick_right()
-        fig.text(0.15 / W, 1 - 0.3 / H, (title + "   " if title else "") + f"{len(views)} EBs, largest first; "
-                 "outline = FIJIDTAcc's selection (green good, red bad, yellow saturated)", fontsize=8.5, va="top")
-        if not all(v.exact for v in views):
-            fig.text(0.15 / W, 1 - 0.55 / H, "* split by Watershed: outline redrawn approximately; area is FIJIDTAcc's",
-                     fontsize=7, color="#aaa", va="top")
+        fig.text(0.15 / W, 1 - 0.3 / H, head, fontsize=8.5, va="top")
+        if note:
+            fig.text(0.15 / W, 1 - 0.55 / H, note, fontsize=7, color="#aaa", va="top")
         dst = Path(dst)
         dst.parent.mkdir(parents=True, exist_ok=True)
         fig.savefig(dst, dpi=110, facecolor=BG)
         plt.close(fig)
     return dst
+
+
+def marks_gallery(dapi, marks: pd.DataFrame, pixel_um: float, dst: str | Path, cfg: dict | None = None,
+                  title: str = "", context_um: float | None = None, per_row: int = 8, max_marks: int = 64) -> Path:
+    """Before measuring: every mark as a tile on its own slice, so they can be reviewed side by side."""
+    box_um = _settings(cfg)["box_um"]
+    span = max(context_um or box_um, box_um)
+    half_c, half = int(round(span / pixel_um / 2)), int(round(box_um / pixel_um / 2))
+    tiles, labels = [], []
+    for i, (_, m) in enumerate(marks.head(max_marks).iterrows(), 1):
+        z = int(m["slice"])
+        img = _box_at(dapi[min(max(z - 1, 0), dapi.shape[0] - 1)], int(m["x"]), int(m["y"]), half_c)
+        box = (half_c - half, 2 * half) if span > box_um else None
+        tiles.append((img, None, box))
+        src = str(m.get("source", ""))
+        labels.append((f"#{i}  slice {z}", "CNN" if src == "cnn" else "", ACCENT))
+    if not tiles:
+        raise ValueError("No marks to show.")
+    allpix = np.concatenate([t[0].ravel() for t in tiles])
+    vmin, vmax = float(np.percentile(allpix, 1)), float(np.percentile(allpix, 99.8))
+    head = (title + "   " if title else "") + f"{len(tiles)} marks on their slices, in marking order" + (
+        f"; {span:g} µm context, dashed = FIJIDTAcc's EB box" if span > box_um else "")
+    return _tile_figure(tiles, labels, vmin, vmax, dst, head, "", per_row, _scale_for(span, box_um), pixel_um)
+
+
+def _overview(ax, plane, ebs: pd.DataFrame, pixel_um: float, label: str):
+    """A small picture of the whole image with its EBs circled in their quality colour."""
+    plane = np.asarray(plane, float)
+    step = max(1, int(np.ceil(max(plane.shape) / 260)))
+    small = plane[::step, ::step]
+    lo, hi = np.percentile(small, [1, 99.7])
+    ax.imshow(small, cmap="gray", vmin=lo, vmax=hi)
+    for _, e in ebs.iterrows():
+        col = QUALITY_COLOR.get(str(e.get("Quality", ""))[:1], ACCENT)
+        ax.add_patch(matplotlib.patches.Circle((float(e["Center X"]) / step, float(e["Center Y"]) / step),
+                                               max(3.0, 2.0 / pixel_um / step), fill=False, ec=col, lw=0.9))
+    ax.set_xticks([])
+    ax.set_yticks([])
+    ax.set_title(label, fontsize=7, pad=2)
+
+
+def group_gallery(sections: list[dict], load, dst: str | Path, cfg: dict | None = None,
+                  per_group: int = 16, per_row: int = 8, images_per_group: int = 6, pick: str = "spread",
+                  context_um: float | None = None, measure: str = "Area") -> Path:
+    """Strains side by side. ``sections``: ``[{"group": name, "ebs": DataFrame with image_id + FIJIDTAcc
+    columns}]``; ``load(image_id) -> (dapi, pixel_um, z_um, short name)``. Each group gets small
+    overviews of its images (EBs circled) and EB tiles tagged with the image they come from. ``pick``:
+    "spread" = evenly across the sorted sizes (shows the distribution), "largest" = biggest first."""
+    box_um = _settings(cfg)["box_um"]
+    cache: dict = {}
+
+    def get(iid):
+        if iid not in cache:
+            cache[iid] = load(iid)
+        return cache[iid]
+
+    blocks = []
+    for sec in sections:
+        ebs = sec["ebs"].sort_values(measure, ascending=False).reset_index(drop=True)
+        if ebs.empty:
+            continue
+        ids = list(dict.fromkeys(ebs["image_id"].astype(str)))
+        letters = {iid: _letter(k) for k, iid in enumerate(ids)}
+        if pick == "spread" and len(ebs) > per_group:
+            take = np.unique(np.round(np.linspace(0, len(ebs) - 1, per_group)).astype(int))
+        else:
+            take = np.arange(min(per_group, len(ebs)))
+        tiles = []
+        for _, r in ebs.iloc[take].iterrows():
+            dapi, px, z_um, _ = get(str(r["image_id"]))
+            v, img, mask, box = _tile(dapi, r, px, cfg, z_um, context_um)
+            tiles.append((img, mask, box, f"{float(r[measure]):.2f}" + (" µm²" if measure == "Area" else ""),
+                          f"{letters[str(r['image_id'])]}#{int(r.get('Mark', 0))}",
+                          QUALITY_COLOR.get(str(r.get("Quality", ""))[:1], ACCENT), px))
+        overviews = []
+        for iid in ids[:images_per_group]:
+            dapi, px, z_um, name = get(iid)
+            sub = ebs[ebs["image_id"].astype(str) == iid]
+            z = int(sub["Slice"].median())
+            overviews.append((np.asarray(dapi[min(max(z - 1, 0), dapi.shape[0] - 1)]), sub, px,
+                              f"{letters[iid]}: {name[:22]} ({len(sub)})"))
+        good = ebs[ebs["Quality"].astype(str).str[:1] == "G"] if "Quality" in ebs else ebs
+        head = (f"{sec['group']}: {len(ids)} images, {len(ebs)} EBs, mean area "
+                f"{good['Area'].mean():.2f} µm² (good)" + (f", showing {len(tiles)} {'across the size range' if pick == 'spread' else 'largest'}"
+                                                         if len(ebs) > len(tiles) else ""))
+        blocks.append((head, overviews, tiles, len(ids) - len(overviews)))
+    if not blocks:
+        raise ValueError("No measured EBs in these groups.")
+    allpix = np.concatenate([t[0].ravel() for b in blocks for t in b[2]])
+    vmin, vmax = float(np.percentile(allpix, 1)), float(np.percentile(allpix, 99.8))
+    ncol = per_row
+    ov_h, tile_w, tile_h = 1.55, 1.15, 1.32
+    heights = [0.45 + ov_h + int(np.ceil(len(b[2]) / ncol)) * tile_h + 0.25 for b in blocks]
+    with plt.rc_context(_STYLE):
+        W = 0.3 + ncol * tile_w + 0.8
+        fig = plt.figure(figsize=(W, sum(heights) + 0.6))
+        H = fig.get_size_inches()[1]
+        y = 0.45
+        fig.text(0.15 / W, 1 - 0.2 / H, "EBs by group, one intensity scale for all; tile tag = image letter and mark; "
+                 "outline = FIJIDTAcc's selection (green good, red bad, yellow saturated)", fontsize=8, va="top")
+        for (head, overviews, tiles, more), h in zip(blocks, heights):
+            fig.add_artist(matplotlib.lines.Line2D([0.1 / W, 1 - 0.1 / W], [1 - (y - 0.05) / H] * 2, color="#555", lw=0.8))
+            fig.text(0.15 / W, 1 - (y + 0.05) / H, head, fontsize=9.5, va="top", weight="bold")
+            for k, (plane, sub, px, lab) in enumerate(overviews):
+                ax = fig.add_axes([(0.15 + k * 1.55) / W, 1 - (y + 0.35 + ov_h - 0.1) / H, 1.45 / W, (ov_h - 0.3) / H])
+                _overview(ax, plane, sub, px, lab)
+            if more:
+                fig.text((0.2 + len(overviews) * 1.55) / W, 1 - (y + 0.9) / H, f"+{more} more images", fontsize=7.5,
+                         color="#aaa")
+            for i, (img, mask, box, top, corner, color, px) in enumerate(tiles):
+                ax = fig.add_axes([(0.15 + (i % ncol) * tile_w) / W,
+                                   1 - (y + 0.35 + ov_h + (i // ncol + 1) * tile_h) / H, 1.05 / W, 1.05 / H])
+                _draw_tile(ax, img, mask, color, vmin, vmax, box, _scale_for(context_um, box_um) if i == 0 else None, px)
+                ax.set_title(top, fontsize=7.5, pad=2)
+                ax.text(0.03, 0.97, corner, color="white", fontsize=6.5, ha="left", va="top", transform=ax.transAxes)
+            y += h
+        bar = fig.add_axes([(0.3 + ncol * tile_w) / W, 1 - (0.45 + heights[0] - 0.3) / H, 0.12 / W, (heights[0] - 0.9) / H])
+        bar.imshow(np.linspace(1, 0, 100)[:, None], cmap="gray", aspect="auto")
+        bar.set_xticks([])
+        bar.set_yticks([0, 99])
+        bar.set_yticklabels([f"{vmax:.0f}", f"{vmin:.0f}"], fontsize=7)
+        bar.yaxis.tick_right()
+        dst = Path(dst)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(dst, dpi=100, facecolor=BG)
+        plt.close(fig)
+    return dst
+
+
+def _letter(k: int) -> str:
+    s = ""
+    k += 1
+    while k:
+        k, r = divmod(k - 1, 26)
+        s = chr(65 + r) + s
+    return s
 
 
 def explain_gif(dapi, row: pd.Series, pixel_um: float, dst: str | Path, cfg: dict | None = None,

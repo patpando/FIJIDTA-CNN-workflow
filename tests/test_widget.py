@@ -343,7 +343,7 @@ def test_image_info_known_or_unknown(widget, marked_stack, tmp_path):
     assert not widget.pixel_row.known
 
 
-def test_groups_and_compare_window(widget, tmp_path):
+def test_groups_and_compare_window(widget, tmp_path, qtbot):
     from ebmn.groups import Groups
 
     files = [_uncalibrated(tmp_path, f"{s}_{i}.tif") for s in ("WT", "KO") for i in (1, 2)]
@@ -382,6 +382,13 @@ def test_groups_and_compare_window(widget, tmp_path):
     assert out.exists() and (tmp_path / "out" / "compare_ebs.csv").exists()
     ebs = pd.read_csv(tmp_path / "out" / "compare_ebs.csv")
     assert set(ebs["group"]) == {"WT", "KO"} and len(ebs) == len(good)
+
+    # strains side by side: overviews and EB tiles tagged by image (needs a pixel size)
+    widget.ws.save_settings(image_defaults={"pixel_um": 0.17})
+    widget.gallery_context.setCurrentIndex(widget.gallery_context.findData(20.0))
+    dst = win.group_gallery()
+    qtbot.waitUntil(lambda: widget._job is None, timeout=60000)
+    assert dst.exists() and widget._media_dialog.windowTitle() == "EBs by group", widget.status.text()
 
     win.select("WT/replicate 1")
     win.rename_group("Controls/WT rep 1")
@@ -610,6 +617,16 @@ def test_eb_gallery_and_explain_from_own_results(widget, marked_stack, tmp_path,
     assert widget._media_dialog.movie is not None and widget._media_dialog.movie.isValid()
     widget.make_gallery.setChecked(False)
     assert widget.ws.settings["saving"]["gallery"] is False
+    widget.gallery_context.setCurrentIndex(widget.gallery_context.findData(50.0))
+    assert widget.ws.settings["gallery_context_um"] == 50.0
+
+
+def test_marks_gallery_for_review(widget, marked_stack, qtbot):
+    widget.load(str(marked_stack))
+    widget.gallery_context.setCurrentIndex(widget.gallery_context.findData(20.0))
+    dst = widget.show_gallery()  # not measured yet: the marks, for review
+    qtbot.waitUntil(lambda: widget._job is None, timeout=60000)
+    assert dst.name == "marks_gallery.png" and dst.exists() and widget._media_dialog.windowTitle().startswith("Marks")
 
 
 def test_explain_matches_fijidtacc_on_golden_numbers():

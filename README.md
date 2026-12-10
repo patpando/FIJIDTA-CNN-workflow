@@ -97,7 +97,9 @@ The symbol in front of each image shows its progress: ○ new, ◔ CNN run, ◑ 
    select a row and click **Explain selected EB** for an animation of how that EB was measured
    (slices searched, the 8 derivative lines, the threshold as a plane through its intensity, the
    result). These are drawn from your own stack with FIJIDTAcc's numbers and saved in
-   `images/<image>/explain/`; switch them on or off under *Saving*.
+   `images/<image>/explain/`; switch them on or off under *Saving*. Before measuring, **EB
+   gallery** shows every mark on its slice for review. The box next to it adds context (20 or 50 µm
+   around each EB, FIJIDTAcc's EB box dashed).
 5. **Next ▶.** Marks are saved automatically when you switch, and come back when you return.
 
 **Other channels and colors.** **Load other channels** (in *View*) adds every other channel as its
@@ -142,6 +144,11 @@ ready-made rule, e.g. *Strain / set* (`20210424_Twi8KO_set1_pos_5` → `Twi8KO/s
 (`20230627_N2KO_11` → `N2KO`), or write a regular expression and a group name such as `{1}/{2}`.
 **Preview** shows the groups and how many images each gets; **Apply** makes them and keeps the
 rule, so images added later are grouped the same way.
+
+**EBs by group.** In *Compare groups*, **EB gallery by group** puts the ticked groups (strains)
+one under another: a small picture of each image with its EBs circled (A, B, C…), then up to 16 EB
+tiles per group, tagged with the image letter and mark, either evenly across the size range or the
+largest, all on one intensity scale. Saved as `results/eb_gallery_groups.png`.
 
 ## Hundreds of images
 

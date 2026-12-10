@@ -165,7 +165,10 @@ HELP: dict[str, tuple[str, str, str | None]] = {
         "red bad, yellow saturated) and area, on one gray scale. <b>Explain selected EB</b>: pick a row in the "
         "table; an animation shows the slices FIJIDTAcc searched, its 8 lines, the threshold as a plane through "
         "the EB's intensity, and the result. The numbers are FIJIDTAcc's own; the pictures are redrawn from your "
-        "stack. <b>Show the algorithm while measuring</b> plays a preview on your first mark while Fiji runs. "
+        "stack. Before measuring, <b>EB gallery</b> shows every mark on its slice for review. The box next to it "
+        "shows more around each EB (20 or 50 µm, FIJIDTAcc's EB box dashed). <b>Compare groups → EB gallery by "
+        "group</b> puts strains side by side: small pictures of each image with its EBs circled, and EB tiles "
+        "tagged with the image they come from. <b>Show the algorithm while measuring</b> plays a preview on your first mark while Fiji runs. "
         "Saved under <code>images/&lt;image&gt;/explain/</code>.", "dta.gif"),
     "circularity": (
         "4π · area / perimeter²: 1 for a perfect circle, lower for elongated or irregular shapes.", "", "circularity.gif"),
@@ -336,8 +339,13 @@ class MediaDialog(QDialog):
         self.setWindowTitle(title)
         self.path = Path(path)
         lay = QVBoxLayout(self)
+        from qtpy.QtWidgets import QScrollArea
+
         self.view = QLabel()
         self.view.setAlignment(Qt.AlignCenter)
+        scroll = QScrollArea()
+        scroll.setWidget(self.view)
+        scroll.setWidgetResizable(True)
         self.movie = None
         if self.path.suffix.lower() == ".gif":
             self.movie = _movie(self.path, 760)
@@ -350,7 +358,8 @@ class MediaDialog(QDialog):
             if pix.width() > 1000:
                 pix = pix.scaledToWidth(1000, Qt.SmoothTransformation)
             self.view.setPixmap(pix)
-        lay.addWidget(self.view)
+        lay.addWidget(scroll, 1)
+        self.resize(1040, min(900, (self.view.sizeHint().height() or 500) + 120))
         self.caption = QLabel(f"{caption}<br><span style='color:#999'>Saved as {self.path}</span>")
         self.caption.setWordWrap(True)
         self.caption.setTextFormat(Qt.RichText)
