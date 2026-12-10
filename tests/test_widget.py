@@ -665,6 +665,12 @@ def test_eb_gallery_and_explain_from_own_results(widget, marked_stack, tmp_path,
     qtbot.waitUntil(lambda: widget._job is None, timeout=60000)
     assert dst.exists() and dst.name == f"EB{int(widget.results.iloc[2]['Mark'])}.gif"
     assert widget._media_dialog.movie is not None and widget._media_dialog.movie.isValid()
+    fig = widget.eb_figure(show=False)  # one selected row -> one column; DAPI + the other channel
+    assert fig.exists() and fig.name == "eb_figure.png" and "channels 2, 1" in widget.status.text()
+    widget.figure_color.setCurrentIndex(1)
+    assert widget.ws.settings["figure_colored"] is True and widget.eb_figure(show=False).exists()
+    widget.table.clearSelection()
+    assert len(widget.figure_rows()) == min(4, len(widget.results))
     widget.make_gallery.setChecked(False)
     assert widget.ws.settings["saving"]["gallery"] is False
     widget.gallery_context.setCurrentIndex(widget.gallery_context.findData(50.0))

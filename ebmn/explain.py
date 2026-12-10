@@ -427,9 +427,120 @@ def _letter(k: int) -> str:
     return s
 
 
+def stack_3d_frames(dapi, v: EBView, cfg: dict | None = None, z_um: float | None = None, head: str = "EB",
+                    turns: int = 18) -> list:
+    """The real z-stack around one EB as tilted slices in 3D, each slice's selection redrawn with the
+    derivative threshold of that slice, then the EB itself as a 3D surface from the real voxels.
+
+    Per-slice areas and means are recomputed here (no Watershed) to show FIJIDTAcc's search; the slice
+    marked as chosen and the numbers in the result are FIJIDTAcc's own."""
+    from matplotlib.transforms import Affine2D
+    from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+    from skimage.measure import marching_cubes
+
+    s = _settings(cfg)
+    px = v.pixel_um
+    zs = [k for k, _ in v.slices]
+    boxes = [b.astype(float) for _, b in v.slices]
+    Z, n = len(boxes), v.box.shape[0]
+    stats = []
+    for b in boxes:
+        _, t = dta_lines(b, px, s["box_um"], s["line_width_um"])
+        m = selection(b, t, False, px)
+        stats.append((m.sum() * px * px, float(b[m].mean()) if m.any() else 0.0, m))
+    vmax = float(max(np.percentile(np.stack(boxes), 99.9), v.threshold * 1.2))
+    chosen = zs.index(v.slice) if v.slice in zs else int(np.argmax([st[1] for st in stats]))
+    frames = []
+    title = f"{head}: the z-stack in 3D, which slice is measured?"
+    with plt.rc_context(_STYLE):
+        for k in range(Z + 1):
+            fig = plt.figure(figsize=(7.2, 3.6))
+            ax = fig.add_axes([0.0, 0.08, 0.5, 0.84])
+            ax.set_xlim(-6, 30 + Z * 1.2 + 4)
+            ax.set_ylim(-4, Z * 7 + 30)
+            ax.axis("off")
+            hz = chosen if k == Z else k
+            for z in range(Z - 1, -1, -1):  # back to front: each slice a tilted sheet
+                tr = Affine2D().scale(1.0, 0.4).skew_deg(40, 0).translate(z * 1.2, z * 7) + ax.transData
+                on = z == hz
+                ax.imshow(boxes[z][::-1], cmap=FIRE, vmin=0, vmax=vmax, origin="lower", transform=tr,
+                          extent=(0, 30, 0, 30), alpha=1.0 if on or z <= hz else 0.8)
+                ax.add_patch(Rectangle((0, 0), 30, 30, transform=tr, fill=False, lw=2 if on else 0.6,
+                                       ec=(GOOD if k == Z else "white") if on else "#666"))
+                ax.text(-2 + z * 1.2, z * 7 + 3, f"{zs[z]}", fontsize=7, color=FG if on else "#888", ha="right")
+            ax.text(-2, Z * 7 + 16, "slice", fontsize=8, color=FG)
+            b = fig.add_axes([0.52, 0.36, 0.22, 0.46])
+            z = hz
+            b.imshow(boxes[z], cmap=FIRE, vmin=0, vmax=vmax)
+            mask = v.mask if (k == Z and zs[z] == v.slice) else stats[z][2]
+            _outline(b, mask, "white", 1.2)
+            b.axis("off")
+            b.set_title(f"slice {zs[z]}", fontsize=9, color=GOOD if k == Z else FG)
+            t = fig.add_axes([0.76, 0.12, 0.23, 0.75])
+            t.axis("off")
+            rows = ["slice  area   mean"]
+            for j in range(min(k + 1, Z)):
+                tag = "  ◀" if (k == Z and j == chosen) else ""
+                rows.append(f"{zs[j]:4d}  {stats[j][0]:5.2f}  {stats[j][1]:5.0f}{tag}")
+            t.text(0, 1, "\n".join(rows), va="top", fontsize=7.5, family="monospace", color=FG)
+            msg = (f"FIJIDTAcc kept slice {v.slice}: area {v.area:.2f} µm², mean {float(v.row.get('Mean', np.nan)):.0f}"
+                   if k == Z else f"Each slice within {s['z_search_um']:g} µm of the mark gets its own threshold")
+            fig.text(0.63, 0.05, msg, ha="center", fontsize=8.5, color=GOOD if k == Z else FG)
+            fig.suptitle(title, fontsize=11.5)
+            frames.append(_frame(fig))
+        frames += [frames[-1]] * 3
+        # the EB from the real voxels, turning
+        vol = np.stack(boxes)
+        dz = float(z_um or 1.0)
+        level = v.threshold if vol.min() < v.threshold < vol.max() else 0.5 * (vol.min() + vol.max())
+        lab, _ = ndi.label(vol > level)
+        c = lab[chosen, n // 2, n // 2]
+        part = (lab == c) if c else (vol > level)
+        pad = np.pad(np.where(part, vol, np.minimum(vol, level * 0.99)), 1, mode="edge")
+        if not (pad.min() < level < pad.max()):  # nothing crosses the threshold in 3D: skip the surface
+            return frames
+        verts, faces, _, _ = marching_cubes(pad, level=level, spacing=(dz, px, px))
+        tri = verts[faces][:, :, ::-1]
+        nrm = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+        nrm /= np.linalg.norm(nrm, axis=1, keepdims=True) + 1e-9
+        depth = (Z + 2) * dz
+        for k in range(turns):
+            fig = plt.figure(figsize=(7.2, 3.6))
+            ax = fig.add_axes([0.05, 0.0, 0.62, 0.95], projection="3d")
+            ax.set_facecolor(BG)
+            az = -60 + 360 / turns * k
+            light = np.array([np.cos(np.radians(az)) * 0.6, np.sin(np.radians(az)) * 0.6, 0.55])
+            shade = np.clip(np.abs(nrm @ (light / np.linalg.norm(light))), 0, 1)
+            mesh = Poly3DCollection(tri, alpha=0.95)
+            mesh.set_facecolor(FIRE(0.25 + 0.7 * shade))
+            mesh.set_edgecolor("none")
+            ax.add_collection3d(mesh)
+            w = (n + 2) * px
+            ax.set_xlim(0, w)
+            ax.set_ylim(0, w)
+            ax.set_zlim(0, depth)
+            ax.set_box_aspect((w, w, depth))
+            ax.set_xticks([])
+            ax.set_yticks([])
+            ax.set_zlabel("z (µm)", fontsize=8)
+            ax.tick_params(labelsize=7)
+            ax.grid(False)
+            for a_ in (ax.xaxis, ax.yaxis, ax.zaxis):
+                a_.set_pane_color((0.15, 0.16, 0.19, 1))
+            ax.view_init(elev=18 + 10 * np.sin(k / turns * 2 * np.pi), azim=az)
+            fig.text(0.7, 0.62, f"{head} in 3D,\nfrom your stack", fontsize=10, color=FG)
+            fig.text(0.7, 0.3, f"surface at FIJIDTAcc's\nthreshold {v.threshold:.0f};\n{s['box_um']:g} µm box, "
+                     f"{dz:g} µm slices.\nTaller in z than wide:\nthe microscope blurs more\nalong z, so the area is\n"
+                     "measured on one slice", fontsize=8, color="#aaa")
+            fig.suptitle(title, fontsize=11.5)
+            frames.append(_frame(fig))
+    return frames
+
+
 def explain_gif(dapi, row: pd.Series, pixel_um: float, dst: str | Path, cfg: dict | None = None,
-                z_um: float | None = None) -> Path:
-    """One EB, step by step, as an animated GIF."""
+                z_um: float | None = None, stack_3d: bool = False) -> Path:
+    """One EB, step by step, as an animated GIF. ``stack_3d`` adds the real z-stack as tilted slices
+    and the EB as a turning 3D surface (longer GIF)."""
     s = _settings(cfg)
     v = eb_view(dapi, row, pixel_um, cfg, z_um)
     lines, mean_lines = dta_lines(v.box, pixel_um, s["box_um"], s["line_width_um"])
@@ -461,6 +572,8 @@ def explain_gif(dapi, row: pd.Series, pixel_um: float, dst: str | Path, cfg: dic
                              "(the brightest good selection)"), ha="center", fontsize=9, color=GOOD)
         fig.suptitle(f"{head}: which slice?", fontsize=11)
         frames += [_frame(fig)] * 3
+        if stack_3d:
+            frames += stack_3d_frames(dapi, v, cfg, z_um, head)
         # 2. the 8 lines
         for i in range(9):
             fig = plt.figure(figsize=(7.2, 3.6))
@@ -611,5 +724,106 @@ def channel_panel(planes: list[dict], dst: str | Path, pixel_um: float | None = 
     dst = Path(dst)
     dst.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(dst, dpi=130, facecolor=BG)
+    plt.close(fig)
+    return dst
+
+
+# --------------------------------------------------------------------------- figure: EBs by channel
+def eb_figure(columns: list[dict], channels: list[dict], dst: str | Path, pixel_um: float,
+              context_um: float = 20.0, inset_um: float = 4.0, title: str = "", colored: bool = False) -> Path:
+    """A publication-style grid: one column per EB, one row per channel (black and white, or in its own
+    color with ``colored``), then the
+    merge; a small square around the EB (``inset_um`` wide) is shown enlarged in the bottom-right inset.
+
+    ``columns``: dicts with ``planes`` ({channel: 2D plane at the EB's slice}), ``x``/``y`` (ImageJ
+    pixels), ``label`` (column heading), optional ``arrows`` [(x, y), ...] for white arrowheads.
+    ``channels``: dicts with ``channel``, ``name``, ``color`` (merge color). Each channel has ONE
+    display range for every column (from the darkest crop pixels to the brightest pixel around the EBs,
+    so big nuclei may saturate), so brightness can be compared across columns, as figure guides recommend.
+    """
+    half = int(round(context_um / pixel_um / 2))
+    bh = max(int(round(inset_um / pixel_um / 2)), 2)
+    crops = []
+    for col in columns:
+        cx, cy = int(float(col["x"])), int(float(col["y"]))
+        crops.append({ch["channel"]: _box_at(np.asarray(col["planes"][ch["channel"]], float), cx, cy, half)
+                      for ch in channels})
+    rng = {}
+    for ch in channels:
+        allv = np.concatenate([c[ch["channel"]].ravel() for c in crops])
+        near = np.concatenate([c[ch["channel"]][half - bh:half + bh, half - bh:half + bh].ravel() for c in crops])
+        # the first channel (DAPI) is scaled to the EBs, so the big nuclei saturate; the others to the field
+        hi = float(np.percentile(near, 99.5)) if ch is channels[0] else float(np.percentile(allv, 99.8))
+        lo = float(np.percentile(allv, 0.5))
+        rng[ch["channel"]] = (lo, hi if hi > lo else lo + 1)
+
+    def norm(a, c):
+        lo, hi = rng[c]
+        return np.clip((a - lo) / (hi - lo), 0, 1)
+
+    nr, nc = len(channels) + 1, len(columns)
+    size = 2.3
+    fig = plt.figure(figsize=(size * nc + 0.4, size * nr + (0.75 if title else 0.45) + 0.2), facecolor="white")
+    top = 1 - (0.75 if title else 0.45) / fig.get_figheight()
+    bottom = 0.2 / fig.get_figheight()
+    cw, rh = (1 - 0.4 / fig.get_figwidth()) / nc, (top - bottom) / nr
+    x0 = 0.4 / fig.get_figwidth()
+    n = 2 * half
+    ins = int(round(0.42 * n))  # inset size in crop pixels
+    zoom = ins / (2 * bh)
+    for j, (col, crop) in enumerate(zip(columns, crops)):
+        fig.text(x0 + (j + 0.04) * cw, top + 0.02, _letter(j), fontsize=15, color="black", va="bottom")
+        fig.text(x0 + (j + 0.5) * cw, top + 0.005, col.get("label", ""), fontsize=11, ha="center", va="bottom")
+        for i in range(nr):
+            ax = fig.add_axes([x0 + j * cw + 0.004, top - (i + 1) * rh + 0.004, cw - 0.008, rh - 0.008])
+            if i < len(channels):
+                c = channels[i]["channel"]
+                tint = np.array(_RGB.get(channels[i].get("color") or "gray", (1, 1, 1))) if colored else np.ones(3)
+                img = norm(crop[c], c)[..., None] * tint
+            else:
+                img = np.zeros((n, n, 3))
+                for ch in channels:
+                    img += norm(crop[ch["channel"]], ch["channel"])[..., None] * np.array(
+                        _RGB.get(ch.get("color") or "gray", (1, 1, 1)))
+                img = np.clip(img, 0, 1)
+            # inset: the EB box, enlarged, bottom right
+            box = img[half - bh:half + bh, half - bh:half + bh]
+            if box.size:
+                idx = np.minimum((np.arange(ins) / zoom).astype(int), box.shape[0] - 1)
+                img = img.copy()
+                img[n - ins:, n - ins:] = box[idx][:, idx]
+            ax.imshow(img, interpolation="nearest")
+            ax.add_patch(Rectangle((half - bh - 0.5, half - bh - 0.5), 2 * bh, 2 * bh, fill=False, ec="white", lw=0.9))
+            ax.add_patch(Rectangle((n - ins - 0.5, n - ins - 0.5), ins, ins, fill=False, ec="white", lw=1.4))
+            for (ax_, ay_) in col.get("arrows", []):
+                px_, py_ = float(ax_) - 0.5 - (int(float(col["x"])) - half), float(ay_) - 0.5 - (int(float(col["y"])) - half)
+                if 0 <= px_ < n and 0 <= py_ < n:
+                    ax.annotate("", xy=(px_, py_ + 0.06 * n), xytext=(px_, py_ + 0.2 * n),
+                                arrowprops=dict(arrowstyle="-|>,head_width=0.6,head_length=0.8", color="white", lw=0))
+            if j == 0:
+                if i < len(channels):
+                    ch = channels[i]
+                    ax.text(0.04 * n, 0.1 * n, ch.get("name") or f"Ch {ch['channel']}", fontsize=11, va="center",
+                            color=matplotlib.colors.to_hex(_RGB.get(ch.get("color") or "gray", (1, 1, 1))))
+                else:
+                    ax.text(0.04 * n, 0.1 * n, "Merge", fontsize=11, va="center", color="white")
+            if i == nr - 1:  # scale bars: 2 µm on the image, 1 µm on the inset
+                for L_um, xr in ((2.0, 0.06), (1.0, None)):
+                    L = L_um / pixel_um * (1 if xr is not None else zoom)
+                    x = xr * n if xr is not None else n - 0.06 * n - L
+                    if xr is None and L > ins * 0.8:
+                        continue
+                    ax.add_patch(Rectangle((x, n - 0.05 * n), L, 0.018 * n, color="white"))
+            ax.set_xticks([])
+            ax.set_yticks([])
+            for sp in ax.spines.values():
+                sp.set_color("white")
+    if title:
+        fig.suptitle(title, y=0.995, fontsize=10, color="#333")
+    fig.text(0.995, 0.003, f"scale bars: 2 µm (image), 1 µm (inset); field {context_um:g} µm, inset {inset_um:g} µm",
+             fontsize=6.5, ha="right", va="bottom", color="#666")
+    dst = Path(dst)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(dst, dpi=200, facecolor="white")
     plt.close(fig)
     return dst

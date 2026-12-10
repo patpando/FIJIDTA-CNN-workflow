@@ -448,10 +448,20 @@ class EBMNWidget(QWidget):
         self.table = QTableWidget(0, 5)
         self.table.setHorizontalHeaderLabels(["Mark", "Quality", "Area µm²", "Circularity", "Slice"])
         self.table.cellClicked.connect(self._jump_to_row)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)  # Ctrl/Shift-click: several EBs
         self.table.setMinimumHeight(180)
         row = QHBoxLayout()
         self.explain_btn = self._button(row, "Explain selected EB", self.explain_selected)
         self.gallery_btn = self._button(row, "EB gallery", self.show_gallery)
+        self.figure_btn = self._button(row, "EB figure", self.eb_figure)
+        self.figure_btn.setToolTip(tooltip("eb_figure"))
+        self.figure_color = QComboBox()
+        self.figure_color.addItems(["B/W", "color"])
+        self.figure_color.setToolTip("EB figure: each channel's row in black and white, or in its own color")
+        self.figure_color.currentIndexChanged.connect(
+            lambda *_: self.ws is not None and self.ws.save_settings(figure_colored=self.figure_color.currentIndex() == 1))
+        row.addWidget(self.figure_color)
         self.gallery_context = QComboBox()
         for label, um in (("EB box", 0.0), ("20 µm", 20.0), ("50 µm", 50.0)):
             self.gallery_context.addItem(label, um)
@@ -692,6 +702,9 @@ class EBMNWidget(QWidget):
         self.gallery_context.blockSignals(True)
         self.gallery_context.setCurrentIndex(max(k, 0))
         self.gallery_context.blockSignals(False)
+        self.figure_color.blockSignals(True)
+        self.figure_color.setCurrentIndex(1 if self.ws.settings.get("figure_colored") else 0)
+        self.figure_color.blockSignals(False)
         for c, key, default in ((self.keep_decon, "deconvolved_stacks", False),
                                 (self.keep_fiji_images, "fijidtacc_images", False),
                                 (self.make_gallery, "gallery", True), (self.explain_all, "explain_all", False),
@@ -1520,15 +1533,60 @@ class EBMNWidget(QWidget):
         cfg = self._explain_cfg()
 
         def run(progress):
-            return explain.explain_gif(dapi, r, px, dst, cfg, z_um)
+            return explain.explain_gif(dapi, r, px, dst, cfg, z_um, stack_3d=True)
 
         def done(path):
             self._say(f"How EB #{int(r['Mark'])} was measured: {path}")
             self._media(path, f"EB #{int(r['Mark'])}: how FIJIDTAcc measured it",
-                        "Slices searched, the 8 derivative lines, the threshold as a plane, and the result. "
+                        "Slices searched, the z-stack in 3D, the 8 derivative lines, the threshold as a plane, and the result. "
                         "Numbers are FIJIDTAcc's own.")
 
         self._start_job(f"Drawing EB #{int(r['Mark'])}", run, done, indeterminate=True)
+        return dst
+
+    def figure_rows(self) -> pd.DataFrame:
+        """The EBs for a figure: the rows selected in the table, else up to 4 good EBs in mark order."""
+        sel = sorted({i.row() for i in self.table.selectionModel().selectedRows()}) if self.table.selectionModel() else []
+        if sel:
+            return self.results.iloc[sel]
+        good = self.results[self.results["Quality"].astype(str).str[:1] == "G"]
+        return (good if len(good) else self.results).head(4)
+
+    def eb_figure(self, show: bool = True):
+        """Figure in the style of a paper panel: one column per EB (selected rows, else up to 4 good ones),
+        a row per channel in the merge in black and white, then the merge, each with an enlarged inset.
+        Saved as images/<image>/explain/eb_figure.png (PNG, 200 dpi)."""
+        inputs = self._explain_inputs()
+        if inputs is None:
+            return None
+        from ..channels import is_transmitted
+        from ..explain import eb_figure
+
+        _, px, _, out = inputs
+        rows = self.figure_rows()
+        dapi_c, names, colors, hidden = self.channel.value(), self.channel_names(), self.channel_colors(), \
+            self.hidden_channels()
+        n = int(self.info.get("n_channels", 1))
+        chans = [dapi_c] + [c for c in range(1, n + 1) if c != dapi_c and c not in hidden
+                            and not is_transmitted(names.get(c, "")) and c != self.subtract_channel()]
+        channels = [{"channel": c, "name": names.get(c) or ("DAPI" if c == dapi_c else f"Ch {c}"),
+                     "color": colors.get(c, "gray") if colors.get(c) in PLAIN_COLORS else "gray"} for c in chans]
+        columns = []
+        for _, r in rows.iterrows():
+            z = min(max(int(r["Slice"]), 1), int(self.dapi.shape[0]))
+            planes = {c: (np.asarray(self.dapi[z - 1]) if c == dapi_c else np.asarray(stack.lazy_dapi(self.path, c)[z - 1]))
+                      for c in chans}
+            others = self.results[(self.results["Mark"] != r["Mark"])]
+            columns.append({"planes": planes, "x": r["Center X"], "y": r["Center Y"],
+                            "label": f"EB #{int(r['Mark'])}, {float(r['Area']):.2f} µm²",
+                            "arrows": list(zip(others["Center X"].astype(float), others["Center Y"].astype(float)))})
+        dst = out / "eb_figure.png"
+        eb_figure(columns, channels, dst, px, context_um=self.context_um() or 20.0, title=self.path.name,
+                  colored=self.figure_color.currentIndex() == 1)
+        self._say(f"EB figure ({len(columns)} EBs, channels {', '.join(str(c) for c in chans)}): {dst}")
+        if show:
+            self._media(dst, "EB figure", "One column per EB, each channel in black and white, then the merge. "
+                        "Arrowheads: other measured EBs in view. Same display range for every column of a channel.")
         return dst
 
     def _gallery_context_changed(self, *_):
@@ -1799,7 +1857,7 @@ class EBMNWidget(QWidget):
     def _lock(self, busy: bool):
         """While a long step runs, steps that would clash with it are greyed out."""
         for w in (self.detect_btn, self.measure_btn, self.train_btn, self.decon_btn, self.add_train_btn,
-                  self.open_btn, self.image_list, self.batch_detect_btn, self.batch_measure_btn, self.channel, self.explain_btn, self.gallery_btn, self.gallery_context,
+                  self.open_btn, self.image_list, self.batch_detect_btn, self.batch_measure_btn, self.channel, self.explain_btn, self.gallery_btn, self.figure_btn, self.gallery_context,
                   *self.part_boxes.values()):
             w.setEnabled(not busy)
 

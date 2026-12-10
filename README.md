@@ -116,6 +116,13 @@ current slice with every channel next to each other plus the merge, marks circle
 (`images/<image>/channels_slice<n>.png`). *Image info* shows each image's size, slices, depth
 and channels; images in one folder can differ (one golden stack has 3 channels, the others 4).
 
+**EB figure** (next to EB gallery) makes a paper-style panel: one column per EB (Ctrl/Shift-select
+rows in the table, or the first 4 good EBs), a row per channel (black and white or in its color),
+then the merge, each with an enlarged inset; one display range per channel for every column.
+**Explain selected EB** now also shows the real z-stack around the EB in 3D.
+`scripts/make_thesis_video.py STACK.tif RESULTS.csv --mark 1 --explainers <Learn GIFs>` builds a
+short MP4 (needs ffmpeg) that walks through one EB, from the channels to FIJIDTAcc's numbers.
+
 A blue bar at the top shows progress of long steps, with **Cancel**. **Save premarked TIFF**
 gives a file FIJIDTAcc opens as usual; `marks_rois.zip` in the output folder loads into Fiji's
 ROI Manager.

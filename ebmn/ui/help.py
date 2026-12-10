@@ -167,6 +167,13 @@ HELP: dict[str, tuple[str, str, str | None]] = {
         "removes too much or too little. Subtraction can also remove real signal (Leica's note on "
         "autofluorescence), which is why FIJIDTAcc always gets the raw DAPI channel. DAPI minus "
         "autofluorescence is added as an extra layer, switched off.", None),
+    "eb_figure": (
+        "Paper-style figure: one column per EB (select rows with Ctrl/Shift, or up to 4 good EBs), a row per "
+        "channel in black and white, then the merge, each with an enlarged inset.",
+        "Rows are DAPI plus the channels in the merge (set under Channels…), DIC left out. Every column of a channel "
+        "has the same display range, so brightness can be compared between EBs; DAPI is scaled to the EBs, so the "
+        "macronucleus may look saturated. Arrowheads point at the other measured EBs in view. Field size follows "
+        "the gallery's context setting (20 µm unless you pick 50). Saved as a 200 dpi PNG.", None),
     "channel_names": (
         "Name each channel (e.g. 1 DIC, 2 DAPI, 4 autofluorescence), pick its color and whether it goes in the merge.",
         "The names are saved with the output folder, so every image in it is labeled the same way, and they appear in "
