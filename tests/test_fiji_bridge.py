@@ -109,3 +109,11 @@ def test_original_macro_matches_fijidta_release():
     """fiji/20250511_FIJIDTAccV1A.ijm must stay byte-identical to patpando/FIJIDTA@ed20c1d."""
     digest = hashlib.sha256(ORIGINAL_MACRO.read_bytes()).hexdigest()
     assert digest == ORIGINAL_SHA256
+
+
+def test_fiji_path_with_pasted_quotes_is_cleaned():
+    from ebmn.fiji_bridge import clean_exe
+
+    assert clean_exe('"C:\\Fiji.app\\fiji-windows-x64.exe"') == "C:\\Fiji.app\\fiji-windows-x64.exe"
+    assert clean_exe("  '/opt/Fiji.app/ImageJ-linux64' \n") == "/opt/Fiji.app/ImageJ-linux64"
+    assert clean_exe(None) == ""

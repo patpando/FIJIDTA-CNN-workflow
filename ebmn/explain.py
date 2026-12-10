@@ -184,6 +184,36 @@ def preview_row(dapi, x: float, y: float, user_slice: int, pixel_um: float, cfg:
                       "Slice": z, "User Slice": user_slice})
 
 
+def _circularity(mask: np.ndarray) -> float:
+    """4π·area/perimeter², perimeter from the outline's pixel edges smoothed like ImageJ (≈ regionprops)."""
+    from skimage.measure import perimeter
+
+    p = float(perimeter(mask))
+    return float(min(4 * np.pi * mask.sum() / p ** 2, 1.0)) if p > 0 else 0.0
+
+
+def preview_pick(dapi, marks: pd.DataFrame, pixel_um: float, cfg: dict | None = None,
+                 z_um: float | None = None, max_try: int = 30) -> pd.Series | None:
+    """The preview row for the first mark (in marking order) whose recomputed selection passes FIJIDTAcc's
+    quality checks, so the preview shows a good EB. Falls back to the mark passing the most checks."""
+    best, best_n = None, -1
+    for i, (_, m) in enumerate(marks.head(max_try).iterrows()):
+        try:
+            row = preview_row(dapi, float(m["x"]), float(m["y"]), int(m["slice"]), pixel_um, cfg, z_um, mark=i + 1)
+            v = eb_view(dapi, row, pixel_um, cfg, z_um)
+            row["circularity"] = _circularity(v.mask)
+            v = eb_view(dapi, row, pixel_um, cfg, z_um)
+            crit = quality_checks(v, cfg).get("criteria", [])
+        except Exception:  # noqa: BLE001 - a mark at the image edge etc. is simply skipped
+            continue
+        n = sum(ok for _, ok in crit)
+        if crit and n == len(crit):
+            return row
+        if n > best_n:
+            best, best_n = row, n
+    return best
+
+
 # ------------------------------------------------------------------------------------------- pictures
 def _frame(fig) -> Image.Image:
     buf = _io.BytesIO()

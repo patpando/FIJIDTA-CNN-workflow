@@ -25,6 +25,7 @@ from qtpy.QtWidgets import (
 from qtpy.QtCore import QObject, Qt, QTimer, Signal
 
 from .. import io, overlay, stack
+from ..fiji_bridge import clean_exe
 from ..jobs import Cancelled
 from ..psf import IMMERSION, PSFSettings
 from ..workspace import Workspace
@@ -195,7 +196,7 @@ class EBMNWidget(QWidget):
             lambda *_: self.ws is not None and self.ws.save_settings(engine=self.engine.currentData()))
         form.addRow(self._label("Measure with", "engine"), self.engine)
         self.fiji = self._path_row(form, self._label("Fiji launcher", "fiji"), "Fiji (*)")
-        self.fiji.setText(os.environ.get("FIJI_EXE", ""))
+        self.fiji.setText(clean_exe(os.environ.get("FIJI_EXE", "")))
         self.training_csv = self._path_row(form, self._label("Training set", "training_set"), "CSV (*.csv)")
         self.training_csv.setText(str(DEFAULT_TRAINING))
         lay.addWidget(box)
@@ -1417,7 +1418,7 @@ class EBMNWidget(QWidget):
         """(engine, Fiji launcher or None, note) for a measurement, or None after telling the user why not."""
         from ..fiji_bridge import engine_for
 
-        fiji = self.fiji.text() or None
+        fiji = clean_exe(self.fiji.text()) or None  # pasted paths can carry quotes
         engine, note = engine_for(self.cfg, self.engine.currentData(), fiji, keep_images)
         if engine == "fiji" and not fiji:
             self._say("Set the Fiji launcher (ImageJ-win64.exe / ImageJ-linux64) first, or measure with Python.")
@@ -1493,7 +1494,7 @@ class EBMNWidget(QWidget):
         self._start_job(f"Measuring {len(marks)} marks with FIJIDTAcc {how} ({variant})", run,
                         lambda t: self._measured(t, variant), indeterminate=True)
         if self.show_while_measuring.isChecked() and self._job is not None:
-            self._preview_while_measuring(marks.iloc[0])
+            self._preview_while_measuring(marks)
 
     def _measured(self, table: pd.DataFrame, variant: str):
         self.show_results(table, variant=variant)
@@ -1690,8 +1691,9 @@ class EBMNWidget(QWidget):
                         indeterminate=not every_eb)
         return dst
 
-    def _preview_while_measuring(self, mark: pd.Series):
-        """While Fiji runs, play the algorithm on the first mark, recomputed in the app (labelled preview)."""
+    def _preview_while_measuring(self, marks: pd.DataFrame):
+        """While Fiji runs, play the algorithm on the first mark that looks like a good EB, recomputed in the
+        app (labelled preview)."""
         px = self.calib.get("pixel_um", (None,))[0]
         if px is None or self.dapi is None:
             return
@@ -1700,16 +1702,17 @@ class EBMNWidget(QWidget):
         try:
             z_um = self.calib.get("z_um", (None,))[0]
             cfg = self._explain_cfg()
-            row = explain.preview_row(self.dapi, float(mark["x"]), float(mark["y"]), int(mark["slice"]), float(px),
-                                      cfg, z_um)
+            row = explain.preview_pick(self.dapi, marks, float(px), cfg, z_um)
+            if row is None:
+                return
             out = Path(tempfile.mkdtemp(prefix="ebmn_preview_")) / "preview.gif"
             explain.explain_gif(self.dapi, row, float(px), out, cfg, z_um)
         except Exception as e:  # noqa: BLE001 - a preview must never stop a measurement
             self._say(f"(No preview: {e})")
             return
         self._preview_dialog = self._media(out, "While FIJIDTAcc measures…",
-                                           "A preview on your first mark, recomputed in the app. FIJIDTAcc's own "
-                                           "numbers appear in the table when it finishes.")
+                                           f"A preview on mark {int(row['Mark'])}, picked to show a good EB, "
+                                           "recomputed in the app. FIJIDTAcc's own numbers appear in the table when it finishes.")
 
     def _media(self, path, title: str, caption: str):
         from .help import MediaDialog
