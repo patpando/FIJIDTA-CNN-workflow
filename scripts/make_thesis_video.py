@@ -5,7 +5,7 @@ stack and FIJIDTAcc's own results, plus the explainer animations.
         [--explainers explainers/] [--extra gallery.png ...]
 
 STACK is a Fiji/ImageJ hyperstack, RESULTS a FIJIDTAcc results table containing that stack's rows
-(Label = file stem). Channel names, colors and which channels go in the merge are options. Needs ffmpeg.
+(Label = file stem). A table from FIJIDTAcc itself (with its per-slice columns) gives exact per-slice numbers. Channel names, colors and which channels go in the merge are options. Needs ffmpeg.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 from PIL import Image  # noqa: E402
 
-from ebmn import stack  # noqa: E402
+from ebmn import io, stack  # noqa: E402
 from ebmn.explain import BG, FG, GOOD, channel_panel, explain_gif  # noqa: E402
 
 W, H, FPS = 1280, 720, 10
@@ -95,7 +95,7 @@ def main(argv=None):
 
     path = Path(a.stack)
     si = stack.stack_info(path)
-    table = pd.read_csv(a.results)
+    table = io.read_fijidtacc_table(a.results)
     rows = table[table["Label"].astype(str) == path.stem]
     row = rows[rows["Mark"] == a.mark].iloc[0]
     dapi = stack.read_dapi(path, a.dapi)

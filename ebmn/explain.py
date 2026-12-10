@@ -33,7 +33,7 @@ BG, FG, ACCENT, GOOD, WARN, BAD = "#262930", "#e6e6e6", "#6ab0ff", "#5fd068", "#
 FIRE = matplotlib.colors.LinearSegmentedColormap.from_list(
     "fire", ["#000000", "#20007a", "#7a00a8", "#d4145a", "#f8641a", "#fdb515", "#ffffff"])
 QUALITY_COLOR = {"G": GOOD, "B": BAD, "S": "#ffd84a"}
-DEFAULTS = {"box_um": 8.5, "line_width_um": 0.85, "z_search_um": 9.0}
+DEFAULTS = {"box_um": 8.5, "line_width_um": 0.85, "z_search_um": 9.0, "min_circle_radius_um": 0.5}
 _STYLE = {"figure.facecolor": BG, "axes.facecolor": BG, "text.color": FG, "axes.labelcolor": FG,
           "xtick.color": FG, "ytick.color": FG, "axes.edgecolor": "#555", "font.size": 9}
 
@@ -427,114 +427,189 @@ def _letter(k: int) -> str:
     return s
 
 
-def stack_3d_frames(dapi, v: EBView, cfg: dict | None = None, z_um: float | None = None, head: str = "EB",
-                    turns: int = 18) -> list:
-    """The real z-stack around one EB as tilted slices in 3D, each slice's selection redrawn with the
-    derivative threshold of that slice, then the EB itself as a 3D surface from the real voxels.
+def slice_table(dapi, v: EBView, cfg: dict | None = None) -> list[dict]:
+    """FIJIDTAcc's per-slice search for one EB: for each slice it checked, the box it measured, the area,
+    mean, quality and highest-intensity pixel (HIP).
 
-    Per-slice areas and means are recomputed here (no Watershed) to show FIJIDTAcc's search; the slice
-    marked as chosen and the numbers in the result are FIJIDTAcc's own."""
-    from matplotlib.transforms import Affine2D
-    from mpl_toolkits.mplot3d.art3d import Poly3DCollection
-    from skimage.measure import marching_cubes
-
+    FIJIDTAcc writes these to its table (``Area<z>``, ``Intensity<z>``, ``Quality<z>``, ``x<z>``,
+    ``y<z>``); when they are there they are used as they are (``exact``). Otherwise (older tables) each
+    slice is redone here: HIP inside the first circle around the mark, box on the HIP, derivative
+    threshold, selection at the centre (no Watershed)."""
     s = _settings(cfg)
     px = v.pixel_um
-    zs = [k for k, _ in v.slices]
-    boxes = [b.astype(float) for _, b in v.slices]
-    Z, n = len(boxes), v.box.shape[0]
-    stats = []
-    for b in boxes:
-        _, t = dta_lines(b, px, s["box_um"], s["line_width_um"])
-        m = selection(b, t, False, px)
-        stats.append((m.sum() * px * px, float(b[m].mean()) if m.any() else 0.0, m))
-    vmax = float(max(np.percentile(np.stack(boxes), 99.9), v.threshold * 1.2))
-    chosen = zs.index(v.slice) if v.slice in zs else int(np.argmax([st[1] for st in stats]))
+    half = v.box.shape[0] // 2
+    row = v.row
+    ux, uy = float(row.get("User X", row["Center X"])), float(row.get("User Y", row["Center Y"]))
+    r_um = max(float(row.get("1st Radius um", s["min_circle_radius_um"]) or s["min_circle_radius_um"]), s["min_circle_radius_um"])
+    r_px = int(round(r_um / px))
+    out = []
+    for z, _ in v.slices:
+        have = all(f"{k}{z}" in row.index and pd.notna(row[f"{k}{z}"]) for k in ("Area", "Intensity", "x", "y"))
+        plane = np.asarray(dapi[z - 1], dtype=float)
+        if have:
+            hx, hy = float(row[f"x{z}"]), float(row[f"y{z}"])
+        else:  # HIP inside the first circle around the user's mark
+            yy, xx = np.mgrid[:plane.shape[0], :plane.shape[1]]
+            circ = (xx + 0.5 - ux) ** 2 + (yy + 0.5 - uy) ** 2 <= r_px ** 2
+            masked = np.where(circ, plane, -np.inf)
+            iy, ix = np.unravel_index(int(np.argmax(masked)), plane.shape)
+            hx, hy = ix + 0.5, iy + 0.5
+        box = _box_at(plane, int(hx), int(hy), half)
+        _, t = dta_lines(box, px, s["box_um"], s["line_width_um"])
+        mask = selection(box, t, False, px)
+        if have:
+            area, mean = float(row[f"Area{z}"]), float(row[f"Intensity{z}"])
+            q = str(row.get(f"Quality{z}", ""))[:1]
+        else:
+            area, mean, q = mask.sum() * px * px, float(box[mask].mean()) if mask.any() else 0.0, ""
+        out.append({"slice": z, "box": box, "mask": mask, "area": area, "mean": mean, "quality": q,
+                    "hip": (hx, hy), "user": (ux, uy), "radius_px": r_px, "exact": have, "threshold": t})
+    return out
+
+
+def _chosen_marker(fig, ax, text, color):
+    bb = ax.get_position()
+    fig.add_artist(matplotlib.lines.Line2D([bb.x0, bb.x1], [bb.y0 - 0.012, bb.y0 - 0.012], color=color, lw=2))
+    fig.text((bb.x0 + bb.x1) / 2, bb.y0 - 0.045, text, ha="center", va="top", fontsize=6.5, color=color)
+
+
+def slices_frames(dapi, v: EBView, cfg: dict | None = None, head: str = "EB") -> list:
+    """FIJIDTAcc's slice search laid out like the thesis figure: one column per slice (the EB box, the
+    first circle with the highest-intensity pixel, the outline), with area and mean under each, filled in
+    slice by slice, then the user's slice and FIJIDTAcc's chosen slice marked."""
+    s = _settings(cfg)
+    tab = slice_table(dapi, v, cfg)
+    n = len(tab)
+    exact = all(t["exact"] for t in tab)
+    vmax = float(max(np.percentile(np.stack([t["box"] for t in tab]), 99.9), v.threshold * 1.2))
+    user_z = int(float(v.row.get("User Slice", v.slice)))
     frames = []
-    title = f"{head}: the z-stack in 3D, which slice is measured?"
+    title = f"{head}: which slice? Each slice within {s['z_search_um']:g} µm of the mark is measured"
     with plt.rc_context(_STYLE):
-        for k in range(Z + 1):
+        for k in range(n + 1):
             fig = plt.figure(figsize=(7.2, 3.6))
-            ax = fig.add_axes([0.0, 0.08, 0.5, 0.84])
-            ax.set_xlim(-6, 30 + Z * 1.2 + 4)
-            ax.set_ylim(-4, Z * 7 + 30)
-            ax.axis("off")
-            hz = chosen if k == Z else k
-            for z in range(Z - 1, -1, -1):  # back to front: each slice a tilted sheet
-                tr = Affine2D().scale(1.0, 0.4).skew_deg(40, 0).translate(z * 1.2, z * 7) + ax.transData
-                on = z == hz
-                ax.imshow(boxes[z][::-1], cmap=FIRE, vmin=0, vmax=vmax, origin="lower", transform=tr,
-                          extent=(0, 30, 0, 30), alpha=1.0 if on or z <= hz else 0.8)
-                ax.add_patch(Rectangle((0, 0), 30, 30, transform=tr, fill=False, lw=2 if on else 0.6,
-                                       ec=(GOOD if k == Z else "white") if on else "#666"))
-                ax.text(-2 + z * 1.2, z * 7 + 3, f"{zs[z]}", fontsize=7, color=FG if on else "#888", ha="right")
-            ax.text(-2, Z * 7 + 16, "slice", fontsize=8, color=FG)
-            b = fig.add_axes([0.52, 0.36, 0.22, 0.46])
-            z = hz
-            b.imshow(boxes[z], cmap=FIRE, vmin=0, vmax=vmax)
-            mask = v.mask if (k == Z and zs[z] == v.slice) else stats[z][2]
-            _outline(b, mask, "white", 1.2)
-            b.axis("off")
-            b.set_title(f"slice {zs[z]}", fontsize=9, color=GOOD if k == Z else FG)
-            t = fig.add_axes([0.76, 0.12, 0.23, 0.75])
-            t.axis("off")
-            rows = ["slice  area   mean"]
-            for j in range(min(k + 1, Z)):
-                tag = "  ◀" if (k == Z and j == chosen) else ""
-                rows.append(f"{zs[j]:4d}  {stats[j][0]:5.2f}  {stats[j][1]:5.0f}{tag}")
-            t.text(0, 1, "\n".join(rows), va="top", fontsize=7.5, family="monospace", color=FG)
-            msg = (f"FIJIDTAcc kept slice {v.slice}: area {v.area:.2f} µm², mean {float(v.row.get('Mean', np.nan)):.0f}"
-                   if k == Z else f"Each slice within {s['z_search_um']:g} µm of the mark gets its own threshold")
-            fig.text(0.63, 0.05, msg, ha="center", fontsize=8.5, color=GOOD if k == Z else FG)
-            fig.suptitle(title, fontsize=11.5)
+            x0, w = 0.1, 0.89 / n
+            labels = ("EB box", "1st circle\n+ brightest\npixel", "selection")
+            for rr, lab in enumerate(labels):
+                fig.text(0.055, 0.78 - rr * 0.215, lab, ha="center", va="center", fontsize=6.5, color="#aaa")
+            fig.text(0.055, 0.2, "area µm²", ha="center", fontsize=6.5, color="#aaa")
+            fig.text(0.055, 0.135, "mean", ha="center", fontsize=6.5, color="#aaa")
+            for c, t in enumerate(tab):
+                shown = c < k or k == n
+                ax_top = None
+                for rr in range(3):
+                    ax = fig.add_axes([x0 + c * w + 0.003, 0.68 - rr * 0.215, w - 0.006, 0.2])
+                    ax.set_xticks([])
+                    ax.set_yticks([])
+                    for sp in ax.spines.values():
+                        sp.set_color("#444")
+                    if not shown:
+                        ax.set_facecolor("#1d2026")
+                        continue
+                    b = t["box"]
+                    nb = b.shape[0]
+                    if rr == 0:
+                        ax.imshow(b, cmap="gray", vmin=0, vmax=vmax)
+                        ax_top = ax
+                    elif rr == 1:
+                        cx = t["user"][0] - (int(t["hip"][0]) - nb // 2)
+                        cy = t["user"][1] - (int(t["hip"][1]) - nb // 2)
+                        yy, xx = np.mgrid[:nb, :nb]
+                        circ = (xx + 0.5 - cx) ** 2 + (yy + 0.5 - cy) ** 2 <= t["radius_px"] ** 2
+                        ax.imshow(np.where(circ, b, 0), cmap="gray", vmin=0, vmax=vmax)
+                        ax.add_patch(matplotlib.patches.Circle((cx - 0.5, cy - 0.5), t["radius_px"], fill=False,
+                                                               ec="white", lw=0.6))
+                        ax.plot(nb / 2 - 0.5, nb / 2 - 0.5, "s", color=BAD, ms=2.2)
+                    else:
+                        ax.imshow(b, cmap="gray", vmin=0, vmax=vmax)
+                        mask = v.mask if t["slice"] == v.slice else t["mask"]
+                        _outline(ax, mask, "#00e5ff", 1.0)
+                        ax.plot(nb / 2 - 0.5, nb / 2 - 0.5, "s", color="white", ms=1.6)
+                    if k == n and t["slice"] == v.slice:
+                        for sp in ax.spines.values():
+                            sp.set_color(GOOD)
+                            sp.set_linewidth(1.8)
+                color = GOOD if (k == n and t["slice"] == v.slice) else FG
+                fig.text(x0 + (c + 0.5) * w, 0.895, f"{t['slice']}", ha="center", fontsize=8, color=color)
+                if shown:
+                    fig.text(x0 + (c + 0.5) * w, 0.2, f"{t['area']:.2f}", ha="center", fontsize=7.5, color=color)
+                    fig.text(x0 + (c + 0.5) * w, 0.135, f"{t['mean']:.0f}", ha="center", fontsize=7.5, color=color)
+                if k == n and ax_top is not None:
+                    if t["slice"] == user_z and user_z != v.slice:
+                        fig.text(x0 + (c + 0.5) * w, 0.06, "your slice", ha="center", fontsize=7, color=WARN)
+                    if t["slice"] == v.slice:
+                        fig.text(x0 + (c + 0.5) * w, 0.06, "FIJIDTAcc's", ha="center", fontsize=7, color=GOOD)
+            fig.text(0.02, 0.895, "slice", fontsize=8, color="#aaa")
+            note = ("numbers from FIJIDTAcc's table" if exact else "per-slice numbers redone here (older table)")
+            fig.text(0.99, 0.005, note, ha="right", va="bottom", fontsize=6, color="#888")
+            if k == n:
+                fig.suptitle(f"{head}: FIJIDTAcc keeps slice {v.slice}, the brightest good selection "
+                             f"({v.area:.2f} µm², mean {float(v.row.get('Mean', np.nan)):.0f})",
+                             fontsize=10, y=0.99, color=GOOD)
+            else:
+                fig.suptitle(title, fontsize=10, y=0.99)
             frames.append(_frame(fig))
-        frames += [frames[-1]] * 3
-        # the EB from the real voxels, turning
-        vol = np.stack(boxes)
-        dz = float(z_um or 1.0)
-        level = v.threshold if vol.min() < v.threshold < vol.max() else 0.5 * (vol.min() + vol.max())
-        lab, _ = ndi.label(vol > level)
-        c = lab[chosen, n // 2, n // 2]
-        part = (lab == c) if c else (vol > level)
-        pad = np.pad(np.where(part, vol, np.minimum(vol, level * 0.99)), 1, mode="edge")
-        if not (pad.min() < level < pad.max()):  # nothing crosses the threshold in 3D: skip the surface
-            return frames
-        verts, faces, _, _ = marching_cubes(pad, level=level, spacing=(dz, px, px))
-        tri = verts[faces][:, :, ::-1]
-        nrm = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
-        nrm /= np.linalg.norm(nrm, axis=1, keepdims=True) + 1e-9
-        depth = (Z + 2) * dz
+    return frames + [frames[-1]] * 3
+
+
+def voxel_frames(dapi, v: EBView, cfg: dict | None = None, z_um: float | None = None, head: str = "EB",
+                 turns: int = 16, block_um: float = 0.5) -> list:
+    """The EB as blocks (voxels) from the real stack, turning: every block above FIJIDTAcc's threshold,
+    colored by intensity. Pixels are binned to ~``block_um`` blocks; z is drawn compressed so a slice
+    block is as tall as it is wide (real spacing is in the caption)."""
+    tab_slices = [z for z, _ in v.slices]
+    boxes = np.stack([b.astype(float) for _, b in v.slices])
+    px = v.pixel_um
+    f = max(1, int(round(block_um / px)))
+    nz, ny, nx = boxes.shape
+    ny, nx = ny // f * f, nx // f * f
+    vol = boxes[:, :ny, :nx].reshape(nz, ny // f, f, nx // f, f).mean(axis=(2, 4))
+    filled = vol > v.threshold
+    lab, _ = ndi.label(filled)
+    cz = tab_slices.index(v.slice) if v.slice in tab_slices else nz // 2
+    c = lab[cz, vol.shape[1] // 2, vol.shape[2] // 2]
+    if c:
+        filled = lab == c
+    if not filled.any():
+        return []
+    zs, ys, xs = np.nonzero(filled)
+    sub = (slice(zs.min(), zs.max() + 1), slice(max(ys.min() - 1, 0), ys.max() + 2), slice(max(xs.min() - 1, 0), xs.max() + 2))
+    fill, val = filled[sub], vol[sub]
+    vmax = float(val[fill].max())
+    colors = FIRE(np.clip((val - v.threshold) / max(vmax - v.threshold, 1) * 0.55 + 0.45, 0, 1))
+    # matplotlib voxels are indexed (x, y, z); z up = higher slice
+    fill_x = np.transpose(fill, (2, 1, 0))
+    col_x = np.transpose(colors, (2, 1, 0, 3))
+    dz = float(z_um or 1.0)
+    span = tab_slices[sub[0]][0] if False else None  # noqa: F841
+    s0, s1 = tab_slices[zs.min()], tab_slices[zs.max()]
+    frames = []
+    title = f"{head} in 3D, block by block"
+    with plt.rc_context(_STYLE):
         for k in range(turns):
             fig = plt.figure(figsize=(7.2, 3.6))
-            ax = fig.add_axes([0.05, 0.0, 0.62, 0.95], projection="3d")
+            ax = fig.add_axes([0.02, 0.0, 0.6, 0.92], projection="3d")
             ax.set_facecolor(BG)
-            az = -60 + 360 / turns * k
-            light = np.array([np.cos(np.radians(az)) * 0.6, np.sin(np.radians(az)) * 0.6, 0.55])
-            shade = np.clip(np.abs(nrm @ (light / np.linalg.norm(light))), 0, 1)
-            mesh = Poly3DCollection(tri, alpha=0.95)
-            mesh.set_facecolor(FIRE(0.25 + 0.7 * shade))
-            mesh.set_edgecolor("none")
-            ax.add_collection3d(mesh)
-            w = (n + 2) * px
-            ax.set_xlim(0, w)
-            ax.set_ylim(0, w)
-            ax.set_zlim(0, depth)
-            ax.set_box_aspect((w, w, depth))
-            ax.set_xticks([])
-            ax.set_yticks([])
-            ax.set_zlabel("z (µm)", fontsize=8)
-            ax.tick_params(labelsize=7)
-            ax.grid(False)
-            for a_ in (ax.xaxis, ax.yaxis, ax.zaxis):
-                a_.set_pane_color((0.15, 0.16, 0.19, 1))
-            ax.view_init(elev=18 + 10 * np.sin(k / turns * 2 * np.pi), azim=az)
-            fig.text(0.7, 0.62, f"{head} in 3D,\nfrom your stack", fontsize=10, color=FG)
-            fig.text(0.7, 0.3, f"surface at FIJIDTAcc's\nthreshold {v.threshold:.0f};\n{s['box_um']:g} µm box, "
-                     f"{dz:g} µm slices.\nTaller in z than wide:\nthe microscope blurs more\nalong z, so the area is\n"
-                     "measured on one slice", fontsize=8, color="#aaa")
-            fig.suptitle(title, fontsize=11.5)
+            ax.voxels(fill_x, facecolors=col_x, edgecolors=(0, 0, 0, 0.35), linewidth=0.3)
+            side = max(fill_x.shape[0], fill_x.shape[1])
+            ax.set_box_aspect((fill_x.shape[0], fill_x.shape[1], side))  # z squashed: a ball, not a cigar
+            ax.set_axis_off()
+            ax.view_init(elev=22 + 8 * np.sin(k / turns * 2 * np.pi), azim=-60 + 360 / turns * k)
+            fig.text(0.64, 0.78, f"{int(fill.sum())} blocks above\nFIJIDTAcc's threshold {v.threshold:.0f}",
+                     fontsize=9, color=FG)
+            fig.text(0.64, 0.36, f"block: {f * px:.2f} × {f * px:.2f} µm\n(x, y), one slice tall\n"
+                     f"slices {s0} to {s1}, {dz:g} µm apart:\nreally {len(range(s0, s1 + 1)) * dz:.0f} µm tall, drawn\n"
+                     "squashed into a ball.\nThe microscope smears light\nalong z, so the area is\n"
+                     "measured on one slice.", fontsize=7.5, color="#aaa")
+            fig.suptitle(title, fontsize=11)
             frames.append(_frame(fig))
     return frames
+
+
+def stack_3d_frames(dapi, v: EBView, cfg: dict | None = None, z_um: float | None = None, head: str = "EB",
+                    turns: int = 16) -> list:
+    """FIJIDTAcc's slice search (thesis-figure layout) followed by the EB as turning 3D blocks."""
+    return slices_frames(dapi, v, cfg, head) + voxel_frames(dapi, v, cfg, z_um, head, turns)
 
 
 def explain_gif(dapi, row: pd.Series, pixel_um: float, dst: str | Path, cfg: dict | None = None,
