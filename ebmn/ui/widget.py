@@ -52,6 +52,12 @@ class _JobSignals(QObject):
     progress = Signal(int, int)  # emitted from the worker thread, handled in the Qt thread
 
 
+def explain_defaults() -> dict:
+    from ..explain import DEFAULTS  # imported late: it sets matplotlib's Agg backend
+
+    return dict(DEFAULTS)
+
+
 class InfoRow(QWidget):
     """One image or objective property: "known: 0.1705 µm (from the file) · change" or
     "unknown: set". The link opens an editor next to it."""
@@ -125,6 +131,8 @@ class EBMNWidget(QWidget):
         self.calib: dict = {}       # pixel_um / z_um -> (value or None, where it came from)
         self.groups: Groups | None = None
         self.compare_window = None
+        self._preview_dialog = None
+        self._then = None           # run after the current job ends
 
         # Everything sits in a scroll area, so a short screen scrolls the panel instead of
         # squeezing napari's canvas (which hid its slice slider).
@@ -272,7 +280,11 @@ class EBMNWidget(QWidget):
         vb = QVBoxLayout(box)
         self.keep_decon = QCheckBox("Keep deconvolved stacks on disk (about one channel's size each)")
         self.keep_fiji_images = QCheckBox("Keep FIJIDTAcc's EB images (needed later for U-Net training)")
-        for c in (self.keep_decon, self.keep_fiji_images):
+        self.make_gallery = QCheckBox("Make an EB gallery after measuring (one picture)")
+        self.explain_all = QCheckBox("Make a 'how it was measured' animation for every EB (slower)")
+        self.show_while_measuring = QCheckBox("Show the algorithm on my first mark while measuring")
+        for c in (self.keep_decon, self.keep_fiji_images, self.make_gallery, self.explain_all,
+                  self.show_while_measuring):
             c.toggled.connect(self._saving_changed)
             vb.addWidget(c)
         lay.addWidget(box)
@@ -425,6 +437,11 @@ class EBMNWidget(QWidget):
         self.table.setHorizontalHeaderLabels(["Mark", "Quality", "Area µm²", "Circularity", "Slice"])
         self.table.cellClicked.connect(self._jump_to_row)
         self.table.setMinimumHeight(180)
+        row = QHBoxLayout()
+        self.explain_btn = self._button(row, "Explain selected EB", self.explain_selected)
+        self.gallery_btn = self._button(row, "EB gallery", self.show_gallery)
+        row.addWidget(self._info("explain", "Pictures from your own data"))
+        lay.addLayout(row)
         self.table.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         lay.addWidget(self.table, 1)
 
@@ -652,9 +669,12 @@ class EBMNWidget(QWidget):
             self.f_for_training.setChecked(bool(self.ws.settings["filters"].get("for_training")))
             self.f_for_training.blockSignals(False)
         saving = self.ws.settings.get("saving", {})
-        for c, key in ((self.keep_decon, "deconvolved_stacks"), (self.keep_fiji_images, "fijidtacc_images")):
+        for c, key, default in ((self.keep_decon, "deconvolved_stacks", False),
+                                (self.keep_fiji_images, "fijidtacc_images", False),
+                                (self.make_gallery, "gallery", True), (self.explain_all, "explain_all", False),
+                                (self.show_while_measuring, "show_while_measuring", True)):
             c.blockSignals(True)
-            c.setChecked(bool(saving.get(key, False)))
+            c.setChecked(bool(saving.get(key, default)))
             c.blockSignals(False)
         if self.images:
             self._refresh_list()
@@ -1164,7 +1184,18 @@ class EBMNWidget(QWidget):
                 shutil.rmtree(work, ignore_errors=True)  # also after an error or Cancel
 
         self._start_job(f"Measuring {len(marks)} marks with FIJIDTAcc ({variant})", run,
-                        lambda t: self.show_results(t, variant=variant), indeterminate=True)
+                        lambda t: self._measured(t, variant), indeterminate=True)
+        if self.show_while_measuring.isChecked() and self._job is not None:
+            self._preview_while_measuring(marks.iloc[0])
+
+    def _measured(self, table: pd.DataFrame, variant: str):
+        self.show_results(table, variant=variant)
+        if self._preview_dialog is not None:
+            self._preview_dialog.close()
+            self._preview_dialog = None
+        if not table.empty and (self.make_gallery.isChecked() or self.explain_all.isChecked()):
+            every = self.explain_all.isChecked()
+            self._then = lambda: self.make_eb_pictures(every_eb=every)
 
     def show_results(self, table: pd.DataFrame, save: bool = True, variant: str = "raw"):
         self.results = table
@@ -1191,6 +1222,115 @@ class EBMNWidget(QWidget):
         if variant == "deconvolved" or prev is not None:
             text = f"[{variant}] {text}" + (f"\n[{other}] {convert.summary(prev)}" if prev is not None else "")
         self._say(text)
+
+    # ------------------------------------------------------------------ pictures from the user's own data
+    def _explain_inputs(self):
+        """(DAPI stack of the measured variant, pixel µm, z µm, output folder) or None with a message."""
+        if self.results.empty or self.path is None:
+            self._say("Measure first: these pictures show FIJIDTAcc's results.")
+            return None
+        px = self.calib.get("pixel_um", (None,))[0]
+        if px is None:
+            self._say("Pixel size is unknown: set it under Image info first.")
+            return None
+        dapi = self.decon if self.result_variant == "deconvolved" and self.decon is not None else self.dapi
+        out = (self.ws.image_dir(self.path) if self._ensure_workspace() is not None else
+               Path(tempfile.mkdtemp(prefix="ebmn_explain_"))) / "explain"
+        return dapi, float(px), self.calib.get("z_um", (None,))[0], out
+
+    def _explain_cfg(self):
+        return {"fijidtacc": {**explain_defaults(), **self.cfg.get("fijidtacc", {})}}
+
+    def explain_selected(self, row: int | None = None):
+        """Animate how FIJIDTAcc measured the EB selected in the table (or the first one)."""
+        inputs = self._explain_inputs()
+        if inputs is None:
+            return None
+        from .. import explain
+
+        dapi, px, z_um, out = inputs
+        if row is None:
+            sel = self.table.selectionModel().selectedRows() if self.table.selectionModel() else []
+            row = sel[0].row() if sel else max(self.table.currentRow(), 0)
+        r = self.results.iloc[row]
+        suffix = "_deconvolved" if self.result_variant == "deconvolved" else ""
+        dst = out / f"EB{int(r['Mark'])}{suffix}.gif"
+        cfg = self._explain_cfg()
+
+        def run(progress):
+            return explain.explain_gif(dapi, r, px, dst, cfg, z_um)
+
+        def done(path):
+            self._say(f"How EB #{int(r['Mark'])} was measured: {path}")
+            self._media(path, f"EB #{int(r['Mark'])}: how FIJIDTAcc measured it",
+                        "Slices searched, the 8 derivative lines, the threshold as a plane, and the result. "
+                        "Numbers are FIJIDTAcc's own.")
+
+        self._start_job(f"Drawing EB #{int(r['Mark'])}", run, done, indeterminate=True)
+        return dst
+
+    def show_gallery(self):
+        """Every measured EB of this image as tiles, largest first, with FIJIDTAcc's outline and area."""
+        return self.make_eb_pictures(every_eb=False)
+
+    def make_eb_pictures(self, every_eb: bool = False):
+        inputs = self._explain_inputs()
+        if inputs is None:
+            return None
+        from .. import explain
+
+        dapi, px, z_um, out = inputs
+        table, cfg = self.results.copy(), self._explain_cfg()
+        suffix = "_deconvolved" if self.result_variant == "deconvolved" else ""
+        dst = out / f"eb_gallery{suffix}.png"
+        title = self.path.stem
+
+        def run(progress):
+            explain.gallery({None: dapi}, table, px, dst, cfg, title=title, z_um=z_um)
+            if every_eb:
+                for i, (_, r) in enumerate(table.iterrows()):
+                    progress(i, len(table))
+                    explain.explain_gif(dapi, r, px, out / f"EB{int(r['Mark'])}{suffix}.gif", cfg, z_um)
+            return dst
+
+        def done(path):
+            more = f" and {len(table)} animations" if every_eb else ""
+            self._say(f"EB gallery{more} saved in {path.parent}")
+            self._media(path, f"EB gallery: {title}", "Every measured EB, largest first. Click a row and "
+                        "<b>Explain selected EB</b> to see how one was measured.")
+
+        self._start_job("Drawing the EB gallery" + (" and every EB" if every_eb else ""), run, done,
+                        indeterminate=not every_eb)
+        return dst
+
+    def _preview_while_measuring(self, mark: pd.Series):
+        """While Fiji runs, play the algorithm on the first mark, recomputed in the app (labelled preview)."""
+        px = self.calib.get("pixel_um", (None,))[0]
+        if px is None or self.dapi is None:
+            return
+        from .. import explain
+
+        try:
+            z_um = self.calib.get("z_um", (None,))[0]
+            cfg = self._explain_cfg()
+            row = explain.preview_row(self.dapi, float(mark["x"]), float(mark["y"]), int(mark["slice"]), float(px),
+                                      cfg, z_um)
+            out = Path(tempfile.mkdtemp(prefix="ebmn_preview_")) / "preview.gif"
+            explain.explain_gif(self.dapi, row, float(px), out, cfg, z_um)
+        except Exception as e:  # noqa: BLE001 - a preview must never stop a measurement
+            self._say(f"(No preview: {e})")
+            return
+        self._preview_dialog = self._media(out, "While FIJIDTAcc measures…",
+                                           "A preview on your first mark, recomputed in the app. FIJIDTAcc's own "
+                                           "numbers appear in the table when it finishes.")
+
+    def _media(self, path, title: str, caption: str):
+        from .help import MediaDialog
+
+        dlg = MediaDialog(path, title, caption, self)
+        dlg.show()
+        self._media_dialog = dlg
+        return dlg
 
     def _jump_to_row(self, row, _col):
         if self.results.empty:
@@ -1355,11 +1495,15 @@ class EBMNWidget(QWidget):
         self._job_timer.stop()
         self.job_box.hide()
         self._lock(False)
+        then, self._then = self._then, None
+        if then is not None:  # a follow-up step queued by the job that just ended
+            then()
 
     def _lock(self, busy: bool):
         """While a long step runs, steps that would clash with it are greyed out."""
         for w in (self.detect_btn, self.measure_btn, self.train_btn, self.decon_btn, self.add_train_btn,
-                  self.open_btn, self.image_list, self.batch_detect_btn, self.batch_measure_btn, self.channel, *self.part_boxes.values()):
+                  self.open_btn, self.image_list, self.batch_detect_btn, self.batch_measure_btn, self.channel, self.explain_btn, self.gallery_btn,
+                  *self.part_boxes.values()):
             w.setEnabled(not busy)
 
     # ------------------------------------------------------------------ filters (CNN preprocessing)
@@ -1476,7 +1620,10 @@ class EBMNWidget(QWidget):
     def _saving_changed(self, *_):
         if self.ws is not None:
             self.ws.save_settings(saving={"deconvolved_stacks": self.keep_decon.isChecked(),
-                                          "fijidtacc_images": self.keep_fiji_images.isChecked()})
+                                          "fijidtacc_images": self.keep_fiji_images.isChecked(),
+                                          "gallery": self.make_gallery.isChecked(),
+                                          "explain_all": self.explain_all.isChecked(),
+                                          "show_while_measuring": self.show_while_measuring.isChecked()})
 
     # ------------------------------------------------------------------ PSF / deconvolution
     def psf_settings(self) -> PSFSettings:

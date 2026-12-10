@@ -21,9 +21,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-ui = ["napari[pyqt6]", "qtpy", "dask"]
+ui = ["napari[pyqt6]", "qtpy", "dask", "matplotlib", "scikit-image", "pillow"]  # matplotlib etc.: EB pictures
 bigdata = ["zarr>=3", "dask"]
-dev = ["pytest", "pytest-qt", "napari[pyqt6]", "zarr>=3", "dask"]
+dev = ["pytest", "pytest-qt", "napari[pyqt6]", "zarr>=3", "dask", "matplotlib", "scikit-image", "pillow"]
 
 [project.scripts]
 ebmn = "ebmn.cli:main"

@@ -41,6 +41,10 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
   `compare()` (per-group stats + every EB with its group). UI: `ebmn/ui/compare.py` window.
 - `ebmn/batch.py`: CNN and FIJIDTAcc over many images (FIJIDTAcc in chunks, one Fiji start per
   chunk; the results table is split by its `Label` column, the premarked copy's file stem).
+- `ebmn/explain.py`: look-only pictures from the user's own results: EB gallery and per-EB "how it was
+  measured" GIFs. Redraws FIJIDTAcc's selection from its `EB Threshold`, `Slice` and centre (exact area
+  without Watershed, checked by `tests/golden/test_explain_golden.py`); `dta_lines` is FIJIDTAcc's
+  DerivativeThresh. It sets matplotlib's Agg backend, so the UI imports it lazily.
 - `ebmn/psf.py`: PSF (calculated widefield model or measured bead) and Richardson-Lucy deconvolution.
   Deconvolved DAPI is always an *extra* variant (`results_deconvolved.csv`); raw stays the default
   and is what the golden test locks.

@@ -1057,34 +1057,11 @@ def _region_at(img, thresh, c):
 
 
 def _dta(img, line_um=0.85, box_um=8.5):
-    """FIJIDTAcc's derivative threshold analysis (DerivativeThresh + derivative): 8 lines from the box
-    centre, each 'box/2' long and 'line width' wide; on each profile the steepest drop (central
-    difference) before the slope turns flat or positive; its intensity. Threshold = their mean."""
-    from scipy import ndimage as ndi
-    n = img.shape[0]
-    c = n / 2
-    L = int(round(box_um / 2 / PX))
-    half = int(round(line_um / PX)) // 2
-    out = []
-    for i in range(8):
-        ang = 0.785 * i
-        dx, dy = -np.cos(ang), -np.sin(ang)  # first line points left, then turns by 45°
-        t = np.arange(L + 1)
-        prof = np.zeros(len(t))
-        for o in range(-half, half + 1):  # average across the line width
-            px_, py_ = c + t * dx - o * dy, c + t * dy + o * dx
-            prof += ndi.map_coordinates(img, [py_ - 0.5, px_ - 0.5], order=1, mode="nearest")
-        prof /= 2 * half + 1
-        big, k_at = 0.0, 0
-        for k in range(1, len(prof) - 1):
-            der = (prof[k + 1] - prof[k - 1]) / (2 * PX)
-            if der < big:
-                big, k_at = der, k
-            if big < 0 and der >= 0:
-                break
-        out.append(dict(angle=ang, dx=dx, dy=dy, prof=prof, k=k_at, intensity=prof[k_at] if k_at else 0.0))
-    vals = [o["intensity"] for o in out if o["intensity"]]
-    return out, float(np.mean(vals))
+    """FIJIDTAcc's derivative threshold analysis, the same code the app uses on real EBs."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from ebmn.explain import dta_lines
+
+    return dta_lines(img, PX, box_um, line_um)
 
 
 # ------------------------------------------------------------------------------- 3D: threshold mountain

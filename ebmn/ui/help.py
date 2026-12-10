@@ -159,6 +159,14 @@ HELP: dict[str, tuple[str, str, str | None]] = {
     "learn": (
         "Short animations: fluorescence, pixel size, NA, z-stacks and thresholds in 3D, Watershed, CNNs, U-Net.",
         "", None),
+    "explain": (
+        "Pictures from your own data: every measured EB with its outline and area, or one EB step by step.",
+        "<b>EB gallery</b>: every measured EB of this image, largest first, with FIJIDTAcc's outline (green good, "
+        "red bad, yellow saturated) and area, on one gray scale. <b>Explain selected EB</b>: pick a row in the "
+        "table; an animation shows the slices FIJIDTAcc searched, its 8 lines, the threshold as a plane through "
+        "the EB's intensity, and the result. The numbers are FIJIDTAcc's own; the pictures are redrawn from your "
+        "stack. <b>Show the algorithm while measuring</b> plays a preview on your first mark while Fiji runs. "
+        "Saved under <code>images/&lt;image&gt;/explain/</code>.", "dta.gif"),
     "circularity": (
         "4π · area / perimeter²: 1 for a perfect circle, lower for elongated or irregular shapes.", "", "circularity.gif"),
 }
@@ -318,3 +326,35 @@ class LearnWindow(QDialog):
         self.caption.setText(f"<b>{title}</b><br>{cap}{more}")
         self.prev_btn.setEnabled(i > 0)
         self.next_btn.setEnabled(i < len(LEARN) - 1)
+
+
+class MediaDialog(QDialog):
+    """Shows one picture or animation made from the user's own data (EB gallery, 'how it was measured')."""
+
+    def __init__(self, path, title: str, caption: str = "", parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.path = Path(path)
+        lay = QVBoxLayout(self)
+        self.view = QLabel()
+        self.view.setAlignment(Qt.AlignCenter)
+        self.movie = None
+        if self.path.suffix.lower() == ".gif":
+            self.movie = _movie(self.path, 760)
+            self.view.setMovie(self.movie)
+            self.movie.start()
+        else:
+            from qtpy.QtGui import QPixmap
+
+            pix = QPixmap(str(self.path))
+            if pix.width() > 1000:
+                pix = pix.scaledToWidth(1000, Qt.SmoothTransformation)
+            self.view.setPixmap(pix)
+        lay.addWidget(self.view)
+        self.caption = QLabel(f"{caption}<br><span style='color:#999'>Saved as {self.path}</span>")
+        self.caption.setWordWrap(True)
+        self.caption.setTextFormat(Qt.RichText)
+        lay.addWidget(self.caption)
+        close = QPushButton("Close")
+        close.clicked.connect(self.accept)
+        lay.addWidget(close)

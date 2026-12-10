@@ -92,6 +92,12 @@ The symbol in front of each image shows its progress: ○ new, ◔ CNN run, ◑ 
    and press **Delete**. **Ctrl+Z** / **Ctrl+Y** undo and redo; **Reset view** gets you back from 3D.
 4. **Measure with FIJIDTAcc.** Fiji runs in the background (about a minute). Each EB is drawn at
    its measured size: green = good, red = bad, yellow = saturated. Click a table row to jump to it.
+   While Fiji runs, a preview window plays the algorithm on your first mark. Afterwards the
+   **EB gallery** shows every EB of the image, largest first, with FIJIDTAcc's outline and area;
+   select a row and click **Explain selected EB** for an animation of how that EB was measured
+   (slices searched, the 8 derivative lines, the threshold as a plane through its intensity, the
+   result). These are drawn from your own stack with FIJIDTAcc's numbers and saved in
+   `images/<image>/explain/`; switch them on or off under *Saving*.
 5. **Next ▶.** Marks are saved automatically when you switch, and come back when you return.
 
 **Other channels and colors.** **Load other channels** (in *View*) adds every other channel as its

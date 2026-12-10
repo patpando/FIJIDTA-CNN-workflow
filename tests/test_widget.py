@@ -588,3 +588,44 @@ def test_other_channels_and_luts(widget, marked_stack):
     assert "Ch 1" in [widget.lut_layer.itemText(i) for i in range(widget.lut_layer.count())]
     widget.other_channels_btn.setChecked(False)
     assert not widget._channel_layers()
+
+
+def test_eb_gallery_and_explain_from_own_results(widget, marked_stack, tmp_path, qtbot):
+    from ebmn.ui.help import MediaDialog
+
+    widget.load(str(marked_stack))
+    widget.explain_selected()
+    assert "Measure first" in widget.status.text()
+    widget.fiji.setText(str(_fake_fiji(tmp_path)))
+    widget.measure()  # also plays a preview on the first mark while "Fiji" runs
+    assert widget._preview_dialog is not None and widget._preview_dialog.movie.isValid()
+    qtbot.waitUntil(lambda: widget._job is None, timeout=60000)  # measuring, then the gallery
+    out = widget.ws.image_dir(marked_stack) / "explain"
+    assert (out / "eb_gallery.png").exists() and widget._preview_dialog is None
+    assert isinstance(widget._media_dialog, MediaDialog)
+    widget.table.selectRow(2)
+    dst = widget.explain_selected()
+    qtbot.waitUntil(lambda: widget._job is None, timeout=60000)
+    assert dst.exists() and dst.name == f"EB{int(widget.results.iloc[2]['Mark'])}.gif"
+    assert widget._media_dialog.movie is not None and widget._media_dialog.movie.isValid()
+    widget.make_gallery.setChecked(False)
+    assert widget.ws.settings["saving"]["gallery"] is False
+
+
+def test_explain_matches_fijidtacc_on_golden_numbers():
+    """The outline redrawn from FIJIDTAcc's threshold gives FIJIDTAcc's area (no Watershed)."""
+    from ebmn import explain
+
+    rng = np.random.default_rng(0)
+    yy, xx = np.mgrid[:120, :120]
+    plane = 300 + 2000 * np.exp(-(((xx - 60) / 7) ** 2 + ((yy - 50) / 6) ** 2) ** 1.5) + 20 * rng.standard_normal((120, 120))
+    dapi = np.stack([plane * 0.5, plane, plane * 0.6])
+    lines, thr = explain.dta_lines(explain._box_at(plane, 60, 50, 25), 0.17)
+    assert len(lines) == 8 and 300 < thr < 2300
+    mask = explain.selection(explain._box_at(plane, 60, 50, 25), thr)
+    row = pd.Series({"Mark": 1, "Quality": "G", "Area": mask.sum() * 0.17 ** 2, "EB Threshold": thr,
+                     "watershed": 0, "Center X": 60.5, "Center Y": 50.5, "Slice": 2, "User Slice": 2})
+    v = explain.eb_view(dapi, row, 0.17, z_um=1.0)
+    assert v.exact and v.slice == 2 and [z for z, _ in v.slices] == [1, 2, 3]
+    pre = explain.preview_row(dapi, 59, 49, 1, 0.17, z_um=1.0)
+    assert pre["Slice"] == 2 and abs(pre["Center X"] - 60.5) <= 1 and pre["Quality"] == "preview"
