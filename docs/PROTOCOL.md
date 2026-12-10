@@ -102,6 +102,9 @@ run, ◑ marks reviewed, ● measured, ★ in the training set.
 1. **Open the image.** Click it in the list. The DAPI channel opens on its brightest slice. Marks
    already saved in a premarked TIFF, or from an earlier session, show as cyan circles on the
    *EB marks* layer.
+
+   ![The app with an image open: DAPI on the left, marks as cyan circles, the image list at the bottom of the panel](images/01_app_marks.png)
+
 2. **Get suggestions.** Click **2. Find candidates (CNN)**. Suggestions appear coloured by
    confidence. Raise or lower **Min confidence** until the shown ones look right, then click
    **Accept shown**. Skip this step if you have no weights.
@@ -119,6 +122,9 @@ run, ◑ marks reviewed, ● measured, ★ in the training set.
    the deconvolved data if *Use for CNN + measuring* is ticked, otherwise the raw data. Each EB is
    then drawn at its measured size: green = good, red = bad, yellow = saturated. The table lists
    area, circularity and slice; click a row to jump to that EB.
+
+   ![After measuring: the results table with each EB's quality, area, circularity and slice](images/02_app_measured.png)
+
 5. **Teach the CNN (optional).** When you are happy with the marks, click
    **5. Add this image to the training set**. EBs that FIJIDTAcc rated good become examples of
    EBs; suggestions you deleted become examples of what is not an EB.
@@ -142,6 +148,13 @@ pass 2 from the HIP, the quality checks, and a table of every slice with its are
 numbers are FIJIDTAcc's own. **EB figure** makes a publication-style panel (DAPI, other channel,
 merge, with insets) in black and white or colour.
 
+![Explain selected EB: how FIJIDTAcc measured one EB, step by step](images/06_explain_EB1.gif)
+
+![EB gallery: every measured EB with FIJIDTAcc's outline, largest first](images/04_eb_gallery.png)
+
+![EB figure: DAPI, the other channel and the merge, with insets](images/07_eb_figure.png)
+
+
 **EBs in all channels** (row under EB gallery) shows every measured EB in every channel on the EB's own
 slice, with FIJIDTAcc's outline, so channels can be compared EB by EB. Pick a channel under **check**
 (channel 3 by default in Lee lab stacks, α-pH3S10): an EB whose mean inside the outline is at least
@@ -149,13 +162,38 @@ slice, with FIJIDTAcc's outline, so channels can be compared EB by EB. Pick a ch
 with an α-pH3S10 signal is a mitotic micronucleus, not an EB. It only flags; FIJIDTAcc's quality and
 numbers are unchanged. Numbers per channel: `images/<image>/channel_check.csv`.
 
+![EBs in all channels: EB 5 lights up in channel 3 (×5.8), so it is flagged as a possible mitotic micronucleus](images/05_ebs_in_all_channels.png)
+
+
 **Channels:** click **Channels…** to name each channel, pick its colour (DAPI cyan by default,
 colourblind-friendly), choose which channels go in the merge, and optionally subtract an
 autofluorescence channel. This only changes what you see; FIJIDTAcc always measures raw DAPI.
 **Channels side by side** saves a picture of every channel at the current slice.
 
+![Load other channels: DAPI cyan, channel 3 red, DIC and autofluorescence left out of the merge](images/03_app_channels_merged.png)
+
+
 You can stop at any time. Next session, pick the same data folder and the list shows where you
 left off.
+
+## Whole folders and strains
+
+**Measure a whole folder:** under *Batch*, choose *All images shown* and click **Measure all marked**.
+Every image with marks is measured: your edits in the app, or else the marks saved in a premarked
+TIFF. You can still open any image and add or delete marks first.
+
+**Compare strains:** click **Compare groups…**. Under *Group by file name*, pick a ready-made rule
+(for example *Strain = 2nd part of the name*, so `20210424_Twi8KO_set1_pos_5` goes into
+*Twi8KO*), click **Preview**, then **Apply**. Tick the groups to compare: the table shows mean EB
+area and more per group, with a Mann-Whitney p against the reference (WT if there is one).
+**Export CSV…** saves the numbers; **EB gallery by group** shows each strain's images with their EBs.
+
+![Compare groups: groups made from the file names, mean EB area per strain and p against WT](images/08_compare_groups.png)
+
+![EB gallery by group: each strain's images (lettered) and EB tiles tagged with image and mark](images/09_eb_gallery_by_group.png)
+
+The pictures in this protocol come from a made-up example stack (`scripts/make_protocol_pictures.py`),
+not from lab images.
 
 ## Part D: train the CNN, collect and share results
 
