@@ -4,6 +4,7 @@ image:
   dapi_channel: 2          # 1-based, as in ImageJ
 
 fijidtacc:                 # all sizes in microns, so they carry over between magnifications
+  engine: python           # python (ebmn/fijidtacc.py, same table, faster) or fiji (the macro in Fiji)
   line_width_um: 0.85
   min_area_px: 1
   title_cut: _set

@@ -23,12 +23,16 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--device", default="cpu")
     d.add_argument("--workspace", help="also save each image's candidates in this workspace folder")
 
-    m = sub.add_parser("measure", help="run FIJIDTAcc headless on premarked TIFFs")
+    m = sub.add_parser("measure", help="run FIJIDTAcc on premarked TIFFs (Python engine, or Fiji)")
     m.add_argument("images")
     m.add_argument("out_dir")
     m.add_argument("-c", "--config", default="tetrahymena_eb_40x",
                    help="preset name, or body/objective/microscope such as mn/63x/confocal")
-    m.add_argument("--fiji", help="Fiji launcher (default: $FIJI_EXE)")
+    m.add_argument("--fiji", help="Fiji launcher (default: $FIJI_EXE); only for --engine fiji")
+    m.add_argument("--engine", choices=["python", "fiji"],
+                   help="python (default, same results, faster) or fiji (runs the macro in Fiji)")
+    m.add_argument("--keep-images", action="store_true",
+                   help="also keep FIJIDTAcc's EB images (image stacks and masks come from Fiji)")
     m.add_argument("--deconvolved", action="store_true",
                    help="stacks come from ebmn deconvolve: don't flag saturation (it is judged on raw data)")
 
@@ -86,12 +90,12 @@ def main(argv: list[str] | None = None) -> int:
             io.to_overlay_csv(pts, a.overlay_csv)
         print(f"{len(pts)} candidates written to {a.out}")
     elif a.cmd == "measure":
-        from .fiji_bridge import run_fijidtacc
+        from .fiji_bridge import run_measure
 
         cfg = load_config(a.config)
         if a.deconvolved:
             cfg["fijidtacc"]["saturated_value"] = 65535
-        r = run_fijidtacc(cfg, a.images, a.out_dir, a.fiji)
+        r = run_measure(cfg, a.images, a.out_dir, a.fiji, engine=a.engine, keep_images=a.keep_images)
         sys.stdout.write(r.stdout)
         sys.stderr.write(r.stderr)
         return r.returncode
