@@ -106,11 +106,15 @@ The symbol in front of each image shows its progress: ○ new, ◔ CNN run, ◑ 
 own colored layer (stays on for the next images); DAPI is still what is analysed. **Color (LUT)**
 sets a lookup table for any image layer: gray, fire, HiLo (saturated in red), ice, inferno,
 magma, green, magenta and more. Colors are remembered per channel; until you pick one, each channel
-uses the color Fiji saved in the file. **Name channels…** says what each channel is (for example
-1 DIC, 2 DAPI, 4 autofluorescence) and which ones to show; names are kept for the whole output
-folder. Channels named DIC, brightfield or phase go underneath in gray and the fluorescence channels
-add up on top. **Channels side by side** saves a picture of the current slice with every channel
-next to each other plus the merge, marks circled (`images/<image>/channels_slice<n>.png`).
+uses colorblind-friendly defaults: DAPI cyan, DIC black and white, the others red, magenta or
+yellow. **Channels…** says what each channel is (for example 1 DIC, 2 DAPI, 4 autofluorescence),
+its color, and whether it goes in the merge, so you can merge only the channels you need. It can
+also show the other channels minus an autofluorescence channel (factor fitted automatically, or
+set by you); that is for looking only, FIJIDTAcc always measures the raw DAPI. Names, colors and
+choices are kept for the whole output folder. **Channels side by side** saves a picture of the
+current slice with every channel next to each other plus the merge, marks circled
+(`images/<image>/channels_slice<n>.png`). *Image info* shows each image's size, slices, depth
+and channels; images in one folder can differ (one golden stack has 3 channels, the others 4).
 
 A blue bar at the top shows progress of long steps, with **Cancel**. **Save premarked TIFF**
 gives a file FIJIDTAcc opens as usual; `marks_rois.zip` in the output folder loads into Fiji's

@@ -610,29 +610,41 @@ def test_named_channels_dic_underneath_and_side_by_side(widget, tmp_path):
     tifffile.imwrite(src, data, imagej=True, resolution=(1 / 0.17, 1 / 0.17),
                      metadata={"axes": "ZCYX", "spacing": 1.0, "unit": "micron", "LUTs": luts})
     assert stack.file_channel_colors(stack.stack_info(src)) == ["gray", "green", "red", "blue"]
-    widget.channel.setValue(3)
+    widget.channel.setValue(2)
     widget.load(str(src))
-    widget.set_channel_names({1: "DIC", 4: "autofluorescence"}, hidden=[2])
+    assert "50 × 40 px" in widget.dims_label.text() and "3 slices" in widget.dims_label.text()
+    assert "4 channels" in widget.dims_label.text()
+    widget.set_channel_names({1: "DIC", 4: "autofluorescence"}, hidden=[4])
+    assert "1 DIC" in widget.dims_text() and "2 (DAPI, measured)" in widget.dims_text()
     widget.other_channels_btn.setChecked(True)
     names = [l.name for l in widget.viewer.layers]
-    assert names[0] == "Ch 1: DIC" and "Ch 4: autofluorescence" in names and "Ch 2" in names
+    assert names[0] == "Ch 1: DIC" and "Ch 4: autofluorescence" in names and "Ch 3" in names
     dic = widget.viewer.layers["Ch 1: DIC"]
     assert dic.colormap.name == "gray" and dic.blending == "opaque"
-    assert widget.viewer.layers["Ch 4: autofluorescence"].colormap.name == "blue"  # as saved in the file
-    assert widget.viewer.layers["Ch 4: autofluorescence"].blending == "additive"
-    assert not widget.viewer.layers["Ch 2"].visible
-    assert widget._dapi_layer().blending == "additive"
-    widget.set_lut("magenta", layer="Ch 4: autofluorescence")
-    assert widget.ws.settings["luts"]["Ch 4"] == "magenta"
-    widget.load(str(src))  # names, colors and hidden channels come back
-    assert widget.viewer.layers["Ch 4: autofluorescence"].colormap.name == "magenta"
-    assert not widget.viewer.layers["Ch 2"].visible
+    assert widget.viewer.layers["Ch 3"].colormap.name == "red"  # file's red reads well next to cyan
+    assert widget.viewer.layers["Ch 4: autofluorescence"].colormap.name == "magenta"  # file's blue doesn't
+    assert not widget.viewer.layers["Ch 4: autofluorescence"].visible  # left out of the merge
+    assert widget._dapi_layer().blending == "additive" and widget._dapi_layer().colormap.name == "cyan"
+    widget.set_lut("yellow", layer="Ch 4: autofluorescence")
+    assert widget.ws.settings["luts"]["Ch 4"] == "yellow"
+    widget.load(str(src))  # names, colors and the merge choice come back
+    assert widget.viewer.layers["Ch 4: autofluorescence"].colormap.name == "yellow"
+    assert not widget.viewer.layers["Ch 4: autofluorescence"].visible
     dlg = widget.edit_channels()
     dlg.reject()
     dst = widget.channel_panel(z=2, show=False)
     assert dst.exists() and dst.name == "channels_slice2.png"
+    # autofluorescence subtracted from the other fluorescence channels, for looking only
+    widget.set_channel_names({1: "DIC", 4: "autofluorescence"}, hidden=[], subtract=4)
+    names = [l.name for l in widget.viewer.layers]
+    assert "Ch 3 − Ch 4" in names and "DAPI − Ch 4 (look only)" in names
+    assert "Ch 1: DIC" in names  # DIC is never subtracted
+    assert not widget.viewer.layers["DAPI − Ch 4 (look only)"].visible
+    assert np.array_equal(np.asarray(widget._dapi_layer().data), widget.dapi)  # measured DAPI stays raw
+    assert widget.channel_panel(z=2, show=False).exists()
     widget.other_channels_btn.setChecked(False)
-    assert widget._dapi_layer().blending == "translucent"
+    assert widget._dapi_layer().blending == "translucent" and widget._dapi_layer().colormap.name == "gray"
+    assert not widget._channel_layers()
 
 
 def test_eb_gallery_and_explain_from_own_results(widget, marked_stack, tmp_path, qtbot):

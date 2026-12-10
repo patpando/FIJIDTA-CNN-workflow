@@ -148,16 +148,32 @@ HELP: dict[str, tuple[str, str, str | None]] = {
         "These boxes and masks are the ground truth that CNN2 (U-Net) learns from.", "unet.gif"),
     "channels": (
         "Show the image's other channels as colored layers. Only DAPI is measured; the others are for looking.",
-        "Each channel opens as its own layer in the color Fiji saved in the file (or one you pick under Color). "
+        "Each channel opens as its own layer: DAPI cyan, DIC black and white, the others red, magenta or yellow "
+        "(or the colors you pick under <b>Channels…</b> or Color). "
         "Fluorescence channels are mixed additively, so overlaps add up (green + red = yellow). Channels named DIC, "
         "brightfield or phase are transmitted light: they go underneath in gray as a backdrop. Switch one off with "
-        "its eye icon in the layer list or under <b>Name channels…</b>. The CNN and FIJIDTAcc always use the DAPI "
+        "its eye icon in the layer list, or leave it out of the merge under <b>Channels…</b>. The CNN and FIJIDTAcc always use the DAPI "
         "channel set in Settings. Stays on for the next images until you click again.", None),
+    "dims": (
+        "Width × height (in µm when the pixel size is known), slices and depth, channels with their names, bit depth.",
+        "Read from the file without loading the pixels. Images in one folder can differ: one stack may have 3 "
+        "channels and the next 4, so check the DAPI channel number in Settings when that happens. Hover an image "
+        "in the list to see its size once it has been opened.", None),
+    "subtract": (
+        "Show the other channels minus an autofluorescence channel. For looking only: DAPI is measured raw.",
+        "Each fluorescence channel is shown as signal − factor × (autofluorescence − its background). With "
+        "<b>auto</b>, the factor is fitted on the middle slice from the dim pixels (below the 95th percentile), "
+        "where nearly all light is autofluorescence, so the real stain hardly counts. Set a factor yourself if it "
+        "removes too much or too little. Subtraction can also remove real signal (Leica's note on "
+        "autofluorescence), which is why FIJIDTAcc always gets the raw DAPI channel. DAPI minus "
+        "autofluorescence is added as an extra layer, switched off.", None),
     "channel_names": (
-        "Say what each channel is (e.g. 1 DIC, 3 DAPI, 4 autofluorescence) and which ones to show.",
+        "Name each channel (e.g. 1 DIC, 2 DAPI, 4 autofluorescence), pick its color and whether it goes in the merge.",
         "The names are saved with the output folder, so every image in it is labeled the same way, and they appear in "
         "the layer list and the side-by-side pictures. Naming a channel DIC, brightfield or phase shows it in gray "
-        "underneath the fluorescence. Names only change what you see; the measured channel is set in Settings.",
+        "underneath the fluorescence in black and white. Default colors are easy to tell apart for colorblind readers: "
+        "DAPI cyan, others red, magenta or yellow (Jambor et al. 2021). Leave a channel out of the merge to see "
+        "only the ones you need. Names and colors only change what you see; the measured channel is set in Settings.",
         None),
     "channel_panel": (
         "Picture of the current slice: every channel side by side, then the merge, with the marks circled.",

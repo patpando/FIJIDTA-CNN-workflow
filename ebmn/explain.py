@@ -559,11 +559,7 @@ _RGB = {"gray": (1, 1, 1), "green": (0, 1, 0), "red": (1, 0, 0), "blue": (0.25, 
         "cyan": (0, 1, 1), "yellow": (1, 1, 0)}
 
 
-def is_transmitted(name: str) -> bool:
-    """DIC, brightfield and phase contrast are transmitted light, not fluorescence: shown in gray, underneath."""
-    import re
-
-    return bool(re.search(r"\b(dic|bf|bright ?field|phase|transmitted|trans)\b", (name or "").lower()))
+from .channels import is_transmitted  # noqa: E402,F401  (kept here for callers)
 
 
 def _norm(plane: np.ndarray) -> np.ndarray:
@@ -579,13 +575,14 @@ def channel_panel(planes: list[dict], dst: str | Path, pixel_um: float | None = 
     ``planes``: dicts with ``channel`` (1-based), ``name``, ``color`` (gray, green, red, blue, magenta,
     cyan, yellow) and ``plane`` (2D array). Contrast is stretched per channel (0.5 to 99.8 percentile), so
     the picture is for looking, not for comparing brightness between channels. The merge puts
-    transmitted-light channels (DIC) underneath at half strength and adds the fluorescent ones on top.
+    transmitted-light channels (DIC) underneath at half strength and adds the fluorescent ones on top;
+    only planes with ``merge`` True (the default) go into it.
     ``marks`` (x, y in ImageJ pixels) are circled on every panel.
     """
     n = len(planes)
     h, w = np.asarray(planes[0]["plane"]).shape
     merge = np.zeros((h, w, 3))
-    for p in planes:
+    for p in [p for p in planes if p.get("merge", True)]:
         rgb = np.array(_RGB.get(p.get("color") or "gray", (1, 1, 1)))
         weight = 0.5 if is_transmitted(p.get("name", "")) else 1.0
         merge += weight * _norm(p["plane"])[..., None] * rgb
@@ -593,10 +590,11 @@ def channel_panel(planes: list[dict], dst: str | Path, pixel_um: float | None = 
     cols = n + 1
     fig, axes = plt.subplots(1, cols, figsize=(2.6 * cols, 2.6 * h / w + 0.5), facecolor=BG)
     shown = [(p, _norm(p["plane"])[..., None] * np.array(_RGB.get(p.get("color") or "gray", (1, 1, 1))))
-             for p in planes] + [({"channel": None, "name": "merge"}, merge)]
+             for p in planes] + [({"channel": None, "name": "merge", "title": "Merge: " + ", ".join(
+        str(p["channel"]) for p in planes if p.get("merge", True))}, merge)]
     for ax, (p, img) in zip(np.atleast_1d(axes), shown):
         ax.imshow(img)
-        head = "Merge" if p["channel"] is None else f"Ch {p['channel']}" + (f": {p['name']}" if p.get("name") else "")
+        head = p.get("title") or (f"Ch {p['channel']}" + (f": {p['name']}" if p.get("name") else ""))
         ax.set_title(head, color=FG, fontsize=9)
         if marks is not None and len(marks):
             ax.scatter(marks["x"].astype(float) - 0.5, marks["y"].astype(float) - 0.5, s=40, facecolors="none",

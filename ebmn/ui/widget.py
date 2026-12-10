@@ -12,6 +12,7 @@ import shutil
 import tempfile
 import threading
 import time
+import re
 from pathlib import Path
 
 import numpy as np
@@ -44,7 +45,7 @@ PANEL_WIDTH = 480               # px; the dock is never narrower than this
 UNDO_LIMIT = 200                # mark edits kept for Ctrl+Z
 CHANNEL_COLORS = ["green", "magenta", "yellow", "red", "cyan", "blue"]  # other channels, in order
 CHANNEL_NAMES = ["", "DIC", "DAPI", "autofluorescence", "brightfield", "GFP", "mCherry", "Hoechst", "CFP", "YFP"]
-PLAIN_COLORS = ("gray", "green", "red", "blue", "magenta", "cyan", "yellow")
+PLAIN_COLORS = ("gray", "cyan", "red", "magenta", "yellow", "green", "blue")
 LUTS = ["gray", "fire", "HiLo", "ice", "inferno", "magma", "viridis", "turbo", "green", "magenta", "cyan",
         "yellow", "red", "blue", "I Orange", "I Purple", "I Forest", "I Blue", "I Bordeaux"]
 STATUS_MARK = {"new": "○", "candidates": "◔", "reviewed": "◑", "measured": "●", "in_training": "★"}
@@ -196,6 +197,9 @@ class EBMNWidget(QWidget):
         # --- what is known about the image and objective: from the file, set by the user, or unknown
         box = self._box("Image info", "pixel_size")
         form = QFormLayout(box)
+        self.dims_label = QLabel("<span style='color:gray'>– (open an image)</span>")
+        self.dims_label.setWordWrap(True)
+        form.addRow(self._label("Size", "dims"), self.dims_label)
         self.pixel_edit = QDoubleSpinBox(minimum=0.0, maximum=100.0, singleStep=0.01, decimals=4, suffix=" µm")
         self.pixel_edit.setSpecialValueText("forget")
         self.pixel_row = InfoRow(self.pixel_edit, " µm", lambda v: self.set_calibration("pixel_um", v))
@@ -382,7 +386,7 @@ class EBMNWidget(QWidget):
         row.addWidget(self.lut)
         vlay.addLayout(row)
         row = QHBoxLayout()
-        self.channels_btn = self._button(row, "Name channels…", self.edit_channels)
+        self.channels_btn = self._button(row, "Channels…", self.edit_channels)
         self.channels_btn.setToolTip(tooltip("channel_names"))
         self.panel_btn = self._button(row, "Channels side by side", self.channel_panel)
         self.panel_btn.setToolTip(tooltip("channel_panel"))
@@ -704,10 +708,14 @@ class EBMNWidget(QWidget):
         return self.ws
 
     def _refresh_list(self):
-        status = {}
+        status, dims = {}, {}
         if self.ws is not None:
             m = self.ws.manifest()
             status = dict(zip(m["image_id"], m["status"]))
+            if {"size", "slices", "channels"} <= set(m.columns):
+                dims = {i: f"{sz} px, {int(zs)} slices, {int(cs)} channels"
+                        for i, sz, zs, cs in zip(m["image_id"], m["size"], m["slices"], m["channels"])
+                        if isinstance(sz, str) and zs == zs and cs == cs}
         groups_of = {}
         if self.groups is not None:
             for g, ids in self.groups.members.items():
@@ -721,8 +729,10 @@ class EBMNWidget(QWidget):
             iid = self.ws.image_id(p) if self.ws else p.name
             st = status.get(iid, "new")
             gs = groups_of.get(iid)
-            self.image_list.item(row).setText(f"{STATUS_MARK.get(st, '○')} {iid}  ({st})"
-                                              + (f"  [{', '.join(sorted(gs))}]" if gs else ""))
+            item = self.image_list.item(row)
+            item.setText(f"{STATUS_MARK.get(st, '○')} {iid}  ({st})" + (f"  [{', '.join(sorted(gs))}]" if gs else ""))
+            d = dims.get(iid)
+            item.setToolTip(f"{iid}: {d}" if d else f"{iid}: open it once to see its size, slices and channels")
         self.image_list.blockSignals(False)
         self._apply_filter()
 
@@ -779,7 +789,7 @@ class EBMNWidget(QWidget):
     def load(self, path):
         self.path = Path(path)
         si = stack.stack_info(self.path)
-        self.info = {**si.as_dict(), "n_channels": si.shape[1]}
+        self.info = {**si.as_dict(), "n_channels": si.shape[1], "n_slices": si.shape[0], "dtype": si.dtype}
         self._ensure_workspace()
         self.calib = self._calibration(si)
         px, z = self.calib["pixel_um"][0], self.calib["z_um"][0]
@@ -818,7 +828,8 @@ class EBMNWidget(QWidget):
             if prev is not None and (variant == "raw" or self.variant() == "deconvolved"):
                 self.show_results(prev, save=False, variant=variant)
         self._loaded_marks = pts
-        self.ws.update(self.path, n_marks=len(pts))
+        self.ws.update(self.path, n_marks=len(pts), slices=si.shape[0], channels=si.shape[1],
+                       size=f"{si.shape[3]}x{si.shape[2]}")
         self._refresh_list()
         self._show_info()
         self._groups_changed()
@@ -832,7 +843,7 @@ class EBMNWidget(QWidget):
 
     # ------------------------------------------------------------------ other channels and colors
     def _channel_layers(self):
-        return [l for l in self.viewer.layers if l.name.startswith("Ch ")]
+        return [l for l in self.viewer.layers if l.name.startswith(("Ch ", "DAPI − "))]
 
     def channel_names(self) -> dict[int, str]:
         """What each channel is (e.g. {1: "DIC", 4: "autofluorescence"}), set once per output folder."""
@@ -840,45 +851,83 @@ class EBMNWidget(QWidget):
         return {int(k): str(v) for k, v in names.items() if v}
 
     def hidden_channels(self) -> set[int]:
+        """Channels left out of the merge (still in the side-by-side picture)."""
         return {int(c) for c in ((self.ws.settings.get("channels_hidden") or []) if self.ws is not None else [])}
 
-    def _channel_layer_name(self, c: int) -> str:
+    def subtract_channel(self) -> int | None:
+        c = self.ws.settings.get("subtract_channel") if self.ws is not None else None
+        n = int(self.info.get("n_channels", 0) or 0)
+        return int(c) if c and (not n or int(c) <= n) and int(c) != self.channel.value() else None
+
+    def _channel_layer_name(self, c: int, minus: int | None = None) -> str:
         name = self.channel_names().get(c)
-        return f"Ch {c}: {name}" if name else f"Ch {c}"
+        base = f"Ch {c}: {name}" if name else f"Ch {c}"
+        return f"{base} − Ch {minus}" if minus else base
 
-    def _channel_color(self, c: int, i: int = 0) -> str:
-        """Saved color for this channel, else the color saved in the file (as Fiji shows it), else a default."""
-        from ..explain import is_transmitted
+    def channel_colors(self) -> dict[int, str]:
+        """Every channel's color: what you picked, else colorblind-friendly defaults (DAPI cyan, DIC black
+        and white, the others red, magenta or yellow, using the file's own color when it is one of those)."""
+        from ..channels import default_colors
 
-        if is_transmitted(self.channel_names().get(c, "")):
-            default = "gray"
-        else:
-            colors = stack.file_channel_colors(stack.stack_info(self.path)) if self.path is not None else []
-            file_color = colors[c - 1] if c - 1 < len(colors) else None
-            default = file_color if file_color and file_color != "gray" else CHANNEL_COLORS[i % len(CHANNEL_COLORS)]
-        return self._saved_lut(f"Ch {c}", default)
+        n = int(self.info.get("n_channels", 1) or 1)
+        file_colors = stack.file_channel_colors(stack.stack_info(self.path)) if self.path is not None else []
+        out = default_colors(n, self.channel.value(), self.channel_names(), file_colors)
+        dapi = self.channel.value()
+        return {c: self._saved_lut("DAPI" if c == dapi else f"Ch {c}", col) for c, col in out.items()}
+
+    def _subtraction(self, signal_c: int, auto_c: int):
+        """(factor, background) for showing channel signal_c minus the autofluorescence channel, estimated
+        on the middle slice, or the factor you set."""
+        from ..channels import plan_subtraction
+
+        z = int(self.info.get("n_slices") or stack.stack_info(self.path).shape[0]) // 2
+        sig = np.asarray(stack.lazy_dapi(self.path, signal_c)[z])
+        auto = np.asarray(stack.lazy_dapi(self.path, auto_c)[z])
+        k, bg = plan_subtraction(sig, auto)
+        fixed = self.ws.settings.get("subtract_factor") if self.ws is not None else None
+        return (float(fixed) if fixed else k), bg
 
     def _add_other_channels(self, big: bool):
-        """Every channel except DAPI as its own layer. Fluorescence channels mix additively; DIC and other
-        transmitted-light channels go underneath in gray. DAPI stays what is analysed."""
-        from ..explain import is_transmitted
+        """Every channel except DAPI as its own layer. Fluorescence channels in the merge add up; DIC and
+        other transmitted-light channels go underneath in black and white; channels left out of the merge
+        are loaded but switched off. With an autofluorescence channel to subtract, the other fluorescence
+        channels are shown minus it, and DAPI gets an extra (switched off) look-only layer. DAPI itself
+        stays what is analysed."""
+        from ..channels import is_transmitted, subtract
 
         n = int(self.info.get("n_channels", 1))
-        others = [c for c in range(1, n + 1) if c != self.channel.value()]
-        names, hidden = self.channel_names(), self.hidden_channels()
-        for i, c in enumerate(others):
-            data = stack.lazy_dapi(self.path, c) if big else stack.read_dapi(self.path, c)
+        dapi_c = self.channel.value()
+        others = [c for c in range(1, n + 1) if c != dapi_c]
+        names, hidden, colors, auto_c = self.channel_names(), self.hidden_channels(), self.channel_colors(), \
+            self.subtract_channel()
+        read = (lambda c: stack.lazy_dapi(self.path, c)) if big else (lambda c: stack.read_dapi(self.path, c))
+        auto = read(auto_c) if auto_c else None
+        self._subtracted = {}
+        for c in others:
             under = is_transmitted(names.get(c, ""))
-            layer = self.viewer.add_image(data, name=self._channel_layer_name(c), scale=self._scale(),
-                                          blending="opaque" if under else "additive",
-                                          colormap=self._channel_color(c, i), visible=c not in hidden,
-                                          contrast_limits=None if not big else _limits(data))
+            data, minus = read(c), None
+            if auto is not None and c != auto_c and not under:
+                k, bg = self._subtraction(c, auto_c)
+                data, minus = subtract(data, auto, k, bg), auto_c
+                self._subtracted[c] = k
+            layer = self.viewer.add_image(data, name=self._channel_layer_name(c, minus), scale=self._scale(),
+                                          blending="opaque" if under else "additive", colormap=colors[c],
+                                          visible=c not in hidden and c != auto_c,
+                                          contrast_limits=None if not big and minus is None else _limits(data))
             if under:  # transmitted light is the backdrop
                 self.viewer.layers.move(self.viewer.layers.index(layer), 0)
         dapi = self._dapi_layer()
         if dapi is not None:
             dapi.blending = "additive" if others else "translucent"
-            dapi.visible = self.channel.value() not in hidden
+            dapi.colormap = colors[dapi_c] if others else self._saved_lut("DAPI", "gray")
+            dapi.visible = dapi_c not in hidden
+        if auto is not None and self.dapi is not None:
+            k, bg = self._subtraction(dapi_c, auto_c)
+            self._subtracted[dapi_c] = k
+            data = subtract(self.dapi, auto, k, bg)
+            self.viewer.add_image(data, name=f"DAPI − Ch {auto_c} (look only)", scale=self._scale(),
+                                  blending="additive", colormap=colors[dapi_c], visible=False,
+                                  contrast_limits=_limits(data))
         for name in (RESULTS, MARKS):  # points stay on top
             if name in self.viewer.layers:
                 self.viewer.layers.move(self.viewer.layers.index(name), len(self.viewer.layers))
@@ -896,62 +945,98 @@ class EBMNWidget(QWidget):
         dapi = self._dapi_layer()
         if dapi is not None:
             dapi.blending, dapi.visible = "translucent", True
+            dapi.colormap = self._saved_lut("DAPI", "gray")
         if not on or self.path is None:
             return
         n = self._add_other_channels(self.dapi is not None and not isinstance(self.dapi, np.ndarray))
         dapi = self.channel.value()
+        note = ""
+        if self._subtracted:
+            note = (f" Shown minus channel {self.subtract_channel()} (autofluorescence, factor "
+                    + ", ".join(f"ch {c}: {k:.2f}" for c, k in self._subtracted.items()) + "), for looking only.")
         self._say(f"Loaded {n} more channel{'s' if n != 1 else ''} as colored layers. DAPI (channel {dapi}) is still "
-                  "the one the CNN and FIJIDTAcc use." if n else "This image has only the DAPI channel.")
+                  "the one the CNN and FIJIDTAcc use, raw." + note if n else "This image has only the DAPI channel.")
 
-    def set_channel_names(self, names: dict[int, str], hidden=()):
-        """Name the channels (e.g. 1: DIC, 4: autofluorescence) and choose which to show. Saved with the
-        output folder, so every image in it uses the same names. Only display: DAPI is still the analysed one."""
+    def set_channel_names(self, names: dict[int, str], hidden=(), colors: dict[int, str] | None = None,
+                          subtract: int | None = None, factor: float | None = None):
+        """Name the channels (e.g. 1: DIC, 4: autofluorescence), choose which go in the merge, their colors,
+        and optionally a channel to subtract from the others (look only). Saved with the output folder, so
+        every image in it is shown the same way. DAPI is still the analysed channel, always raw."""
         ws = self._ensure_workspace()
         if ws is None:
             return
-        ws.save_settings(channel_names={int(c): str(v).strip() for c, v in names.items() if str(v).strip()},
-                         channels_hidden=sorted(int(c) for c in hidden))
+        values = dict(channel_names={int(c): str(v).strip() for c, v in names.items() if str(v).strip()},
+                      channels_hidden=sorted(int(c) for c in hidden),
+                      subtract_channel=int(subtract) if subtract else None,
+                      subtract_factor=float(factor) if factor else None)
+        if colors:
+            luts = dict(ws.settings.get("luts") or {})
+            for c, col in colors.items():
+                luts["DAPI" if int(c) == self.channel.value() else f"Ch {int(c)}"] = col
+            values["luts"] = luts
+        ws.save_settings(**values)
         if self.path is not None and self.other_channels_btn.isChecked():
             self.show_other_channels(True)
-        elif self.path is not None:
-            dapi = self._dapi_layer()
-            if dapi is not None:
-                dapi.visible = True
+        if self.path is not None:
+            self._show_info()
 
     def edit_channels(self):
-        """Small window: one row per channel with its name and a Show box."""
+        """Small window: one row per channel with its name, color and 'in merge' box, plus the
+        autofluorescence channel to subtract."""
         n = int(self.info.get("n_channels", 0) or 0) if self.path is not None else 0
         n = max(n, max(self.channel_names(), default=0), 1)
-        names, hidden = self.channel_names(), self.hidden_channels()
+        names, hidden, colors = self.channel_names(), self.hidden_channels(), self.channel_colors()
+        dapi = self.channel.value()
         dlg = QDialog(self)
-        dlg.setWindowTitle("Name channels")
+        dlg.setWindowTitle("Channels")
         form = QFormLayout(dlg)
-        form.addRow(QLabel("What each channel is. Same names for every image in this output folder.\n"
-                           "Names with DIC, brightfield or phase are shown in gray, underneath the others."))
+        form.addRow(QLabel("What each channel is, its color and whether it goes in the merge.\nSame for every "
+                           "image in this output folder. DIC, brightfield or phase: black and white, underneath."))
         rows = {}
         for c in range(1, n + 1):
             name = QComboBox()
             name.setEditable(True)
             name.addItems(CHANNEL_NAMES)
-            name.setCurrentText(names.get(c, "DAPI (measured)" if c == self.channel.value() and c not in names else ""))
-            show = QCheckBox("show")
-            show.setChecked(c not in hidden)
+            name.setCurrentText(names.get(c, ""))
+            color = QComboBox()
+            color.addItems(list(PLAIN_COLORS))
+            color.setCurrentText(colors.get(c, "gray") if colors.get(c, "gray") in PLAIN_COLORS else "gray")
+            merge = QCheckBox("in merge")
+            merge.setChecked(c not in hidden)
             line = QHBoxLayout()
             line.addWidget(name, 1)
-            line.addWidget(show)
-            label = f"Channel {c}" + (" (DAPI, measured)" if c == self.channel.value() else "")
-            form.addRow(label, line)
-            rows[c] = (name, show)
+            line.addWidget(color)
+            line.addWidget(merge)
+            form.addRow(f"Channel {c}" + (" (DAPI, measured)" if c == dapi else ""), line)
+            rows[c] = (name, color, merge)
+        sub = QComboBox()
+        sub.addItem("none", None)
+        for c in range(1, n + 1):
+            if c != dapi:
+                sub.addItem(f"channel {c}" + (f" ({names[c]})" if c in names else ""), c)
+        cur = self.subtract_channel()
+        if cur:
+            sub.setCurrentIndex(max(sub.findData(cur), 0))
+        factor = QDoubleSpinBox(minimum=0.0, maximum=50.0, singleStep=0.05, decimals=2)
+        factor.setSpecialValueText("auto")
+        factor.setValue(float((self.ws.settings.get("subtract_factor") if self.ws is not None else 0) or 0))
+        line = QHBoxLayout()
+        line.addWidget(sub, 1)
+        line.addWidget(QLabel("factor"))
+        line.addWidget(factor)
+        form.addRow(self._label("Subtract (look only)", "subtract"), line)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(dlg.accept)
         buttons.rejected.connect(dlg.reject)
         form.addRow(buttons)
 
         def save():
-            got = {c: w[0].currentText() for c, w in rows.items() if w[0].currentText() != "DAPI (measured)"}
-            self.set_channel_names(got, [c for c, w in rows.items() if not w[1].isChecked()])
-            self._say("Channel names saved: " + (", ".join(f"{c} = {v}" for c, v in self.channel_names().items())
-                                                  or "none") + ".")
+            self.set_channel_names({c: w[0].currentText() for c, w in rows.items()},
+                                   [c for c, w in rows.items() if not w[2].isChecked()],
+                                   {c: w[1].currentText() for c, w in rows.items()},
+                                   sub.currentData(), factor.value() or None)
+            self._say("Channels saved: " + (", ".join(f"{c} = {v}" for c, v in self.channel_names().items())
+                                             or "no names") + ".")
 
         dlg.accepted.connect(save)
         dlg.show()
@@ -959,27 +1044,35 @@ class EBMNWidget(QWidget):
         return dlg
 
     def channel_panel(self, z: int | None = None, show: bool = True):
-        """Every channel of the current slice side by side plus a merge, with the marks circled.
-        Saved as images/<image>/channels_slice<z>.png; for looking (each channel's contrast is stretched)."""
+        """Every channel of the current slice side by side plus a merge of the channels marked 'in merge',
+        with the marks circled. Saved as images/<image>/channels_slice<z>.png; for looking (each panel's
+        contrast is stretched on its own)."""
         if self.path is None:
             return self._say("Open a stack first.")
+        from ..channels import is_transmitted, plan_subtraction, subtract
         from ..explain import channel_panel
 
         if z is None:
             z = int(self.viewer.dims.current_step[0]) + 1 if self.viewer.dims.ndim >= 3 else 1
         n = int(self.info.get("n_channels", 1))
-        names, dapi = self.channel_names(), self.channel.value()
+        names, dapi, colors, hidden = self.channel_names(), self.channel.value(), self.channel_colors(), \
+            self.hidden_channels()
+        auto_c = self.subtract_channel()
+        raw = {c: np.asarray(stack.lazy_dapi(self.path, c)[z - 1]) for c in range(1, n + 1)}
+        fixed = self.ws.settings.get("subtract_factor") if self.ws is not None else None
         planes = []
-        for i, c in enumerate(range(1, n + 1)):
-            plane = np.asarray(stack.lazy_dapi(self.path, c)[z - 1])
+        for c in range(1, n + 1):
             name = names.get(c) or ("DAPI" if c == dapi else "")
-            if c == dapi:
-                color = self._saved_lut("DAPI", "blue")
-                color = color if color in PLAIN_COLORS and color != "gray" else "blue"
-            else:
-                color = self._channel_color(c, i)
-                color = color if color in PLAIN_COLORS else "gray"
-            planes.append({"channel": c, "name": name, "plane": plane, "color": color})
+            plane, title = raw[c], None
+            if auto_c and c != auto_c and not is_transmitted(name):
+                k, bg = plan_subtraction(raw[c], raw[auto_c])
+                k = float(fixed) if fixed else k
+                plane = subtract(raw[c], raw[auto_c], k, bg)
+                title = f"Ch {c}" + (f": {name}" if name else "") + f" − {k:.2f}× ch {auto_c}"
+            color = colors.get(c, "gray")
+            planes.append({"channel": c, "name": name, "plane": plane, "title": title,
+                           "color": color if color in PLAIN_COLORS else "gray",
+                           "merge": c not in hidden and c != auto_c})
         marks = self.marks()
         here = marks[(marks["slice"].astype("Int64").fillna(-1) == z).to_numpy(bool)] if len(marks) else marks
         ws = self._ensure_workspace()
@@ -987,15 +1080,16 @@ class EBMNWidget(QWidget):
         channel_panel(planes, dst, self.info.get("pixel_um"), f"{self.path.name}, slice {z}", here)
         if show:
             self._media(dst, "Channels side by side",
-                        f"Slice {z}, each channel with its own contrast, then the merge. Circles: marks on this slice. "
-                        f"Saved to {dst}.")
+                        f"Slice {z}, each channel with its own contrast, then the merge of the channels marked "
+                        f"'in merge'. Circles: marks on this slice. Saved to {dst}.")
         return dst
 
     @staticmethod
     def _lut_key(name: str) -> str:
-        if name.startswith("DAPI ("):
+        if name.startswith("DAPI"):
             return "DAPI"
-        return name.split(":")[0] if name.startswith("Ch ") else name
+        m = re.match(r"Ch (\d+)", name)
+        return f"Ch {m.group(1)}" if m else name
 
     def _saved_lut(self, key: str, default: str) -> str:
         luts = (self.ws.settings.get("luts") or {}) if self.ws is not None else {}
@@ -1051,7 +1145,24 @@ class EBMNWidget(QWidget):
                 out[key] = (None, "")
         return out
 
+    def dims_text(self) -> str:
+        """e.g. '1296 × 966 px (220 × 164 µm), 22 slices, 4 channels: 1 DIC, 2 DAPI*, 3, 4 autofluorescence; 16-bit'."""
+        if self.path is None:
+            return ""
+        z, c = int(self.info.get("n_slices", 1)), int(self.info.get("n_channels", 1))
+        h, w = (self.dapi.shape[1], self.dapi.shape[2]) if self.dapi is not None else (0, 0)
+        px = self.calib.get("pixel_um", (None, ""))[0] if getattr(self, "calib", None) else None
+        dz = self.calib.get("z_um", (None, ""))[0] if getattr(self, "calib", None) else None
+        names, dapi = self.channel_names(), self.channel.value()
+        chans = ", ".join(f"{i}" + (f" {names[i]}" if i in names else "") + (" (DAPI, measured)" if i == dapi else "")
+                          for i in range(1, c + 1))
+        size = f"{w} × {h} px" + (f" ({w * px:.0f} × {h * px:.0f} µm)" if px else "")
+        depth = f"{z} slice{'s' if z != 1 else ''}" + (f" × {dz:g} µm = {z * dz:.1f} µm deep" if dz and z > 1 else "")
+        bits = np.dtype(self.info.get("dtype", "uint16")).itemsize * 8
+        return f"{size}, {depth}, {c} channel{'s' if c != 1 else ''}: {chans}; {bits}-bit"
+
     def _show_info(self):
+        self.dims_label.setText(self.dims_text() or "<span style='color:gray'>– (open an image)</span>")
         for key, row, edit in (("pixel_um", self.pixel_row, self.pixel_edit), ("z_um", self.z_row, self.z_edit)):
             value, src = self.calib.get(key, (None, ""))
             if self.path is None:
