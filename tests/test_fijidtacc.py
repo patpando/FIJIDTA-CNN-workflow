@@ -1,0 +1,120 @@
+"""Python FIJIDTAcc engine (ebmn.fijidtacc + ebmn.ijport). The full check against ImageJ is the golden
+test (tests/golden, engine=python); these cover the ImageJ details it depends on without images."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+import tifffile
+
+from ebmn import fijidtacc, ijport as ij, overlay
+from ebmn.config import load_config
+from ebmn.fiji_bridge import engine_for, run_measure
+
+PW = 0.1453  # µm per pixel, about the golden 40x images
+
+
+def blob_stack(centres, shape=(9, 80, 80), sigma=2.5, peak=2500, bg=100):
+    z, y, x = np.mgrid[0:shape[0], 0:shape[1], 0:shape[2]]
+    img = np.full(shape, float(bg))
+    for cz, cy, cx in centres:
+        img += peak * np.exp(-((x - cx) ** 2 + (y - cy) ** 2) / (2 * sigma**2) - (z - cz) ** 2 / 2.0)
+    return np.round(img).astype(np.uint16)
+
+
+def test_outline_round_trip():
+    rng = np.random.default_rng(1)
+    sel = rng.random((20, 24)) < 0.45
+    polys = ij.trace_outlines(sel)
+    acc = np.zeros(sel.shape, bool)
+    for p in polys:
+        acc ^= ij.polygon_mask(p, sel.shape)
+    assert (acc == sel).all()
+
+
+def test_one_pixel():
+    sel = np.zeros((5, 5), bool)
+    sel[2, 2] = True
+    whole, pieces = ij.create_selection(sel, 1.0, 1.0)
+    m = ij.measure(whole, np.ones((5, 5)), 1.0, 1.0)
+    # a traced 1-pixel outline: corner-corrected perimeter, so circularity is capped at 1
+    assert m["Area"] == 1 and m["Circ."] == 1
+
+
+def test_true_heights_match_imagej_steps():
+    rng = np.random.default_rng(0)
+    from scipy import ndimage as nd
+
+    for _ in range(20):
+        fg = nd.binary_opening(rng.random((25, 30)) < 0.6)
+        mf = ij._MaxFinder(ij.float_edm(fg))
+        for y in range(25):
+            for x in range(30):
+                assert mf.true_h(x, y) == mf._true_h_slow(x, y)
+
+
+def test_watershed_splits_touching_discs():
+    yy, xx = np.mgrid[0:40, 0:60]
+    fg = ((xx - 20) ** 2 + (yy - 20) ** 2 < 100) | ((xx - 37) ** 2 + (yy - 20) ** 2 < 100)
+    from scipy import ndimage as nd
+
+    assert nd.label(fg)[1] == 1
+    assert nd.label(ij.watershed(fg))[1] == 2
+
+
+def test_macro_caret_is_xor():
+    # FIJIDTAcc's sqrt(dx ^ 2 + dy ^ 2): ImageJ's ^ is XOR of the integer parts
+    assert fijidtacc._xor2_distance(3.7, 4.2) == pytest.approx(np.sqrt((3 ^ 2) + (4 ^ 2)))
+    assert np.isnan(fijidtacc._xor2_distance(-5, 0))
+
+
+def test_d2s_rounds_half_up_for_whole_numbers():
+    assert fijidtacc._d2s(8.5, 0) == "9"
+    assert fijidtacc._d2s(2.5, 0) == "3"
+    assert fijidtacc._d2s(1.23456, 3) == "1.235"
+
+
+def test_single_blob_is_good():
+    cfg = load_config("tetrahymena_eb_40x")
+    eng = fijidtacc.Engine(cfg, PW, PW, 1.0)
+    r = eng.measure_eb(blob_stack([(4, 40, 40)]), 40.5, 40.5, 5)
+    assert r["Quality"] == "G"
+    assert r["Slice"] == 5
+    assert (r["Center X"], r["Center Y"]) == (pytest.approx(40.5, abs=1), pytest.approx(40.5, abs=1))  # pixels
+    assert 0.3 < r["Area"] < 3
+
+
+def test_run_writes_table_and_log(tmp_path):
+    data = blob_stack([(4, 30, 30), (4, 30, 55)])
+    stack = np.stack([np.zeros_like(data), data], axis=1)  # ZCYX, DAPI = channel 2
+    src = tmp_path / "src.tif"
+    tifffile.imwrite(src, stack, imagej=True, resolution=(1 / PW, 1 / PW),
+                     metadata={"axes": "ZCYX", "spacing": 1.0, "unit": "micron"})
+    import pandas as pd
+
+    marks = pd.DataFrame({"image": "src.tif", "x": [30.5, 55.5], "y": [30.5, 30.5], "slice": [5, 5],
+                          "channel": 2, "source": "user", "confidence": np.nan})
+    img_dir = tmp_path / "images"
+    overlay.write_premarked(src, img_dir / "20240101_WT_set1_pos_1.tif", marks, 2)
+    cfg = load_config("tetrahymena_eb_40x")
+    r = run_measure(cfg, img_dir, tmp_path / "out", engine="python")
+    assert r.returncode == 0 and "FIJIDTAcc: 2 / 2" in r.stdout
+    from ebmn.io import read_fijidtacc_table
+
+    path = tmp_path / "out" / "20240101_WT.csv"  # named like FIJIDTAcc: title cut at "_set"
+    assert len(path.read_text().splitlines()) == 4  # header, FIJIDTAcc's second header row, 2 EBs
+    t = read_fijidtacc_table(path)
+    assert list(t["Quality"]) == ["G", "G"] and list(t["Mark"]) == [1, 2]
+    assert set(t["Label"]) == {"20240101_WT_set1_pos_1"}
+
+
+def test_engine_choice(monkeypatch):
+    monkeypatch.delenv("FIJI_EXE", raising=False)
+    cfg = load_config("tetrahymena_eb_40x")
+    assert cfg["fijidtacc"]["engine"] == "python"
+    assert engine_for(cfg) == ("python", "")
+    assert engine_for(cfg, "fiji")[0] == "fiji"
+    assert engine_for(cfg, keep_images=True, fiji_exe="/x/ImageJ")[0] == "fiji"  # EB stacks come from Fiji
+    assert engine_for(cfg, keep_images=True)[0] == "python"
+    with pytest.raises(ValueError):
+        engine_for(cfg, "matlab")

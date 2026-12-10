@@ -87,7 +87,7 @@ def _safe(name: str) -> str:
     return re.sub(r"[^\w.\-]+", "_", name)
 
 
-def measure_images(ws: Workspace, paths, cfg: dict, fiji_exe: str, calibration=None,
+def measure_images(ws: Workspace, paths, cfg: dict, fiji_exe: str | None = None, calibration=None,
                    keep_images: bool = False, chunk: int = MEASURE_CHUNK, progress=no_progress) -> BatchReport:
     """FIJIDTAcc on the reviewed marks (``marks.csv``) of each image; results saved per image.
 
@@ -120,7 +120,7 @@ def measure_images(ws: Workspace, paths, cfg: dict, fiji_exe: str, calibration=N
 
 
 def _measure_chunks(ws, todo, cfg, fiji_exe, keep_images, chunk, progress, rep):
-    from .fiji_bridge import run_fijidtacc
+    from .fiji_bridge import run_measure
 
     total, done = len(todo), 0
     for start in range(0, total, chunk):
@@ -139,7 +139,8 @@ def _measure_chunks(ws, todo, cfg, fiji_exe, keep_images, chunk, progress, rep):
                     rep.failed[iid] = f"{type(e).__name__}: {e}"
             if not names:
                 continue
-            r = run_fijidtacc(cfg, img_dir, out_dir, fiji_exe, progress=lambda *_: progress(done, total))
+            r = run_measure(cfg, img_dir, out_dir, fiji_exe, keep_images=keep_images,
+                            progress=lambda *_: progress(done, total))
             tables = sorted(out_dir.glob("*.csv"))
             if not tables:
                 for _, iid in names.values():

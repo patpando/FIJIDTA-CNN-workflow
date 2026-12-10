@@ -42,10 +42,17 @@ HELP: dict[str, tuple[str, str, str | None]] = {
         "The CNN model (.pth) used by 'Find candidates'.",
         "A CNN1 model file. Use one from Patrick, or train your own with steps 5 and 6; new models are "
         "saved in the output folder's <code>models/</code> and selected automatically.", "pipeline.gif"),
+    "engine": (
+        "Run FIJIDTAcc in Python (fast, no Fiji needed) or in Fiji. Both give the same table.",
+        "<b>Python</b> is FIJIDTAcc rewritten step by step in Python, down to ImageJ's line profiles, "
+        "threshold outlines, perimeters and Watershed. On Patrick's golden images it gives the same table as "
+        "the macro in Fiji (21 of 23 good, mean area 5.0431 µm²) in a few seconds instead of starting Fiji. "
+        "<b>Fiji</b> runs the macro itself; use it to double-check, or to keep FIJIDTAcc's EB image stacks "
+        "and masks for U-Net training (these come only from Fiji).", "dta.gif"),
     "fiji": (
-        "The Fiji launcher, e.g. ImageJ-win64.exe or fiji-windows-x64.exe. FIJIDTAcc runs inside it.",
-        "Point this at the Fiji program once. FIJIDTAcc runs in Fiji in the background when you measure; "
-        "your results are the same as running the macro by hand.", None),
+        "The Fiji launcher, e.g. ImageJ-win64.exe or fiji-windows-x64.exe. Only needed to measure with Fiji.",
+        "Point this at the Fiji program once if you want to measure with Fiji. FIJIDTAcc then runs in Fiji in "
+        "the background; your results are the same as running the macro by hand.", None),
     "training_set": (
         "The CSV that collects reviewed EBs (and deleted CNN suggestions) for training.",
         "Step 5 adds the open image to this file: EBs FIJIDTAcc rated good are examples of EBs, CNN "
