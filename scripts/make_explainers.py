@@ -10,6 +10,7 @@ the ⓘ help and the README's "Learn" gallery all show them; their order and cap
 from __future__ import annotations
 
 import io
+import os
 import sys
 from pathlib import Path
 
@@ -22,7 +23,9 @@ from matplotlib.patches import Circle, Polygon, Rectangle  # noqa: E402
 from PIL import Image  # noqa: E402
 from scipy.special import j1  # noqa: E402
 
-OUT = Path(__file__).resolve().parent.parent / "ebmn" / "ui" / "explainers"
+# EBMN_EXPLAINERS_OUT: write somewhere else, e.g. when EBMN_EXAMPLE puts a real image in (those GIFs hold
+# microscopy data and must not be committed into ebmn/ui/explainers).
+OUT = Path(os.environ.get("EBMN_EXPLAINERS_OUT") or Path(__file__).resolve().parent.parent / "ebmn" / "ui" / "explainers")
 BG, FG, ACCENT, GOOD, WARN = "#262930", "#e6e6e6", "#6ab0ff", "#5fd068", "#f0a030"
 plt.rcParams.update({"figure.facecolor": BG, "axes.facecolor": BG, "text.color": FG, "axes.labelcolor": FG,
                      "xtick.color": FG, "ytick.color": FG, "axes.edgecolor": "#555", "font.size": 10})
@@ -45,6 +48,20 @@ def _save(frames, name, ms=350, hold_last=6, colors=64):
 
 
 # ------------------------------------------------------------------------------- fluorescence microscopy
+def _example_dapi():
+    """A real DAPI crop for the 'camera image' (EBMN_EXAMPLE="stack.tif:channel:slice:y0:y1:x0:x1"),
+    or None to draw a made-up cell. Microscopy images never go in git; this reads the user's own file."""
+    spec = os.environ.get("EBMN_EXAMPLE")
+    if not spec:
+        return None
+    from ebmn import stack
+
+    path, ch, z, y0, y1, x0, x1 = spec.rsplit(":", 6)
+    img = np.asarray(stack.lazy_dapi(path, int(ch))[int(z) - 1], dtype=float)[int(y0):int(y1), int(x0):int(x1)]
+    lo, hi = np.percentile(img, [1, 99.7])
+    return np.clip((img - lo) / (hi - lo), 0, 1)
+
+
 def fluorescence():
     """DAPI fluorescence and the epifluorescence light path, with photons moving through it."""
     from matplotlib.patches import FancyBboxPatch
@@ -64,6 +81,9 @@ def fluorescence():
     cell += np.exp(-((xx - 44) ** 2 + (yy - 20) ** 2) / 6)  # EB
     cell += 0.7 * np.exp(-((xx - 17) ** 2 + (yy - 42) ** 2) / 3)  # micronucleus
     cell = np.clip(cell + 0.03 * rng.standard_normal(cell.shape), 0, 1)
+    real = _example_dapi()
+    if real is not None:
+        cell = real
     dapi = np.zeros(cell.shape + (3,))
     dapi[..., 0], dapi[..., 1], dapi[..., 2] = 0.2 * cell, 0.45 * cell, cell
 
@@ -75,8 +95,9 @@ def fluorescence():
     ]
     # light path (axes coords): lamp at right, dichroic in the middle, sample below, camera above
     lamp, dich, samp, cam = (0.93, 0.55), (0.45, 0.55), (0.45, 0.1), (0.45, 0.95)
+    stages = [(2 * a, 2 * b, txt) for a, b, txt in stages]  # twice the frames: smoother photons
     frames = []
-    for f in range(24):
+    for f in range(48):
         stage = next(i for i, (a, b, _) in enumerate(stages) if a <= f < b)
         fig = plt.figure(figsize=(7.2, 4.0))
         # spectra
@@ -105,7 +126,11 @@ def fluorescence():
         im.set_xticks([])
         im.set_yticks([])
         im.set_ylabel("camera image", fontsize=8)
-        if stage >= 2:
+        if stage >= 2 and real is not None:
+            fig.text(0.28, 0.24, "your image (DAPI)", fontsize=7.5, color=BLUE)
+            fig.text(0.28, 0.18, "EB (top)", fontsize=7.5, color=BLUE)
+            fig.text(0.28, 0.12, "macronucleus (bottom)", fontsize=7.5, color=BLUE)
+        elif stage >= 2:
             fig.text(0.28, 0.24, "macronucleus", fontsize=7.5, color=BLUE)
             fig.text(0.28, 0.18, "EB (top right)", fontsize=7.5, color=BLUE)
             fig.text(0.28, 0.12, "micronucleus", fontsize=7.5, color=BLUE)
@@ -129,9 +154,9 @@ def fluorescence():
         lp.add_patch(Rectangle((0.36, 0.9), 0.18, 0.07, fc="#333", ec=FG))
         lp.text(0.56, 0.92, "camera", fontsize=7.5)
         # photons: UV goes lamp -> dichroic -> sample, blue comes back sample -> camera
-        t = (f % 6) / 6
-        for k in range(4):
-            u = (t + k / 4) % 1
+        t = (f % 12) / 12  # each frame moves a photon 1/12 of the way; photons 1/3 apart
+        for k in range(3):
+            u = (t + k / 3) % 1
             if u < 0.5:
                 v = u / 0.5
                 p = (lamp[0] + (dich[0] - lamp[0]) * v, lamp[1])
@@ -144,6 +169,7 @@ def fluorescence():
                 lp.plot(dich[0] + 0.03, y, "o", color=BLUE, ms=7, mec="white", mew=0.5)
             if stage >= 3 and k == 0:  # stray UV reflected back is blocked by the dichroic and filter
                 lp.plot(dich[0] - 0.05, 0.4 + 0.1 * u, "x", color=UV, ms=6)
+        lp.annotate("", xy=(0.47, 0.53), xytext=(0.86, 0.53), arrowprops=dict(arrowstyle="->", color=UV, lw=1.2))
         lp.annotate("", xy=(0.43, 0.12), xytext=(0.43, 0.46), arrowprops=dict(arrowstyle="->", color=UV, lw=1.2))
         if stage >= 1:
             lp.annotate("", xy=(0.48, 0.88), xytext=(0.48, 0.12), arrowprops=dict(arrowstyle="->", color=BLUE, lw=1.2))
@@ -151,7 +177,7 @@ def fluorescence():
                  color=FG if stage < 3 else GOOD)
         fig.suptitle("Fluorescence microscopy with DAPI (widefield / epifluorescence)", fontsize=11)
         frames.append(_frame(fig))
-    _save(frames, "fluorescence.gif", ms=550, hold_last=4)
+    _save(frames, "fluorescence.gif", ms=280, hold_last=8)
 
 
 # ------------------------------------------------------------------------------ magnification -> pixel
@@ -265,58 +291,111 @@ def pixel_size():
     _save(frames, "pixel_size.gif", ms=900)
 
 
-# ---------------------------------------------------------------------------------- numerical aperture
+# --------------------------------------------------------------------------------- numerical aperture
 def numerical_aperture():
-    """A wider front lens (at the same focal distance) catches a wider cone of the blue DAPI light;
-    oil instead of air lets the steepest rays in. NA = n · sin θ."""
-    lam = 0.461  # DAPI emission, µm
-    f = 0.8      # focal distance in the drawing
-    steps = [(1.0, a) for a in (0.15, 0.3, 0.5, 0.75, 1.1, 1.6, 2.3)] + [(1.515, a) for a in (1.6, 2.0, 2.4)]
-    yy, xx = np.mgrid[-1.2:1.2:241j, -1.2:1.2:241j]
-    rr = np.hypot(xx, yy)
-    frames = []
-    for n, a in steps:
-        theta = np.arctan(a / f)
-        na = min(n * np.sin(theta), 1.45 if n > 1.2 else 0.95)
-        res = 0.61 * lam / na
-        fig, (ax, b) = plt.subplots(1, 2, figsize=(7.2, 3.6))
-        y0, top = -0.2, -0.2 + f
-        medium = "#3a5d3a" if n > 1.2 else BG
-        ax.add_patch(Rectangle((-2.6, y0), 5.2, f, fc=medium, ec="none", alpha=0.6))
-        ax.add_patch(Polygon([[0, y0], [-a, top], [a, top]], closed=True, fc="#3d7bff", alpha=0.55, ec="#6ab0ff"))
-        ax.add_patch(matplotlib.patches.Ellipse((0, top + 0.04), 2 * a, 0.16, fc="#bcd6ff", ec="white", lw=1))
-        body = max(a, 0.5) + 0.25
-        ax.add_patch(Polygon([[-body, top + 0.12], [body, top + 0.12], [body + 0.2, top + 0.75], [-body - 0.2, top + 0.75]],
-                             closed=True, fc="#4a4f5a", ec="#888"))
-        ax.text(0, top + 0.45, "objective", ha="center", va="center", fontsize=9)
-        ax.annotate("", xy=(a, top + 0.22), xytext=(-a, top + 0.22),
-                    arrowprops=dict(arrowstyle="<->", color=WARN, lw=1.2))
-        ax.text(a + 0.08, top + 0.18, "front lens", color=WARN, fontsize=8)
-        ax.plot([0, 0], [y0, top], ":", color=FG, lw=0.8)
-        arc = np.linspace(np.pi / 2 - theta, np.pi / 2, 20)
-        ax.plot(0.28 * np.cos(arc), y0 + 0.28 * np.sin(arc), color=FG, lw=1)
-        ax.text(0.1, y0 + 0.32, "θ", color=FG, fontsize=11)
-        ax.add_patch(Rectangle((-2.6, y0 - 0.25), 5.2, 0.25, fc="#8a8f9a", ec="none"))
-        ax.plot(0, y0, "o", color="#9fc3ff", ms=6)
-        ax.text(-2.5, y0 - 0.18, "slide: one DAPI-stained point", fontsize=8, color=BG)
-        ax.text(-2.5, top - 0.15, "oil  n = 1.515" if n > 1.2 else "air  n = 1.0", fontsize=9, color=FG)
-        ax.set_xlim(-2.6, 2.6)
-        ax.set_ylim(-0.5, 1.45)
-        ax.axis("off")
-        ax.set_title(f"NA = n · sin θ = {n:.3g} × sin {np.degrees(theta):.0f}° = {na:.2f}", fontsize=10)
-        v = 2 * np.pi * na * rr / lam
+    """NA = n · sin θ. Rays from one DAPI point: in air the steep ones bend away at the coverslip or
+    reflect back and miss the lens; oil (n = 1.515, like glass) lets them through. Higher NA gives a
+    smaller Airy disk, so two points 0.26 µm apart go from one blob to two."""
+    lam, n_glass, d = 0.461, 1.515, 0.26
+    # (medium index, NA) per frame: air sweep, hold, then oil sweep
+    air = [(1.0, v) for v in np.linspace(0.25, 0.95, 16)]
+    oil = [(n_glass, v) for v in np.linspace(0.95, 1.40, 10)]
+    steps = air + [air[-1]] * 3 + oil + [oil[-1]] * 4
+    xs = np.linspace(-0.8, 0.8, 321)
+    yy, xx = np.mgrid[-0.8:0.8:161j, -0.8:0.8:161j]
+
+    def airy(r, na):
+        v = 2 * np.pi * na * r / lam
         with np.errstate(invalid="ignore", divide="ignore"):
-            I = np.where(v == 0, 1.0, (2 * j1(v) / v) ** 2)
-        b.imshow(I ** 0.5, extent=(-1.2, 1.2, -1.2, 1.2), cmap="Blues_r", vmin=0, vmax=1)
-        b.add_patch(Circle((0, 0), res, fill=False, ec=WARN, lw=1.5, ls="--"))
-        b.set_xticks([-1, 0, 1])
-        b.set_yticks([])
-        b.set_xlabel("µm")
-        b.set_title(f"the point's image: resolution 0.61·λ/NA = {res:.2f} µm", fontsize=9)
-        fig.suptitle("Numerical aperture: a bigger lens angle catches more light, so a sharper image", fontsize=11)
-        fig.tight_layout()
+            return np.where(v == 0, 1.0, (2 * j1(v) / np.where(v == 0, 1, v)) ** 2)
+
+    frames = []
+    for n_med, na in steps:
+        oil_on = n_med > 1.2
+        th_med = np.arcsin(min(na / n_med, 0.999))  # acceptance half-angle in the medium
+        res = 0.61 * lam / na
+        fig = plt.figure(figsize=(7.2, 4.0))
+        # --- light path
+        ax = fig.add_axes([0.01, 0.1, 0.46, 0.76])
+        ax.set_xlim(-1.6, 1.6)
+        ax.set_ylim(-0.35, 1.5)
+        ax.axis("off")
+        t_glass, f = 0.18, 0.75  # coverslip thickness, gap to the lens
+        ax.add_patch(Rectangle((-1.6, -0.35), 3.2, 0.35, fc="#55606e", ec="none"))
+        ax.text(-1.55, -0.3, "sample", fontsize=7.5, color=FG)
+        ax.add_patch(Rectangle((-1.6, 0), 3.2, t_glass, fc="#9fb3c8", ec="none", alpha=0.55))
+        ax.text(1.55, 0.05, "coverslip  n 1.515", fontsize=7.5, ha="right", color=BG)
+        ax.add_patch(Rectangle((-1.6, t_glass), 3.2, f, fc="#c9a227" if oil_on else BG, alpha=0.25 if oil_on else 1,
+                               ec="none"))
+        ax.text(-1.55, t_glass + f - 0.1, "oil  n 1.515" if oil_on else "air  n 1.0", fontsize=8.5,
+                color="#e8c75a" if oil_on else FG)
+        top = t_glass + f
+        a = t_glass * np.tan(np.arcsin(na / n_glass)) + f * np.tan(th_med)  # lens half-width it takes
+        a = min(a, 1.45)
+        ax.add_patch(matplotlib.patches.Ellipse((0, top + 0.03), 2 * a, 0.1, fc="#bcd6ff", ec="white", lw=1))
+        body = max(a, 0.35) + 0.12
+        ax.add_patch(Polygon([[-body, top + 0.08], [body, top + 0.08], [body + 0.12, top + 0.55],
+                              [-body - 0.12, top + 0.55]], closed=True, fc="#4a4f5a", ec="#888"))
+        ax.text(0, top + 0.32, "objective", ha="center", va="center", fontsize=8.5)
+        # rays from the point at the bottom of the coverslip
+        for phi in np.radians(np.arange(-80, 81, 8)):
+            s_med = n_glass * np.sin(abs(phi)) / n_med
+            x1 = t_glass * np.tan(phi)
+            if s_med >= 1:  # total internal reflection at the coverslip surface
+                ax.plot([0, x1, 2 * x1], [0, t_glass, 0], color="#ff6b6b", lw=0.9, ls="--", alpha=0.85)
+                continue
+            psi = np.arcsin(s_med) * np.sign(phi)
+            x2 = x1 + f * np.tan(psi)
+            caught = abs(psi) <= th_med + 1e-9
+            col = "#4f8dff" if caught else "#777"
+            ax.plot([0, x1, np.clip(x2, -1.6, 1.6)], [0, t_glass, t_glass + f * min(1, 1.6 / max(abs(x2), 1e-9) * 0 + 1)],
+                    color=col, lw=1.2 if caught else 0.7, alpha=0.95 if caught else 0.6)
+        ax.plot(0, 0, "o", color="#9fc3ff", ms=6, mec="white", mew=0.6)
+        ax.text(1.55, -0.18, "one DAPI point", fontsize=7.5, ha="right")
+        ax.plot([], [], color="#4f8dff", label="caught by the lens")
+        ax.plot([], [], color="#777", label="misses the lens")
+        ax.plot([], [], color="#ff6b6b", ls="--", label="reflected back (lost)")
+        ax.legend(fontsize=7, loc="upper left", bbox_to_anchor=(0.0, 1.08), frameon=False, ncol=3,
+                  handlelength=1.4, columnspacing=0.8)
+        collected = (1 - np.cos(np.arcsin(na / n_glass))) / 2
+        ax.text(0, -0.48, f"NA = n · sin θ = {n_med:.3g} × sin {np.degrees(th_med):.0f}° = {na:.2f}     "
+                f"light caught: {100 * collected:.0f}%", ha="center", fontsize=9, color=FG)
+        # --- two points d apart
+        im = fig.add_axes([0.52, 0.42, 0.22, 0.42])
+        I2 = airy(np.hypot(xx - d / 2, yy), na) + airy(np.hypot(xx + d / 2, yy), na)
+        im.imshow(I2 / I2.max(), extent=(-0.8, 0.8, -0.8, 0.8), cmap="Blues_r", vmin=0, vmax=1)
+        im.plot([-d / 2, d / 2], [0.62, 0.62], color=WARN, lw=2)
+        im.text(0, 0.68, f"{d} µm", color=WARN, fontsize=7, ha="center", va="bottom")
+        im.set_xticks([])
+        im.set_yticks([])
+        im.set_title("two points, as imaged", fontsize=8.5)
+        ad = fig.add_axes([0.77, 0.42, 0.22, 0.42])
+        I1 = airy(np.hypot(xx, yy), na)
+        ad.imshow(I1 ** 0.5, extent=(-0.8, 0.8, -0.8, 0.8), cmap="Blues_r", vmin=0, vmax=1)
+        ad.add_patch(Circle((0, 0), res, fill=False, ec=WARN, lw=1.2, ls="--"))
+        ad.set_xticks([])
+        ad.set_yticks([])
+        ad.set_title(f"one point: Airy disk r = {res:.2f} µm", fontsize=8.5)
+        pr = fig.add_axes([0.55, 0.12, 0.42, 0.2])
+        prof = airy(np.abs(xs - d / 2), na) + airy(np.abs(xs + d / 2), na)
+        prof /= prof.max()
+        dip = 1 - prof[len(xs) // 2] / prof.max()
+        resolved = dip >= 0.2  # Rayleigh's limit (d = 0.61·λ/NA) gives a dip of about 26%
+        pr.fill_between(xs, prof, color=GOOD if resolved else WARN, alpha=0.35)
+        pr.plot(xs, prof, color=GOOD if resolved else WARN, lw=1.5)
+        for s in (-d / 2, d / 2):
+            pr.axvline(s, color="#888", ls=":", lw=0.8)
+        pr.set_xlim(-0.8, 0.8)
+        pr.set_ylim(0, 1.1)
+        pr.set_yticks([])
+        pr.set_xlabel("µm across both points", fontsize=8)
+        pr.tick_params(labelsize=7)
+        pr.set_title(f"dip {100 * dip:.0f}%: resolved, two objects" if resolved else
+                     f"dip {100 * dip:.0f}%: seen as one object (needs ~26%)",
+                     fontsize=8.5, color=GOOD if resolved else WARN)
+        fig.suptitle("Numerical aperture: steeper light caught, smaller blur, finer detail", fontsize=11)
         frames.append(_frame(fig))
-    _save(frames, "numerical_aperture.gif", ms=950)
+    _save(frames, "numerical_aperture.gif", ms=260, hold_last=8)
 
 
 # ------------------------------------------------------------------------------------------ circularity
@@ -977,8 +1056,347 @@ def unet():
     _save(frames, "unet.gif", ms=1900, hold_last=1)
 
 
+# ------------------------------------------------------------------------------------- 3D: shared data
+FIRE = matplotlib.colors.LinearSegmentedColormap.from_list(
+    "fire", ["#000000", "#20007a", "#7a00a8", "#d4145a", "#f8641a", "#fdb515", "#ffffff"])
+PX = 0.17  # µm per pixel (Lee lab 40x)
+
+
+def _eb_box(seed=2, n=50, mac=True):
+    """An 8.5 µm (50 px) EB box like FIJIDTAcc's: a bright EB, a bit of macronucleus in a corner, noise.
+    Counts are 12-bit like the camera (0-4095)."""
+    rng = np.random.default_rng(seed)
+    yy, xx = np.mgrid[:n, :n] - n / 2 + 0.5
+    r = np.hypot(xx / 1.1, yy)
+    img = 2600 * np.exp(-(r / 6.0) ** 3) + 260
+    if mac:
+        img += 1500 * np.exp(-(((xx + 30) / 14) ** 2 + ((yy - 22) / 14) ** 2) ** 2)
+    img += 60 * rng.standard_normal((n, n))
+    from scipy import ndimage as ndi
+    return ndi.gaussian_filter(img, 0.7)
+
+
+def _region_at(img, thresh, c):
+    from scipy import ndimage as ndi
+    lab, _ = ndi.label(img >= thresh)
+    return lab == lab[c] if lab[c] else np.zeros(img.shape, bool)
+
+
+def _dta(img, line_um=0.85, box_um=8.5):
+    """FIJIDTAcc's derivative threshold analysis, the same code the app uses on real EBs."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from ebmn.explain import dta_lines
+
+    return dta_lines(img, PX, box_um, line_um)
+
+
+# ------------------------------------------------------------------------------- 3D: threshold mountain
+def threshold_3d():
+    """The EB box as an intensity mountain (fire LUT). A threshold plane sinks; everything above it is
+    the EB, so the area grows as the threshold drops. FIJIDTAcc's own threshold comes from 8 lines."""
+    img = _eb_box()
+    n = img.shape[0]
+    _, t_dta = _dta(img)
+    yy, xx = np.mgrid[:n, :n]
+    levels = list(np.linspace(2700, 500, 22))
+    levels.insert(int(np.searchsorted(-np.array(levels), -t_dta)), t_dta)
+    frames = []
+    for k, T in enumerate(levels + [t_dta] * 4):
+        final = k >= len(levels)
+        fig = plt.figure(figsize=(7.2, 4.0))
+        ax = fig.add_axes([-0.04, 0.02, 0.62, 0.9], projection="3d")
+        ax.set_facecolor(BG)
+        ax.plot_surface(xx, yy, img, cmap=FIRE, vmin=0, vmax=3000, rstride=1, cstride=1, linewidth=0,
+                        antialiased=False, alpha=0.95)
+        plane = np.full_like(img, T)
+        ax.plot_surface(xx, yy, plane, color=GOOD if final else ACCENT, alpha=0.28, linewidth=0)
+        m = _region_at(img, T, (n // 2, n // 2))
+        ax.contour(xx, yy, m.astype(float), levels=[0.5], zdir="z", offset=T, colors=["white"], linewidths=1.2)
+        ax.set_zlim(0, 3200)
+        ax.set_xticks([])
+        ax.set_yticks([])
+        ax.set_zticks([0, 1000, 2000, 3000])
+        ax.tick_params(colors=FG, labelsize=7)
+        for a_ in (ax.xaxis, ax.yaxis, ax.zaxis):
+            a_.set_pane_color((0.15, 0.16, 0.19, 1))
+        ax.set_zlabel("intensity", fontsize=8, color=FG)
+        ax.view_init(elev=28, azim=-75 + 1.6 * k)
+        b = fig.add_axes([0.6, 0.2, 0.36, 0.64])
+        b.imshow(img, cmap=FIRE, vmin=0, vmax=3000)
+        b.contour(m, levels=[0.5], colors=["white"], linewidths=1.3)
+        b.add_patch(Rectangle((n - 13, n - 4), 1 / PX, 1.2, color="white"))
+        b.text(n - 13 + 0.5 / PX, n - 5, "1 µm", color="white", fontsize=7, ha="center")
+        b.axis("off")
+        area = m.sum() * PX * PX
+        b.set_title(f"threshold {T:.0f}  →  area {area:.2f} µm²", fontsize=9.5,
+                    color=GOOD if final else FG)
+        fig.text(0.78, 0.08, "FIJIDTAcc's threshold, from its 8 lines:\n"
+                 f"{t_dta:.0f}  (see 'How FIJIDTAcc picks the threshold')" if final else
+                 "lower threshold = bigger outline = bigger area", ha="center", fontsize=8,
+                 color=GOOD if final else "#aaa")
+        fig.suptitle("Thresholding in 3D: the EB is everything above the plane", fontsize=11.5)
+        frames.append(_frame(fig))
+    _save(frames, "threshold_3d.gif", ms=260, hold_last=6, colors=128)
+
+
+# ------------------------------------------------------------------------------------- DTA: 8 lines
+def dta():
+    """How FIJIDTAcc picks each EB's threshold: 8 lines from the centre, the steepest drop on each,
+    the mean of their intensities."""
+    img = _eb_box()
+    n = img.shape[0]
+    c = n / 2
+    lines, t_dta = _dta(img)
+    frames = []
+    for k in range(len(lines) + 2):
+        fig = plt.figure(figsize=(7.2, 3.9))
+        a = fig.add_axes([0.02, 0.1, 0.4, 0.75])
+        a.imshow(img, cmap="gray", vmin=0, vmax=3000)
+        a.axis("off")
+        done = lines[:min(k + 1, len(lines))]
+        for j, ln in enumerate(done):
+            cur = j == k
+            L = len(ln["prof"]) - 1
+            a.plot([c - 0.5, c - 0.5 + L * ln["dx"]], [c - 0.5, c - 0.5 + L * ln["dy"]],
+                   color=WARN if cur else ACCENT, lw=3.2 if cur else 1.5, alpha=0.9 if cur else 0.6,
+                   solid_capstyle="butt")
+            if ln["k"]:
+                a.plot(c - 0.5 + ln["k"] * ln["dx"], c - 0.5 + ln["k"] * ln["dy"], "o", color=GOOD, ms=5,
+                       mec="white", mew=0.6)
+        a.plot(c - 0.5, c - 0.5, "+", color="white", ms=10, mew=1.5)
+        a.set_title("EB box (8.5 µm), lines 0.85 µm wide", fontsize=9)
+        p = fig.add_axes([0.5, 0.2, 0.3, 0.6])
+        t = fig.add_axes([0.83, 0.2, 0.16, 0.6])
+        t.axis("off")
+        if k < len(lines):
+            ln = lines[k]
+            dist = np.arange(len(ln["prof"])) * PX
+            p.plot(dist, ln["prof"], color=WARN, lw=1.6)
+            if ln["k"]:
+                kk = ln["k"]
+                p.plot(dist[kk - 1:kk + 2], ln["prof"][kk - 1:kk + 2], color=GOOD, lw=4, alpha=0.6)
+                p.plot(dist[kk], ln["prof"][kk], "o", color=GOOD, ms=7)
+                p.annotate(f"steepest drop\nintensity {ln['intensity']:.0f}", (dist[kk], ln["prof"][kk]),
+                           xytext=(dist[kk] + 0.6, ln["prof"][kk] + 600), fontsize=8, color=GOOD,
+                           arrowprops=dict(arrowstyle="->", color=GOOD))
+            p.set_title(f"line {k + 1} of 8: intensity from the centre out", fontsize=9)
+        else:
+            for ln in lines:
+                p.plot(np.arange(len(ln["prof"])) * PX, ln["prof"], color=ACCENT, lw=0.8, alpha=0.6)
+            p.axhline(t_dta, color=GOOD, lw=1.5, ls="--")
+            p.text(4.2, t_dta + 80, f"threshold = mean = {t_dta:.0f}", color=GOOD, fontsize=8.5, ha="right")
+            p.set_title("all 8 lines", fontsize=9)
+            if k == len(lines) + 1:
+                m = _region_at(img, t_dta, (n // 2, n // 2))
+                a.contour(m, levels=[0.5], colors=[GOOD], linewidths=1.8)
+                a.set_title(f"threshold {t_dta:.0f}: area {m.sum() * PX * PX:.2f} µm²", fontsize=9.5, color=GOOD)
+        p.set_xlim(0, 4.3)
+        p.set_ylim(0, 3200)
+        p.set_xlabel("distance from centre (µm)", fontsize=8)
+        p.set_ylabel("intensity", fontsize=8)
+        p.tick_params(labelsize=7)
+        rows = [f"{j + 1}   {ln['intensity']:5.0f}" for j, ln in enumerate(done)]
+        t.text(0, 1, "line  intensity\n" + "\n".join(rows) + (f"\n\nmean  {t_dta:5.0f}" if k >= len(lines) else ""),
+               va="top", fontsize=8, family="monospace", color=FG)
+        fig.suptitle("How FIJIDTAcc picks each EB's threshold (derivative threshold analysis)", fontsize=11)
+        frames.append(_frame(fig))
+    _save(frames, "dta.gif", ms=1300, hold_last=2)
+
+
+# ---------------------------------------------------------------------------------- 3D: z-stack volume
+def zstack_3d():
+    """A z-stack as stacked slices in 3D; FIJIDTAcc measures each slice around the mark and keeps the
+    brightest good one; then the EB turns as a volume (taller in z than wide: the PSF)."""
+    from scipy import ndimage as ndi
+    from skimage.measure import marching_cubes
+
+    Z, n, dz = 13, 50, 0.5  # slices, box size (px), z step (µm)
+    zz = np.arange(Z)[:, None, None] - 6.3
+    base = _eb_box(mac=False) - 260
+    prof = np.exp(-(zz * dz / 1.4) ** 2)  # widefield: about 3x longer in z than wide
+    blur = np.stack([ndi.gaussian_filter(base, 0.6 + 0.9 * abs(z) * dz) for z in zz[:, 0, 0]])
+    vol = 260 + blur * prof / blur.max() * 2700 * (1 + 0.0 * zz)
+    vol += 50 * np.random.default_rng(1).standard_normal(vol.shape)
+    stats = []
+    for z in range(Z):
+        sl = vol[z]
+        _, t = _dta(sl)
+        m = _region_at(sl, t, (n // 2, n // 2))
+        stats.append((m.sum() * PX * PX, sl[m].mean() if m.any() else 0, m))
+    best = int(np.argmax([s[1] for s in stats]))
+    frames = []
+    yy, xx = np.mgrid[:n, :n]
+    for k in range(Z + 1):
+        fig = plt.figure(figsize=(7.2, 4.0))
+        ax = fig.add_axes([0.0, 0.08, 0.5, 0.84])
+        ax.set_xlim(-5, 75)
+        ax.set_ylim(-4, Z * 8 + 22)
+        ax.axis("off")
+        cs = slice(n // 2 - 15, n // 2 + 15)  # the middle 5 µm of each slice
+        hz = best if k == Z else min(k, Z - 1)
+        for z in range(Z - 1, -1, -1):  # back to front, each slice a tilted sheet
+            tr = (matplotlib.transforms.Affine2D().scale(1.0, 0.4).skew_deg(40, 0).translate(z * 1.2, z * 8)
+                  + ax.transData)
+            on = z == hz
+            ax.imshow(vol[z][cs, cs][::-1], cmap=FIRE, vmin=0, vmax=2400, origin="lower", transform=tr,
+                      extent=(0, 30, 0, 30), alpha=1.0 if on or z <= hz else 0.85)
+            ax.add_patch(Rectangle((0, 0), 30, 30, transform=tr, fill=False, lw=2 if on else 0.6,
+                                   ec=(GOOD if k == Z else "white") if on else "#666"))
+            ax.text(-4 + z * 1.2, z * 8 + 3, f"{z + 1}", fontsize=7, color=FG if on else "#888", ha="right")
+        ax.text(-4, Z * 8 + 10, "slice", fontsize=8, color=FG)
+        b = fig.add_axes([0.53, 0.38, 0.22, 0.46])
+        z = best if k == Z else min(k, Z - 1)
+        b.imshow(vol[z], cmap=FIRE, vmin=0, vmax=3000)
+        b.contour(stats[z][2], levels=[0.5], colors=["white"], linewidths=1.2)
+        b.axis("off")
+        b.set_title(f"slice {z + 1}", fontsize=9, color=GOOD if k == Z else FG)
+        t = fig.add_axes([0.77, 0.12, 0.22, 0.75])
+        t.axis("off")
+        rows = ["slice  area  mean"]
+        for j in range(min(k + 1, Z)):
+            mark = "  ◀" if (k == Z and j == best) else ""
+            if vol[j].max() < 3 * 260:  # nothing above the background: no EB on this slice
+                rows.append(f"{j + 1:4d}     –     –")
+            else:
+                rows.append(f"{j + 1:4d}  {stats[j][0]:4.2f}  {stats[j][1]:4.0f}{mark}")
+        t.text(0, 1, "\n".join(rows), va="top", fontsize=7.5, family="monospace", color=FG)
+        msg = (f"FIJIDTAcc keeps slice {best + 1}: the highest mean intensity of a good selection"
+               if k == Z else "FIJIDTAcc measures every slice within 9 µm of your mark")
+        fig.text(0.64, 0.06, msg, ha="center", fontsize=8.5, color=GOOD if k == Z else FG)
+        fig.suptitle("A z-stack in 3D: which slice is the EB measured on?", fontsize=11.5)
+        frames.append(_frame(fig))
+    # the EB as a 3D object, turning
+    verts, faces, _, _ = marching_cubes(vol, level=0.45 * vol.max(), spacing=(dz, PX, PX))
+    from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+    for k in range(18):
+        fig = plt.figure(figsize=(7.2, 4.0))
+        ax = fig.add_axes([0.1, 0.0, 0.6, 0.95], projection="3d")
+        ax.set_facecolor(BG)
+        mesh = Poly3DCollection(verts[faces][:, :, ::-1], alpha=0.9)
+        tri = verts[faces][:, :, ::-1]
+        nrm = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+        nrm /= np.linalg.norm(nrm, axis=1, keepdims=True) + 1e-9
+        az = np.radians(-60 + 20 * k)
+        light = np.array([np.cos(az) * 0.6, np.sin(az) * 0.6, 0.55])
+        shade = np.clip(np.abs(nrm @ (light / np.linalg.norm(light))), 0, 1)
+        mesh.set_facecolor(FIRE(0.25 + 0.7 * shade))
+        mesh.set_edgecolor("none")
+        ax.add_collection3d(mesh)
+        cx = n * PX / 2
+        ax.set_xlim(cx - 2.2, cx + 2.2)
+        ax.set_ylim(cx - 2.2, cx + 2.2)
+        ax.set_zlim(0, Z * dz)
+        ax.set_box_aspect((4.4, 4.4, Z * dz))
+        ax.set_xticks([])
+        ax.set_yticks([])
+        ax.set_zticks([0, 2, 4, 6])
+        ax.grid(False)
+        ax.set_zlabel("z (µm)", fontsize=8, color=FG)
+        ax.tick_params(colors=FG, labelsize=7)
+        for a_ in (ax.xaxis, ax.yaxis, ax.zaxis):
+            a_.set_pane_color((0.15, 0.16, 0.19, 1))
+        ax.view_init(elev=15 + 10 * np.sin(k / 18 * 2 * np.pi), azim=-60 + 20 * k)
+        fig.text(0.72, 0.6, "the same EB in 3D", fontsize=10, color=FG)
+        fig.text(0.72, 0.35, "taller in z than wide:\nthe microscope blurs\n~3x more along z\n(the PSF), so area is\n"
+                 "measured on one slice", fontsize=8.5, color="#aaa")
+        fig.suptitle("A z-stack in 3D: which slice is the EB measured on?", fontsize=11.5)
+        frames.append(_frame(fig))
+    _save(frames, "zstack_3d.gif", ms=600, hold_last=0, colors=128)
+
+
+# ------------------------------------------------------------------------------------ 3D: watershed
+def watershed_3d():
+    """ImageJ's Watershed, which FIJIDTAcc uses to cut an EB off a touching MIC: the binary mask's
+    distance map is a landscape; flooding from each peak meets at the saddle, and the cut goes there."""
+    from scipy import ndimage as ndi
+    from skimage.segmentation import watershed
+
+    n = 64
+    yy, xx = np.mgrid[:n, :n].astype(float)
+    rng = np.random.default_rng(3)
+    img = 300 + 2400 * np.exp(-((np.hypot(xx - 40, yy - 32) / 7.5) ** 4))  # EB
+    img += 1700 * np.exp(-((np.hypot(xx - 23, yy - 33) / 9.5) ** 4))       # MIC touching it
+    img = ndi.gaussian_filter(img + 60 * rng.standard_normal(img.shape), 1)
+    T = 900
+    mask = img > T
+    lab, _ = ndi.label(mask)
+    mask = lab == lab[32, 40]
+    dist = ndi.distance_transform_edt(mask)
+    markers = np.zeros_like(lab)
+    markers[32, 40], markers[33, 23] = 1, 2
+    split = watershed(-dist, markers, mask=mask)
+    area_merged = mask.sum() * PX * PX
+    area_eb = (split == 1).sum() * PX * PX
+    frames = []
+    # stage 1: intensity mountain with the threshold plane
+    for k in range(6):
+        fig = plt.figure(figsize=(7.2, 4.0))
+        ax = fig.add_axes([-0.04, 0.02, 0.62, 0.9], projection="3d")
+        ax.plot_surface(xx, yy, img, cmap=FIRE, vmin=0, vmax=3000, linewidth=0, antialiased=False)
+        ax.plot_surface(xx, yy, np.full_like(img, T), color=ACCENT, alpha=0.25, linewidth=0)
+        _style3d(ax, "intensity", azim=-70 + 6 * k)
+        b = fig.add_axes([0.6, 0.2, 0.36, 0.64])
+        b.imshow(img, cmap=FIRE, vmin=0, vmax=3000)
+        b.contour(mask, levels=[0.5], colors=["white"], linewidths=1.3)
+        b.text(40, 20, "EB", color="white", fontsize=9, ha="center")
+        b.text(23, 19, "MIC", color="white", fontsize=9, ha="center")
+        b.axis("off")
+        b.set_title(f"one threshold: EB + MIC merged, {area_merged:.1f} µm²", fontsize=9, color=WARN)
+        fig.suptitle("Watershed in 3D: cutting an EB off a touching MIC", fontsize=11.5)
+        frames.append(_frame(fig))
+    # stage 2: the mask's distance map, flooded from each peak downwards
+    lv = np.linspace(dist.max(), 0, 14)
+    for k, level in enumerate(lv):
+        reg = np.where(dist >= level, split, 0)
+        fig = plt.figure(figsize=(7.2, 4.0))
+        ax = fig.add_axes([-0.04, 0.02, 0.62, 0.9], projection="3d")
+        cols = np.zeros(dist.shape + (4,))
+        cols[...] = matplotlib.colors.to_rgba("#3a3f4a")
+        cols[reg == 1] = matplotlib.colors.to_rgba(GOOD)
+        cols[reg == 2] = matplotlib.colors.to_rgba(ACCENT)
+        cy, cx = slice(12, 54), slice(8, 56)
+        ax.plot_surface(xx[cy, cx], yy[cy, cx], dist[cy, cx], facecolors=cols[cy, cx], linewidth=0,
+                        antialiased=False, shade=True)
+        ax.plot_surface(xx[cy, cx], yy[cy, cx], np.full_like(dist[cy, cx], level), color="#9fc3ff", alpha=0.15,
+                        linewidth=0)
+        _style3d(ax, "distance to edge (px)", azim=-75 + 2 * k, zmax=dist.max() * 1.15)
+        ax.set_zticks([0, 5, 10])
+        ax.view_init(elev=32, azim=-75 + 2 * k)
+        b = fig.add_axes([0.6, 0.2, 0.36, 0.64])
+        show = np.zeros(dist.shape + (3,))
+        show[mask] = (0.25, 0.27, 0.3)
+        show[reg == 1] = matplotlib.colors.to_rgb(GOOD)
+        show[reg == 2] = matplotlib.colors.to_rgb(ACCENT)
+        last = k == len(lv) - 1
+        if last:
+            edge = (split == 1) & ndi.binary_dilation(split == 2)
+            show[edge] = (1, 1, 1)
+        b.imshow(show)
+        b.text(40, 20, "EB", color=GOOD, fontsize=9, ha="center")
+        b.text(23, 19, "MIC", color=ACCENT, fontsize=9, ha="center")
+        b.axis("off")
+        b.set_title(f"cut at the narrow neck: EB alone {area_eb:.1f} µm²" if last else
+                    "the mask as a landscape: flood down from each peak", fontsize=9,
+                    color=GOOD if last else FG)
+        fig.suptitle("Watershed in 3D: cutting an EB off a touching MIC", fontsize=11.5)
+        frames.append(_frame(fig))
+    _save(frames, "watershed_3d.gif", ms=450, hold_last=6, colors=128)
+
+
+def _style3d(ax, zlabel, azim, zmax=3200):
+    ax.set_facecolor(BG)
+    ax.set_zlim(0, zmax)
+    ax.set_xticks([])
+    ax.set_yticks([])
+    ax.tick_params(colors=FG, labelsize=7)
+    for a_ in (ax.xaxis, ax.yaxis, ax.zaxis):
+        a_.set_pane_color((0.15, 0.16, 0.19, 1))
+    ax.set_zlabel(zlabel, fontsize=8, color=FG)
+    ax.view_init(elev=30, azim=azim)
+
+
 if __name__ == "__main__":
     which = sys.argv[1:] or ["fluorescence", "magnification", "pixel_size", "numerical_aperture", "circularity", "filters", "pipeline", "cnn", "slices",
-                             "psf", "training", "unet"]
+                             "psf", "training", "unet", "threshold_3d", "dta", "zstack_3d", "watershed_3d"]
     for name in which:
         globals()[name]()

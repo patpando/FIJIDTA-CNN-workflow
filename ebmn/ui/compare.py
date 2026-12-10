@@ -148,6 +148,15 @@ class CompareWindow(QWidget):
         self._button(row, "Make selected group the reference", lambda: self.make_reference())
         self._button(row, "Export CSV…", lambda: self.export())
         rl.addLayout(row)
+        row = QHBoxLayout()
+        self.gallery_btn = self._button(row, "EB gallery by group", lambda: self.group_gallery())
+        self.gallery_pick = QComboBox()
+        self.gallery_pick.addItem("EBs across the size range", "spread")
+        self.gallery_pick.addItem("largest EBs", "largest")
+        self.gallery_pick.setToolTip("Which EBs each group shows (up to 16): evenly across the sorted sizes, which "
+                                     "shows the spread, or the largest. Box size: as set next to EB gallery in the panel.")
+        row.addWidget(self.gallery_pick)
+        rl.addLayout(row)
         split.addWidget(right)
         split.setSizes([380, 600])
 
@@ -386,6 +395,42 @@ class CompareWindow(QWidget):
             self.note.setText(f"{MEASURES[m]} of {'good' if self.which.currentData() else 'all measured'} EBs, "
                               f"{self.data.currentText()} data, EBs pooled per group. p: two-sided Mann-Whitney U "
                               f"against the reference ({g.held[0]}, first row). Export for per-image or other statistics.")
+
+    def group_gallery(self):
+        """Held groups side by side: overviews of each image with its EBs, and EB tiles tagged by image."""
+        if self.ebs.empty:
+            self.refresh(recollect=True)
+        if self.ebs.empty:
+            self.note.setText("No measured EBs in the ticked groups.")
+            return None
+        from .. import explain, stack
+
+        main, ws = self.main, self.ws
+        ebs = self.ebs.copy()
+        sections = [{"group": g, "ebs": ebs[ebs["group"] == g]} for g in dict.fromkeys(ebs["group"])]
+        m = ws.manifest()
+        paths = dict(zip(m["image_id"].astype(str), m["image_path"]))
+        channel, cfg, ctx = main.channel.value(), main._explain_cfg(), main.context_um()
+        pick = self.gallery_pick.currentData()
+        dst = ws.results_dir / "eb_gallery_groups.png"
+
+        def load(iid):
+            path = paths[iid]
+            si = stack.stack_info(path)
+            own = ws.image_info(path)
+            px = own.get("pixel_um") or si.pixel_um or (ws.settings.get("image_defaults") or {}).get("pixel_um")
+            if not px:
+                raise ValueError(f"pixel size unknown for {iid}: set it under Image info")
+            z = own.get("z_um") or si.z_um
+            return stack.lazy_dapi(path, channel), float(px), z, Path(path).stem
+
+        def run(progress):
+            return explain.group_gallery(sections, load, dst, cfg, pick=pick, context_um=ctx)
+
+        main._start_job("Drawing EBs by group", run, lambda p: main._media(
+            p, "EBs by group", "Each group: its images with EBs circled (letters), then EB tiles tagged with the "
+            "image letter and mark. One intensity scale for all groups."), indeterminate=True)
+        return dst
 
     def export(self, dst: str | None = None) -> Path | None:
         """Write ``compare_summary.csv`` (one row per group) and ``compare_ebs.csv`` (every EB with its group)."""

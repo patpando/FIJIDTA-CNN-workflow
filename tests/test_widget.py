@@ -10,7 +10,8 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 napari = pytest.importorskip("napari")
 
-from ebmn import overlay  # noqa: E402
+import tifffile  # noqa: E402
+from ebmn import overlay, stack  # noqa: E402
 from ebmn.io import read_points, read_fijidtacc_table  # noqa: E402
 from ebmn.ui.widget import CANDIDATES, MARKS, RESULTS, EBMNWidget  # noqa: E402
 
@@ -343,7 +344,7 @@ def test_image_info_known_or_unknown(widget, marked_stack, tmp_path):
     assert not widget.pixel_row.known
 
 
-def test_groups_and_compare_window(widget, tmp_path):
+def test_groups_and_compare_window(widget, tmp_path, qtbot):
     from ebmn.groups import Groups
 
     files = [_uncalibrated(tmp_path, f"{s}_{i}.tif") for s in ("WT", "KO") for i in (1, 2)]
@@ -382,6 +383,13 @@ def test_groups_and_compare_window(widget, tmp_path):
     assert out.exists() and (tmp_path / "out" / "compare_ebs.csv").exists()
     ebs = pd.read_csv(tmp_path / "out" / "compare_ebs.csv")
     assert set(ebs["group"]) == {"WT", "KO"} and len(ebs) == len(good)
+
+    # strains side by side: overviews and EB tiles tagged by image (needs a pixel size)
+    widget.ws.save_settings(image_defaults={"pixel_um": 0.17})
+    widget.gallery_context.setCurrentIndex(widget.gallery_context.findData(20.0))
+    dst = win.group_gallery()
+    qtbot.waitUntil(lambda: widget._job is None, timeout=60000)
+    assert dst.exists() and widget._media_dialog.windowTitle() == "EBs by group", widget.status.text()
 
     win.select("WT/replicate 1")
     win.rename_group("Controls/WT rep 1")
@@ -588,3 +596,109 @@ def test_other_channels_and_luts(widget, marked_stack):
     assert "Ch 1" in [widget.lut_layer.itemText(i) for i in range(widget.lut_layer.count())]
     widget.other_channels_btn.setChecked(False)
     assert not widget._channel_layers()
+
+
+def test_named_channels_dic_underneath_and_side_by_side(widget, tmp_path):
+    """Patrick's layout: 1 DIC, DAPI, 4 autofluorescence. DIC goes underneath in gray, names stick per folder."""
+    rng = np.random.default_rng(1)
+    data = rng.integers(100, 140, (3, 4, 40, 50), dtype=np.uint16)
+    data[:, 0] += 1500  # DIC: bright everywhere
+    data[1, 2, 18:22, 23:27] += 3000  # an EB in the stain channel
+    src = tmp_path / "four.tif"
+    luts = [np.stack([np.arange(256) * r, np.arange(256) * g, np.arange(256) * b]).astype(np.uint8)
+            for r, g, b in [(1, 1, 1), (0, 1, 0), (1, 0, 0), (0, 0, 1)]]
+    tifffile.imwrite(src, data, imagej=True, resolution=(1 / 0.17, 1 / 0.17),
+                     metadata={"axes": "ZCYX", "spacing": 1.0, "unit": "micron", "LUTs": luts})
+    assert stack.file_channel_colors(stack.stack_info(src)) == ["gray", "green", "red", "blue"]
+    widget.channel.setValue(2)
+    widget.load(str(src))
+    assert "50 × 40 px" in widget.dims_label.text() and "3 slices" in widget.dims_label.text()
+    assert "4 channels" in widget.dims_label.text()
+    widget.set_channel_names({1: "DIC", 4: "autofluorescence"}, hidden=[4])
+    assert "1 DIC" in widget.dims_text() and "2 (DAPI, measured)" in widget.dims_text()
+    widget.other_channels_btn.setChecked(True)
+    names = [l.name for l in widget.viewer.layers]
+    assert names[0] == "Ch 1: DIC" and "Ch 4: autofluorescence" in names and "Ch 3" in names
+    dic = widget.viewer.layers["Ch 1: DIC"]
+    assert dic.colormap.name == "gray" and dic.blending == "opaque"
+    assert widget.viewer.layers["Ch 3"].colormap.name == "red"  # file's red reads well next to cyan
+    assert widget.viewer.layers["Ch 4: autofluorescence"].colormap.name == "magenta"  # file's blue doesn't
+    assert not widget.viewer.layers["Ch 4: autofluorescence"].visible  # left out of the merge
+    assert widget._dapi_layer().blending == "additive" and widget._dapi_layer().colormap.name == "cyan"
+    widget.set_lut("yellow", layer="Ch 4: autofluorescence")
+    assert widget.ws.settings["luts"]["Ch 4"] == "yellow"
+    widget.load(str(src))  # names, colors and the merge choice come back
+    assert widget.viewer.layers["Ch 4: autofluorescence"].colormap.name == "yellow"
+    assert not widget.viewer.layers["Ch 4: autofluorescence"].visible
+    dlg = widget.edit_channels()
+    dlg.reject()
+    dst = widget.channel_panel(z=2, show=False)
+    assert dst.exists() and dst.name == "channels_slice2.png"
+    # autofluorescence subtracted from the other fluorescence channels, for looking only
+    widget.set_channel_names({1: "DIC", 4: "autofluorescence"}, hidden=[], subtract=4)
+    names = [l.name for l in widget.viewer.layers]
+    assert "Ch 3 − Ch 4" in names and "DAPI − Ch 4 (look only)" in names
+    assert "Ch 1: DIC" in names  # DIC is never subtracted
+    assert not widget.viewer.layers["DAPI − Ch 4 (look only)"].visible
+    assert np.array_equal(np.asarray(widget._dapi_layer().data), widget.dapi)  # measured DAPI stays raw
+    assert widget.channel_panel(z=2, show=False).exists()
+    widget.other_channels_btn.setChecked(False)
+    assert widget._dapi_layer().blending == "translucent" and widget._dapi_layer().colormap.name == "gray"
+    assert not widget._channel_layers()
+
+
+def test_eb_gallery_and_explain_from_own_results(widget, marked_stack, tmp_path, qtbot):
+    from ebmn.ui.help import MediaDialog
+
+    widget.load(str(marked_stack))
+    widget.explain_selected()
+    assert "Measure first" in widget.status.text()
+    widget.fiji.setText(str(_fake_fiji(tmp_path)))
+    widget.measure()  # also plays a preview on the first mark while "Fiji" runs
+    assert widget._preview_dialog is not None and widget._preview_dialog.movie.isValid()
+    qtbot.waitUntil(lambda: widget._job is None, timeout=60000)  # measuring, then the gallery
+    out = widget.ws.image_dir(marked_stack) / "explain"
+    assert (out / "eb_gallery.png").exists() and widget._preview_dialog is None
+    assert isinstance(widget._media_dialog, MediaDialog)
+    widget.table.selectRow(2)
+    dst = widget.explain_selected()
+    qtbot.waitUntil(lambda: widget._job is None, timeout=60000)
+    assert dst.exists() and dst.name == f"EB{int(widget.results.iloc[2]['Mark'])}.gif"
+    assert widget._media_dialog.movie is not None and widget._media_dialog.movie.isValid()
+    fig = widget.eb_figure(show=False)  # one selected row -> one column; DAPI + the other channel
+    assert fig.exists() and fig.name == "eb_figure.png" and "channels 2, 1" in widget.status.text()
+    widget.figure_color.setCurrentIndex(1)
+    assert widget.ws.settings["figure_colored"] is True and widget.eb_figure(show=False).exists()
+    widget.table.clearSelection()
+    assert len(widget.figure_rows()) == min(4, len(widget.results))
+    widget.make_gallery.setChecked(False)
+    assert widget.ws.settings["saving"]["gallery"] is False
+    widget.gallery_context.setCurrentIndex(widget.gallery_context.findData(50.0))
+    assert widget.ws.settings["gallery_context_um"] == 50.0
+
+
+def test_marks_gallery_for_review(widget, marked_stack, qtbot):
+    widget.load(str(marked_stack))
+    widget.gallery_context.setCurrentIndex(widget.gallery_context.findData(20.0))
+    dst = widget.show_gallery()  # not measured yet: the marks, for review
+    qtbot.waitUntil(lambda: widget._job is None, timeout=60000)
+    assert dst.name == "marks_gallery.png" and dst.exists() and widget._media_dialog.windowTitle().startswith("Marks")
+
+
+def test_explain_matches_fijidtacc_on_golden_numbers():
+    """The outline redrawn from FIJIDTAcc's threshold gives FIJIDTAcc's area (no Watershed)."""
+    from ebmn import explain
+
+    rng = np.random.default_rng(0)
+    yy, xx = np.mgrid[:120, :120]
+    plane = 300 + 2000 * np.exp(-(((xx - 60) / 7) ** 2 + ((yy - 50) / 6) ** 2) ** 1.5) + 20 * rng.standard_normal((120, 120))
+    dapi = np.stack([plane * 0.5, plane, plane * 0.6])
+    lines, thr = explain.dta_lines(explain._box_at(plane, 60, 50, 25), 0.17)
+    assert len(lines) == 8 and 300 < thr < 2300
+    mask = explain.selection(explain._box_at(plane, 60, 50, 25), thr)
+    row = pd.Series({"Mark": 1, "Quality": "G", "Area": mask.sum() * 0.17 ** 2, "EB Threshold": thr,
+                     "watershed": 0, "Center X": 60.5, "Center Y": 50.5, "Slice": 2, "User Slice": 2})
+    v = explain.eb_view(dapi, row, 0.17, z_um=1.0)
+    assert v.exact and v.slice == 2 and [z for z, _ in v.slices] == [1, 2, 3]
+    pre = explain.preview_row(dapi, 59, 49, 1, 0.17, z_um=1.0)
+    assert pre["Slice"] == 2 and abs(pre["Center X"] - 60.5) <= 1 and pre["Quality"] == "preview"

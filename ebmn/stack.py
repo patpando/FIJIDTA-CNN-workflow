@@ -82,6 +82,27 @@ class StackInfo:
         return float(np.prod(self.shape)) * np.dtype(self.dtype).itemsize / 1e9
 
 
+_LUT_COLORS = {(255, 255, 255): "gray", (0, 255, 0): "green", (255, 0, 0): "red", (0, 0, 255): "blue",
+               (255, 0, 255): "magenta", (0, 255, 255): "cyan", (255, 255, 0): "yellow"}
+
+
+def file_channel_colors(info: "StackInfo") -> list[str | None]:
+    """Each channel's color as saved in the file (ImageJ ``LUTs``: what Fiji shows), e.g.
+    ``["gray", "green", "red", "blue"]``; None where unknown or not a plain color."""
+    luts = (info.imagej or {}).get("LUTs")
+    n = info.shape[1]
+    out: list[str | None] = [None] * n
+    if luts is None:
+        return out
+    for i, lut in enumerate(list(luts)[:n]):
+        try:
+            end = tuple(int(v) for v in np.asarray(lut)[:, -1])
+        except (ValueError, IndexError, TypeError):
+            continue
+        out[i] = _LUT_COLORS.get(end)
+    return out
+
+
 # --------------------------------------------------------------------------- TIFF
 def _res_to_um(tag):
     if tag is None:

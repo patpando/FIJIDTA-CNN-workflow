@@ -125,8 +125,9 @@ HELP: dict[str, tuple[str, str, str | None]] = {
     "measure": (
         "Step 4: FIJIDTAcc measures every mark (area, intensity, circularity) and rates it good, bad or saturated.",
         "FIJIDTAcc finds the brightest pixel near each mark across nearby slices, thresholds the EB there and "
-        "measures it: area, mean intensity and circularity (4π · area / perimeter², 1 for a perfect circle). Green = "
-        "good, red = bad, yellow = saturated. Needs a known pixel size.", "circularity.gif"),
+        "measures it: area, mean intensity and circularity (4π · area / perimeter², 1 for a perfect circle). Its "
+        "threshold comes from 8 lines out from the centre (animation). Green = good, red = bad, yellow = saturated. "
+        "Needs a known pixel size. More in <b>Learn</b>: thresholding and Watershed in 3D, circularity.", "dta.gif"),
     "train": (
         "Steps 5 and 6: teach the CNN from your reviewed images; every round improves the suggestions.",
         "Add at least 3 reviewed images, then train (30 epochs is a good start, a few minutes on a laptop). "
@@ -147,17 +148,64 @@ HELP: dict[str, tuple[str, str, str | None]] = {
         "These boxes and masks are the ground truth that CNN2 (U-Net) learns from.", "unet.gif"),
     "channels": (
         "Show the image's other channels as colored layers. Only DAPI is measured; the others are for looking.",
-        "Each channel opens as its own layer with its own color, mixed additively. Switch one off with its eye icon "
-        "in the layer list. The CNN and FIJIDTAcc always use the DAPI channel set in Settings. Stays on for the "
-        "next images until you click again.", None),
+        "Each channel opens as its own layer: DAPI cyan, DIC black and white, the others red, magenta or yellow "
+        "(or the colors you pick under <b>Channels…</b> or Color). "
+        "Fluorescence channels are mixed additively, so overlaps add up (green + red = yellow). Channels named DIC, "
+        "brightfield or phase are transmitted light: they go underneath in gray as a backdrop. Switch one off with "
+        "its eye icon in the layer list, or leave it out of the merge under <b>Channels…</b>. The CNN and FIJIDTAcc always use the DAPI "
+        "channel set in Settings. Stays on for the next images until you click again.", None),
+    "dims": (
+        "Width × height (in µm when the pixel size is known), slices and depth, channels with their names, bit depth.",
+        "Read from the file without loading the pixels. Images in one folder can differ: one stack may have 3 "
+        "channels and the next 4, so check the DAPI channel number in Settings when that happens. Hover an image "
+        "in the list to see its size once it has been opened.", None),
+    "subtract": (
+        "Show the other channels minus an autofluorescence channel. For looking only: DAPI is measured raw.",
+        "Each fluorescence channel is shown as signal − factor × (autofluorescence − its background). With "
+        "<b>auto</b>, the factor is fitted on the middle slice from the dim pixels (below the 95th percentile), "
+        "where nearly all light is autofluorescence, so the real stain hardly counts. Set a factor yourself if it "
+        "removes too much or too little. Subtraction can also remove real signal (Leica's note on "
+        "autofluorescence), which is why FIJIDTAcc always gets the raw DAPI channel. DAPI minus "
+        "autofluorescence is added as an extra layer, switched off.", None),
+    "eb_figure": (
+        "Paper-style figure: one column per EB (select rows with Ctrl/Shift, or up to 4 good EBs), a row per "
+        "channel in black and white, then the merge, each with an enlarged inset.",
+        "Rows are DAPI plus the channels in the merge (set under Channels…), DIC left out. Every column of a channel "
+        "has the same display range, so brightness can be compared between EBs; DAPI is scaled to the EBs, so the "
+        "macronucleus may look saturated. Arrowheads point at the other measured EBs in view. Field size follows "
+        "the gallery's context setting (20 µm unless you pick 50). Saved as a 200 dpi PNG.", None),
+    "channel_names": (
+        "Name each channel (e.g. 1 DIC, 2 DAPI, 4 autofluorescence), pick its color and whether it goes in the merge.",
+        "The names are saved with the output folder, so every image in it is labeled the same way, and they appear in "
+        "the layer list and the side-by-side pictures. Naming a channel DIC, brightfield or phase shows it in gray "
+        "underneath the fluorescence in black and white. Default colors are easy to tell apart for colorblind readers: "
+        "DAPI cyan, others red, magenta or yellow (Jambor et al. 2021). Leave a channel out of the merge to see "
+        "only the ones you need. Names and colors only change what you see; the measured channel is set in Settings.",
+        None),
+    "channel_panel": (
+        "Picture of the current slice: every channel side by side, then the merge, with the marks circled.",
+        "Each channel gets its own contrast stretch (0.5 to 99.8 percentile), so faint channels such as "
+        "autofluorescence are visible. That makes the picture good for looking and for figures, but not for comparing "
+        "brightness between channels. Saved in the image's output folder as channels_slice&lt;n&gt;.png.", None),
     "lut": (
         "Color lookup table for the chosen layer: gray, fire, HiLo, ice, inferno, green, magenta and more.",
         "A LUT only changes how intensities are shown, never the data. <b>fire</b> and <b>inferno</b> make faint "
         "differences easy to see; <b>HiLo</b> shows saturated pixels in red and zero in blue (useful before "
         "measuring). The choice is remembered per channel for this output folder.", None),
     "learn": (
-        "Short animations: fluorescence, pixel size, NA, slices, PSF, filters, CNNs, training, circularity, U-Net.",
+        "Short animations: fluorescence, pixel size, NA, z-stacks and thresholds in 3D, Watershed, CNNs, U-Net.",
         "", None),
+    "explain": (
+        "Pictures from your own data: every measured EB with its outline and area, or one EB step by step.",
+        "<b>EB gallery</b>: every measured EB of this image, largest first, with FIJIDTAcc's outline (green good, "
+        "red bad, yellow saturated) and area, on one gray scale. <b>Explain selected EB</b>: pick a row in the "
+        "table; an animation shows the slices FIJIDTAcc searched, its 8 lines, the threshold as a plane through "
+        "the EB's intensity, and the result. The numbers are FIJIDTAcc's own; the pictures are redrawn from your "
+        "stack. Before measuring, <b>EB gallery</b> shows every mark on its slice for review. The box next to it "
+        "shows more around each EB (20 or 50 µm, FIJIDTAcc's EB box dashed). <b>Compare groups → EB gallery by "
+        "group</b> puts strains side by side: small pictures of each image with its EBs circled, and EB tiles "
+        "tagged with the image they come from. <b>Show the algorithm while measuring</b> plays a preview on your first mark while Fiji runs. "
+        "Saved under <code>images/&lt;image&gt;/explain/</code>.", "dta.gif"),
     "circularity": (
         "4π · area / perimeter²: 1 for a perfect circle, lower for elongated or irregular shapes.", "", "circularity.gif"),
 }
@@ -178,9 +226,24 @@ LEARN: list[tuple[str, str, str]] = [
      "(0.61·λ/NA). Oil lets NA go above 1."),
     ("Slices (z-stack)", "slices.gif",
      "A stack is many focal planes. FIJIDTAcc finds each EB's brightest slice and measures there."),
+    ("Z-stack in 3D", "zstack_3d.gif",
+     "FIJIDTAcc measures every slice within 9 µm of your mark and keeps the one with the highest mean intensity "
+     "of a good selection. In 3D the EB looks ~3x taller than wide: that is the PSF."),
     ("PSF and deconvolution", "psf.gif",
      "Each point blurs in an hourglass shape above and below focus. Deconvolution puts light back where it came "
      "from; it is an extra copy, raw stays the default."),
+    ("Thresholding in 3D", "threshold_3d.gif",
+     "The EB box as an intensity mountain: everything above the threshold plane is the EB, so a lower threshold "
+     "gives a bigger area."),
+    ("How FIJIDTAcc picks the threshold", "dta.gif",
+     "Derivative threshold analysis: 8 lines from the centre, 4.25 µm long and 0.85 µm wide; on each, the "
+     "intensity where it drops fastest; their mean is the EB's threshold."),
+    ("Watershed in 3D", "watershed_3d.gif",
+     "When an EB touches a MIC or MAC, one threshold merges them. Watershed treats the mask as a landscape and "
+     "cuts at the narrow neck, so the EB is measured alone."),
+    ("Circularity", "circularity.gif",
+     "4π·area/perimeter²: 1 for a circle, lower for elongated, star-shaped, granulated or merged objects. "
+     "FIJIDTAcc's default minimum is 0.5 and Watershed splits EBs from touching nuclei."),
     ("Filters the CNN sees", "filters.gif",
      "Background subtraction (top-hat or difference of Gaussians), CLAHE and a light blur make EBs stand out "
      "before the CNN looks."),
@@ -189,9 +252,6 @@ LEARN: list[tuple[str, str, str]] = [
     ("Training on your review", "training.gif",
      "Kept marks are label 1, deleted suggestions label 0. Each epoch the loss drops and accuracy rises; "
      "then the new model scores whole images."),
-    ("Circularity", "circularity.gif",
-     "4π·area/perimeter²: 1 for a circle, lower for elongated, star-shaped, granulated or merged objects. "
-     "FIJIDTAcc's default minimum is 0.5 and Watershed splits EBs from touching nuclei."),
     ("CNN1 to FIJIDTAcc to CNN2", "pipeline.gif",
      "CNN1 finds EBs, FIJIDTAcc measures them and saves EB boxes and masks, CNN2 learns to draw the masks."),
     ("CNN2 (U-Net) as dots", "unet.gif",
@@ -305,3 +365,41 @@ class LearnWindow(QDialog):
         self.caption.setText(f"<b>{title}</b><br>{cap}{more}")
         self.prev_btn.setEnabled(i > 0)
         self.next_btn.setEnabled(i < len(LEARN) - 1)
+
+
+class MediaDialog(QDialog):
+    """Shows one picture or animation made from the user's own data (EB gallery, 'how it was measured')."""
+
+    def __init__(self, path, title: str, caption: str = "", parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.path = Path(path)
+        lay = QVBoxLayout(self)
+        from qtpy.QtWidgets import QScrollArea
+
+        self.view = QLabel()
+        self.view.setAlignment(Qt.AlignCenter)
+        scroll = QScrollArea()
+        scroll.setWidget(self.view)
+        scroll.setWidgetResizable(True)
+        self.movie = None
+        if self.path.suffix.lower() == ".gif":
+            self.movie = _movie(self.path, 760)
+            self.view.setMovie(self.movie)
+            self.movie.start()
+        else:
+            from qtpy.QtGui import QPixmap
+
+            pix = QPixmap(str(self.path))
+            if pix.width() > 1000:
+                pix = pix.scaledToWidth(1000, Qt.SmoothTransformation)
+            self.view.setPixmap(pix)
+        lay.addWidget(scroll, 1)
+        self.resize(1040, min(900, (self.view.sizeHint().height() or 500) + 120))
+        self.caption = QLabel(f"{caption}<br><span style='color:#999'>Saved as {self.path}</span>")
+        self.caption.setWordWrap(True)
+        self.caption.setTextFormat(Qt.RichText)
+        lay.addWidget(self.caption)
+        close = QPushButton("Close")
+        close.clicked.connect(self.accept)
+        lay.addWidget(close)

@@ -92,12 +92,36 @@ The symbol in front of each image shows its progress: ○ new, ◔ CNN run, ◑ 
    and press **Delete**. **Ctrl+Z** / **Ctrl+Y** undo and redo; **Reset view** gets you back from 3D.
 4. **Measure with FIJIDTAcc.** Fiji runs in the background (about a minute). Each EB is drawn at
    its measured size: green = good, red = bad, yellow = saturated. Click a table row to jump to it.
+   While Fiji runs, a preview window plays the algorithm on your first mark. Afterwards the
+   **EB gallery** shows every EB of the image, largest first, with FIJIDTAcc's outline and area;
+   select a row and click **Explain selected EB** for an animation of how that EB was measured
+   (slices searched, the 8 derivative lines, the threshold as a plane through its intensity, the
+   result). These are drawn from your own stack with FIJIDTAcc's numbers and saved in
+   `images/<image>/explain/`; switch them on or off under *Saving*. Before measuring, **EB
+   gallery** shows every mark on its slice for review. The box next to it adds context (20 or 50 µm
+   around each EB, FIJIDTAcc's EB box dashed).
 5. **Next ▶.** Marks are saved automatically when you switch, and come back when you return.
 
 **Other channels and colors.** **Load other channels** (in *View*) adds every other channel as its
 own colored layer (stays on for the next images); DAPI is still what is analysed. **Color (LUT)**
 sets a lookup table for any image layer: gray, fire, HiLo (saturated in red), ice, inferno,
-magma, green, magenta and more. Colors are remembered per channel.
+magma, green, magenta and more. Colors are remembered per channel; until you pick one, each channel
+uses colorblind-friendly defaults: DAPI cyan, DIC black and white, the others red, magenta or
+yellow. **Channels…** says what each channel is (for example 1 DIC, 2 DAPI, 4 autofluorescence),
+its color, and whether it goes in the merge, so you can merge only the channels you need. It can
+also show the other channels minus an autofluorescence channel (factor fitted automatically, or
+set by you); that is for looking only, FIJIDTAcc always measures the raw DAPI. Names, colors and
+choices are kept for the whole output folder. **Channels side by side** saves a picture of the
+current slice with every channel next to each other plus the merge, marks circled
+(`images/<image>/channels_slice<n>.png`). *Image info* shows each image's size, slices, depth
+and channels; images in one folder can differ (one golden stack has 3 channels, the others 4).
+
+**EB figure** (next to EB gallery) makes a paper-style panel: one column per EB (Ctrl/Shift-select
+rows in the table, or the first 4 good EBs), a row per channel (black and white or in its color),
+then the merge, each with an enlarged inset; one display range per channel for every column.
+**Explain selected EB** now also shows the real z-stack around the EB in 3D.
+`scripts/make_thesis_video.py STACK.tif RESULTS.csv --mark 1 --explainers <Learn GIFs>` builds a
+short MP4 (needs ffmpeg) that walks through one EB, from the channels to FIJIDTAcc's numbers.
 
 A blue bar at the top shows progress of long steps, with **Cancel**. **Save premarked TIFF**
 gives a file FIJIDTAcc opens as usual; `marks_rois.zip` in the output folder loads into Fiji's
@@ -137,6 +161,11 @@ ready-made rule, e.g. *Strain / set* (`20210424_Twi8KO_set1_pos_5` → `Twi8KO/s
 **Preview** shows the groups and how many images each gets; **Apply** makes them and keeps the
 rule, so images added later are grouped the same way.
 
+**EBs by group.** In *Compare groups*, **EB gallery by group** puts the ticked groups (strains)
+one under another: a small picture of each image with its EBs circled (A, B, C…), then up to 16 EB
+tiles per group, tagged with the image letter and mark, either evenly across the size range or the
+largest, all on one intensity scale. Saved as `results/eb_gallery_groups.png`.
+
 ## Hundreds of images
 
 - **Several folders, one project**: **Add another folder…** takes images from a second folder
@@ -155,7 +184,7 @@ rule, so images added later are grouped the same way.
 
 ## Learn: how it works
 
-Twelve short animations, in reading order. The same ones are in the app: **Learn: how it works**
+Sixteen short animations, in reading order. The same ones are in the app: **Learn: how it works**
 at the top of the panel, or the ⓘ next to each setting. They are drawn from formulas, synthetic
 images and the app's own code (PSF, Richardson-Lucy, the CNN) by `scripts/make_explainers.py`;
 captions live in `ebmn/ui/help.py` (`LEARN`).
@@ -171,19 +200,27 @@ captions live in `ebmn/ui/help.py` (`LEARN`).
 </tr>
 <tr>
 <td width="50%" valign="top"><img src="ebmn/ui/explainers/slices.gif" width="400" alt="Slices (z-stack)"><br><b>5. Slices (z-stack).</b> A stack is many focal planes. FIJIDTAcc finds each EB's brightest slice and measures there.</td>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/psf.gif" width="400" alt="PSF and deconvolution"><br><b>6. PSF and deconvolution.</b> Each point blurs in an hourglass shape above and below focus. Deconvolution puts light back where it came from; it is an extra copy, raw stays the default.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/zstack_3d.gif" width="400" alt="Z-stack in 3D"><br><b>6. Z-stack in 3D.</b> FIJIDTAcc measures every slice within 9 µm of your mark and keeps the one with the highest mean intensity of a good selection. In 3D the EB looks ~3x taller than wide: that is the PSF.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/filters.gif" width="400" alt="Filters the CNN sees"><br><b>7. Filters the CNN sees.</b> Background subtraction (top-hat or difference of Gaussians), CLAHE and a light blur make EBs stand out before the CNN looks.</td>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/cnn.gif" width="400" alt="CNN1: finding EBs"><br><b>8. CNN1: finding EBs.</b> A 50 px window slides over the image; the CNN scores each position, and the peaks become suggestions.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/psf.gif" width="400" alt="PSF and deconvolution"><br><b>7. PSF and deconvolution.</b> Each point blurs in an hourglass shape above and below focus. Deconvolution puts light back where it came from; it is an extra copy, raw stays the default.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/threshold_3d.gif" width="400" alt="Thresholding in 3D"><br><b>8. Thresholding in 3D.</b> The EB box as an intensity mountain: everything above the threshold plane is the EB, so a lower threshold gives a bigger area.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/training.gif" width="400" alt="Training on your review"><br><b>9. Training on your review.</b> Kept marks are label 1, deleted suggestions label 0. Each epoch the loss drops and accuracy rises; then the new model scores whole images.</td>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/circularity.gif" width="400" alt="Circularity"><br><b>10. Circularity.</b> 4π·area/perimeter²: 1 for a circle, lower for elongated, star-shaped, granulated or merged objects. FIJIDTAcc's default minimum is 0.5 and Watershed splits EBs from touching nuclei.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/dta.gif" width="400" alt="How FIJIDTAcc picks the threshold"><br><b>9. How FIJIDTAcc picks the threshold.</b> Derivative threshold analysis: 8 lines from the centre, 4.25 µm long and 0.85 µm wide; on each, the intensity where it drops fastest; their mean is the EB's threshold.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/watershed_3d.gif" width="400" alt="Watershed in 3D"><br><b>10. Watershed in 3D.</b> When an EB touches a MIC or MAC, one threshold merges them. Watershed treats the mask as a landscape and cuts at the narrow neck, so the EB is measured alone.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/pipeline.gif" width="400" alt="CNN1 to FIJIDTAcc to CNN2"><br><b>11. CNN1 to FIJIDTAcc to CNN2.</b> CNN1 finds EBs, FIJIDTAcc measures them and saves EB boxes and masks, CNN2 learns to draw the masks.</td>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/unet.gif" width="400" alt="CNN2 (U-Net) as dots"><br><b>12. CNN2 (U-Net) as dots.</b> Every dot is a pixel or neuron: weighted sums with ReLU going down and back up, then a sigmoid gives each pixel a probability of being EB.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/circularity.gif" width="400" alt="Circularity"><br><b>11. Circularity.</b> 4π·area/perimeter²: 1 for a circle, lower for elongated, star-shaped, granulated or merged objects. FIJIDTAcc's default minimum is 0.5 and Watershed splits EBs from touching nuclei.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/filters.gif" width="400" alt="Filters the CNN sees"><br><b>12. Filters the CNN sees.</b> Background subtraction (top-hat or difference of Gaussians), CLAHE and a light blur make EBs stand out before the CNN looks.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/cnn.gif" width="400" alt="CNN1: finding EBs"><br><b>13. CNN1: finding EBs.</b> A 50 px window slides over the image; the CNN scores each position, and the peaks become suggestions.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/training.gif" width="400" alt="Training on your review"><br><b>14. Training on your review.</b> Kept marks are label 1, deleted suggestions label 0. Each epoch the loss drops and accuracy rises; then the new model scores whole images.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/pipeline.gif" width="400" alt="CNN1 to FIJIDTAcc to CNN2"><br><b>15. CNN1 to FIJIDTAcc to CNN2.</b> CNN1 finds EBs, FIJIDTAcc measures them and saves EB boxes and masks, CNN2 learns to draw the masks.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/unet.gif" width="400" alt="CNN2 (U-Net) as dots"><br><b>16. CNN2 (U-Net) as dots.</b> Every dot is a pixel or neuron: weighted sums with ReLU going down and back up, then a sigmoid gives each pixel a probability of being EB.</td>
 </tr>
 </table>
 
