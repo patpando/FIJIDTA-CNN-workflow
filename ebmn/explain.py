@@ -473,6 +473,60 @@ def _chosen_marker(fig, ax, text, color):
     fig.text((bb.x0 + bb.x1) / 2, bb.y0 - 0.045, text, ha="center", va="top", fontsize=6.5, color=color)
 
 
+def first_circle_frames(dapi, v: EBView, cfg: dict | None = None, head: str = "EB") -> list:
+    """Derivative threshold analysis, first pass (FIJIDTAcc's ``firstCircle`` / ``makeDerivativeCircle``):
+    on your marked slice, 8 lines from your mark; where each line's intensity drops fastest gives a
+    distance, and their mean is the radius of the first circle. That circle is then used on every slice
+    to find the brightest pixel (HIP), and the second pass starts from the HIP."""
+    s = _settings(cfg)
+    px = v.pixel_um
+    half = v.box.shape[0] // 2
+    row = v.row
+    user_z = int(float(row.get("User Slice", v.slice)))
+    ux, uy = float(row.get("User X", row["Center X"])), float(row.get("User Y", row["Center Y"]))
+    nz = dapi.shape[0]
+    box = _box_at(np.asarray(dapi[min(max(user_z - 1, 0), nz - 1)], float), int(ux), int(uy), half)
+    lines, _ = dta_lines(box, px, s["box_um"], s["line_width_um"])
+    ks = [ln["k"] for ln in lines if ln["k"]]
+    r_calc = float(np.mean(ks)) * px if ks else 0.0
+    r_tab = row.get("1st Radius um")
+    r_um = float(r_tab) if r_tab is not None and pd.notna(r_tab) else max(r_calc, s["min_circle_radius_um"])
+    n = box.shape[0]
+    c = n / 2
+    vmax = float(max(np.percentile(box, 99.9), 1))
+    frames = []
+    with plt.rc_context(_STYLE):
+        for i in range(10):
+            fig = plt.figure(figsize=(7.2, 3.6))
+            a = fig.add_axes([0.02, 0.08, 0.4, 0.78])
+            a.imshow(box, cmap="gray", vmin=0, vmax=vmax)
+            a.axis("off")
+            for j, ln in enumerate(lines[:min(i + 1, 8)]):
+                cur = j == i
+                L = len(ln["prof"]) - 1
+                a.plot([c - 0.5, c - 0.5 + L * ln["dx"]], [c - 0.5, c - 0.5 + L * ln["dy"]],
+                       color=WARN if cur else ACCENT, lw=2.5 if cur else 1.0, alpha=0.9 if cur else 0.5)
+                if ln["k"]:
+                    a.plot(c - 0.5 + ln["k"] * ln["dx"], c - 0.5 + ln["k"] * ln["dy"], "o", color=GOOD, ms=3.5)
+            a.plot(c - 0.5, c - 0.5, "+", color=WARN, ms=9, mew=1.5)
+            if i >= 8:
+                a.add_patch(matplotlib.patches.Circle((c - 0.5, c - 0.5), r_um / px, fill=False, ec="white", lw=2))
+            a.set_title(f"your slice {user_z}, your mark (+)", fontsize=9)
+            t = fig.add_axes([0.46, 0.1, 0.52, 0.76])
+            t.axis("off")
+            rows_ = [f"line {j + 1}: drop at {ln['k'] * px:.2f} µm" for j, ln in enumerate(lines[:min(i + 1, 8)])]
+            t.text(0, 1, "\n".join(rows_), va="top", fontsize=8, family="monospace")
+            if i >= 8:
+                t.text(0, 0.18, f"mean distance = radius of the first circle: {r_um:.2f} µm\n"
+                       "(at least the minimum circle, 0.5 µm)", fontsize=8.5, color=GOOD, va="top")
+                t.text(0, 0.02, "Next, in every slice: the brightest pixel (HIP) inside this circle.\n"
+                       "The box is re-centred on the HIP, so small differences in where\n"
+                       "you clicked do not change the measurement.", fontsize=7.5, color="#aaa", va="top")
+            fig.suptitle(f"{head}: derivative threshold analysis, pass 1: the first circle", fontsize=11)
+            frames.append(_frame(fig))
+    return frames + [frames[-1]] * 2
+
+
 def slices_frames(dapi, v: EBView, cfg: dict | None = None, head: str = "EB") -> list:
     """FIJIDTAcc's slice search laid out like the thesis figure: one column per slice (the EB box, the
     first circle with the highest-intensity pixel, the outline), with area and mean under each, filled in
@@ -484,7 +538,7 @@ def slices_frames(dapi, v: EBView, cfg: dict | None = None, head: str = "EB") ->
     vmax = float(max(np.percentile(np.stack([t["box"] for t in tab]), 99.9), v.threshold * 1.2))
     user_z = int(float(v.row.get("User Slice", v.slice)))
     frames = []
-    title = f"{head}: which slice? Each slice within {s['z_search_um']:g} µm of the mark is measured"
+    title = f"{head}: every slice within {s['z_search_um']:g} µm: HIP in the first circle, then pass 2 from the HIP"
     with plt.rc_context(_STYLE):
         for k in range(n + 1):
             fig = plt.figure(figsize=(7.2, 3.6))
@@ -649,7 +703,8 @@ def stack_3d_frames(dapi, v: EBView, cfg: dict | None = None, z_um: float | None
                     turns: int = 16) -> list:
     """The z-stack in 3D built from each slice's selection, then FIJIDTAcc's slice search (thesis-figure
     layout) with its own per-slice numbers."""
-    return stack3d_frames(dapi, v, cfg, z_um, head, turns) + slices_frames(dapi, v, cfg, head)
+    return (stack3d_frames(dapi, v, cfg, z_um, head, turns) + first_circle_frames(dapi, v, cfg, head)
+            + slices_frames(dapi, v, cfg, head))
 
 
 def quality_checks(v: EBView, cfg: dict | None = None) -> dict:
@@ -799,7 +854,8 @@ def explain_gif(dapi, row: pd.Series, pixel_um: float, dst: str | Path, cfg: dic
             rows = [f"{j + 1}  {ln['intensity']:6.0f}" for j, ln in enumerate(lines[:i + 1])]
             extra = (f"\n\nmean {mean_lines:6.0f}" + ("" if preview else f"\nFIJIDTAcc {v.threshold:4.0f}")) if i == 8 else ""
             t.text(0, 1, "line intensity\n" + "\n".join(rows) + extra, va="top", fontsize=7.5, family="monospace")
-            fig.suptitle(f"{head}: 8 lines find the edge (derivative threshold analysis)", fontsize=11)
+            fig.suptitle(f"{head}: derivative threshold analysis, pass 2: from the brightest pixel (HIP), "
+                         "8 lines find the edge", fontsize=10)
             frames.append(_frame(fig))
         frames += [frames[-1]] * 2
         # 3. the threshold as a plane through the intensity mountain

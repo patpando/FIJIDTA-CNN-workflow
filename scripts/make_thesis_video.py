@@ -25,7 +25,7 @@ import pandas as pd  # noqa: E402
 from PIL import Image  # noqa: E402
 
 from ebmn import io, stack  # noqa: E402
-from ebmn.explain import BG, FG, GOOD, channel_panel, explain_gif  # noqa: E402
+from ebmn.explain import BG, FG, GOOD, channel_panel, eb_figure, explain_gif  # noqa: E402
 
 W, H, FPS = 1280, 720, 10
 
@@ -156,12 +156,34 @@ def main(argv=None):
                 "Illustration")
 
     # 3. many EBs, many strains
+    good = rows[rows["Quality"].astype(str).str[:1] == "G"].head(4)
+    if len(good):
+        hold(card("5. From one EB to many", "Every good EB of this image, each channel, then the merge"), 2)
+        chans = sorted(merge)
+        cols = []
+        for _, r in good.iterrows():
+            zr = int(r["Slice"])
+            cols.append({"planes": {c: np.asarray(stack.lazy_dapi(path, c)[zr - 1]) for c in chans},
+                         "x": r["Center X"], "y": r["Center Y"],
+                         "label": f"EB #{int(r['Mark'])}, {float(r['Area']):.2f} µm²"})
+        chs = [{"channel": c, "name": names.get(str(c), f"Ch {c}"), "color": colors.get(str(c), "gray")} for c in chans]
+        for colored, label in ((False, "black and white"), (True, "in color")):
+            f = eb_figure(cols, chs, work / f"figure_{int(colored)}.png", si.pixel_um, colored=colored)
+            hold(fit(Image.open(f), f"Good EBs of this image, channels {a.merge} ({label}), then the merge",
+                     "From your data"), 6)
     if a.extra:
-        hold(card("5. From one EB to many", "Every EB, which image it came from, and its strain"), 2)
+        hold(card("6. Many images, many strains", "Every EB, which image it came from, and its strain"), 2)
         for p in a.extra:
             hold(fit(Image.open(p), Path(p).stem.replace("_", " "), "From your data"), 6)
+    if ex and (ex / "cnn.gif").exists():
+        hold(card("7. Finding EBs with AI", "A CNN looks at small patches and says EB or not"), 2)
+        for gif, cap in (("cnn.gif", "CNN1: patch by patch, EB or not, with a confidence"),
+                         ("training.gif", "Training: your reviewed marks teach the next model"),
+                         ("unet.gif", "CNN2, a U-Net: learns to draw FIJIDTAcc's outline itself")):
+            if (ex / gif).exists():
+                add_gif(ex / gif, cap, "Illustration")
     if ex and (ex / "pipeline.gif").exists():
-        hold(card("6. The workflow", "A CNN suggests, you review, FIJIDTAcc measures, a U-Net learns"), 2)
+        hold(card("8. The workflow", "A CNN suggests, you review, FIJIDTAcc measures, a U-Net learns"), 2)
         add_gif(ex / "pipeline.gif", "Detect, review, measure, segment, compare", "Illustration")
     hold(card("FIJIDTAcc + CNN workflow", "github.com/patpando/FIJIDTA-CNN-workflow"), 3.5)
 
