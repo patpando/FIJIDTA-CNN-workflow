@@ -148,9 +148,22 @@ HELP: dict[str, tuple[str, str, str | None]] = {
         "These boxes and masks are the ground truth that CNN2 (U-Net) learns from.", "unet.gif"),
     "channels": (
         "Show the image's other channels as colored layers. Only DAPI is measured; the others are for looking.",
-        "Each channel opens as its own layer with its own color, mixed additively. Switch one off with its eye icon "
-        "in the layer list. The CNN and FIJIDTAcc always use the DAPI channel set in Settings. Stays on for the "
-        "next images until you click again.", None),
+        "Each channel opens as its own layer in the color Fiji saved in the file (or one you pick under Color). "
+        "Fluorescence channels are mixed additively, so overlaps add up (green + red = yellow). Channels named DIC, "
+        "brightfield or phase are transmitted light: they go underneath in gray as a backdrop. Switch one off with "
+        "its eye icon in the layer list or under <b>Name channels…</b>. The CNN and FIJIDTAcc always use the DAPI "
+        "channel set in Settings. Stays on for the next images until you click again.", None),
+    "channel_names": (
+        "Say what each channel is (e.g. 1 DIC, 3 DAPI, 4 autofluorescence) and which ones to show.",
+        "The names are saved with the output folder, so every image in it is labeled the same way, and they appear in "
+        "the layer list and the side-by-side pictures. Naming a channel DIC, brightfield or phase shows it in gray "
+        "underneath the fluorescence. Names only change what you see; the measured channel is set in Settings.",
+        None),
+    "channel_panel": (
+        "Picture of the current slice: every channel side by side, then the merge, with the marks circled.",
+        "Each channel gets its own contrast stretch (0.5 to 99.8 percentile), so faint channels such as "
+        "autofluorescence are visible. That makes the picture good for looking and for figures, but not for comparing "
+        "brightness between channels. Saved in the image's output folder as channels_slice&lt;n&gt;.png.", None),
     "lut": (
         "Color lookup table for the chosen layer: gray, fire, HiLo, ice, inferno, green, magenta and more.",
         "A LUT only changes how intensities are shown, never the data. <b>fire</b> and <b>inferno</b> make faint "

@@ -10,7 +10,8 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 napari = pytest.importorskip("napari")
 
-from ebmn import overlay  # noqa: E402
+import tifffile  # noqa: E402
+from ebmn import overlay, stack  # noqa: E402
 from ebmn.io import read_points, read_fijidtacc_table  # noqa: E402
 from ebmn.ui.widget import CANDIDATES, MARKS, RESULTS, EBMNWidget  # noqa: E402
 
@@ -595,6 +596,43 @@ def test_other_channels_and_luts(widget, marked_stack):
     assert "Ch 1" in [widget.lut_layer.itemText(i) for i in range(widget.lut_layer.count())]
     widget.other_channels_btn.setChecked(False)
     assert not widget._channel_layers()
+
+
+def test_named_channels_dic_underneath_and_side_by_side(widget, tmp_path):
+    """Patrick's layout: 1 DIC, DAPI, 4 autofluorescence. DIC goes underneath in gray, names stick per folder."""
+    rng = np.random.default_rng(1)
+    data = rng.integers(100, 140, (3, 4, 40, 50), dtype=np.uint16)
+    data[:, 0] += 1500  # DIC: bright everywhere
+    data[1, 2, 18:22, 23:27] += 3000  # an EB in the stain channel
+    src = tmp_path / "four.tif"
+    luts = [np.stack([np.arange(256) * r, np.arange(256) * g, np.arange(256) * b]).astype(np.uint8)
+            for r, g, b in [(1, 1, 1), (0, 1, 0), (1, 0, 0), (0, 0, 1)]]
+    tifffile.imwrite(src, data, imagej=True, resolution=(1 / 0.17, 1 / 0.17),
+                     metadata={"axes": "ZCYX", "spacing": 1.0, "unit": "micron", "LUTs": luts})
+    assert stack.file_channel_colors(stack.stack_info(src)) == ["gray", "green", "red", "blue"]
+    widget.channel.setValue(3)
+    widget.load(str(src))
+    widget.set_channel_names({1: "DIC", 4: "autofluorescence"}, hidden=[2])
+    widget.other_channels_btn.setChecked(True)
+    names = [l.name for l in widget.viewer.layers]
+    assert names[0] == "Ch 1: DIC" and "Ch 4: autofluorescence" in names and "Ch 2" in names
+    dic = widget.viewer.layers["Ch 1: DIC"]
+    assert dic.colormap.name == "gray" and dic.blending == "opaque"
+    assert widget.viewer.layers["Ch 4: autofluorescence"].colormap.name == "blue"  # as saved in the file
+    assert widget.viewer.layers["Ch 4: autofluorescence"].blending == "additive"
+    assert not widget.viewer.layers["Ch 2"].visible
+    assert widget._dapi_layer().blending == "additive"
+    widget.set_lut("magenta", layer="Ch 4: autofluorescence")
+    assert widget.ws.settings["luts"]["Ch 4"] == "magenta"
+    widget.load(str(src))  # names, colors and hidden channels come back
+    assert widget.viewer.layers["Ch 4: autofluorescence"].colormap.name == "magenta"
+    assert not widget.viewer.layers["Ch 2"].visible
+    dlg = widget.edit_channels()
+    dlg.reject()
+    dst = widget.channel_panel(z=2, show=False)
+    assert dst.exists() and dst.name == "channels_slice2.png"
+    widget.other_channels_btn.setChecked(False)
+    assert widget._dapi_layer().blending == "translucent"
 
 
 def test_eb_gallery_and_explain_from_own_results(widget, marked_stack, tmp_path, qtbot):

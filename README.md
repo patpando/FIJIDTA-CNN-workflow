@@ -105,7 +105,12 @@ The symbol in front of each image shows its progress: ○ new, ◔ CNN run, ◑ 
 **Other channels and colors.** **Load other channels** (in *View*) adds every other channel as its
 own colored layer (stays on for the next images); DAPI is still what is analysed. **Color (LUT)**
 sets a lookup table for any image layer: gray, fire, HiLo (saturated in red), ice, inferno,
-magma, green, magenta and more. Colors are remembered per channel.
+magma, green, magenta and more. Colors are remembered per channel; until you pick one, each channel
+uses the color Fiji saved in the file. **Name channels…** says what each channel is (for example
+1 DIC, 2 DAPI, 4 autofluorescence) and which ones to show; names are kept for the whole output
+folder. Channels named DIC, brightfield or phase go underneath in gray and the fluorescence channels
+add up on top. **Channels side by side** saves a picture of the current slice with every channel
+next to each other plus the merge, marks circled (`images/<image>/channels_slice<n>.png`).
 
 A blue bar at the top shows progress of long steps, with **Cancel**. **Save premarked TIFF**
 gives a file FIJIDTAcc opens as usual; `marks_rois.zip` in the output folder loads into Fiji's
