@@ -100,8 +100,13 @@ def measure_images(ws: Workspace, paths, cfg: dict, fiji_exe: str | None = None,
     for p in paths:
         iid = ws.image_id(p)
         marks = ws.load_marks(p)
+        if marks is None:  # not opened in the app yet: use the marks saved in the file (premarked TIFF)
+            try:
+                marks = stack.read_marks(p)
+            except Exception:  # noqa: BLE001 - unreadable overlay = no marks
+                marks = None
         if marks is None or marks.empty:
-            rep.skipped[iid] = "no reviewed marks"
+            rep.skipped[iid] = "no marks"
             continue
         try:
             calib = calibration(p) if calibration else {}

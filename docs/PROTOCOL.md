@@ -142,6 +142,13 @@ pass 2 from the HIP, the quality checks, and a table of every slice with its are
 numbers are FIJIDTAcc's own. **EB figure** makes a publication-style panel (DAPI, other channel,
 merge, with insets) in black and white or colour.
 
+**EBs in all channels** (row under EB gallery) shows every measured EB in every channel on the EB's own
+slice, with FIJIDTAcc's outline, so channels can be compared EB by EB. Pick a channel under **check**
+(channel 3 by default in Lee lab stacks, α-pH3S10): an EB whose mean inside the outline is at least
+1.5× the box around it (**signal ≥**) is listed in red in the table and the picture, because a DAPI body
+with an α-pH3S10 signal is a mitotic micronucleus, not an EB. It only flags; FIJIDTAcc's quality and
+numbers are unchanged. Numbers per channel: `images/<image>/channel_check.csv`.
+
 **Channels:** click **Channels…** to name each channel, pick its colour (DAPI cyan by default,
 colourblind-friendly), choose which channels go in the merge, and optionally subtract an
 autofluorescence channel. This only changes what you see; FIJIDTAcc always measures raw DAPI.

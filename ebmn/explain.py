@@ -325,6 +325,109 @@ def _tile_figure(tiles, labels, vmin, vmax, dst, head, note="", per_row=8, scale
     return dst
 
 
+# ------------------------------------------------------------------------------- other channels per EB
+def channel_check(stacks: dict, results: pd.DataFrame, pixel_um: float, cfg: dict | None = None,
+                  z_um: float | None = None, dapi: int = 2) -> pd.DataFrame:
+    """Each EB's signal in the other channels, on its own slice, inside FIJIDTAcc's selection.
+
+    ``stacks`` maps channel (1-based) -> stack (Z, Y, X), DAPI included. For every EB and every other
+    channel: ``Ch<c> inside`` = mean inside the selection, ``Ch<c> around`` = median of the EB box outside
+    a ring around it, ``Ch<c> ratio`` = inside / around. A ratio well above 1 means the channel shows
+    something at that spot (in Tetrahymena, an α-pH3S10 signal = a mitotic micronucleus, not an EB).
+    FIJIDTAcc's own measurement is not touched."""
+    out = []
+    for _, r in results.iterrows():
+        v = eb_view(stacks[dapi], r, pixel_um, cfg, z_um)
+        row = {"Mark": r.get("Mark"), "Slice": int(r["Slice"])}
+        if "Label" in r:
+            row["Label"] = r["Label"]
+        near = ndi.binary_dilation(v.mask, iterations=max(2, int(round(0.5 / pixel_um))))
+        cx, cy = int(float(r["Center X"])), int(float(r["Center Y"]))
+        half = v.box.shape[0] // 2
+        for c, st in stacks.items():
+            if c == dapi:
+                continue
+            nz = st.shape[0]
+            box = np.asarray(_box_at(np.asarray(st[min(max(v.slice - 1, 0), nz - 1)]), cx, cy, half), float)
+            inside = float(box[v.mask].mean()) if v.mask.any() else np.nan
+            around = float(np.median(box[~near])) if (~near).any() else np.nan
+            row[f"Ch{c} inside"] = inside
+            row[f"Ch{c} around"] = around
+            row[f"Ch{c} ratio"] = inside / around if around and np.isfinite(around) and around > 0 else np.nan
+        out.append(row)
+    return pd.DataFrame(out)
+
+
+def flag_signal(check: pd.DataFrame, channel: int, ratio: float = 1.5) -> pd.Series:
+    """True where ``channel`` shows a signal at the EB (ratio at or above ``ratio``)."""
+    col = f"Ch{channel} ratio"
+    if col not in check:
+        return pd.Series(False, index=check.index)
+    return check[col].astype(float) >= ratio
+
+
+def channel_gallery(stacks: dict, results: pd.DataFrame, pixel_um: float, dst: str | Path,
+                    channels: list[int], names: dict | None = None, check: pd.DataFrame | None = None,
+                    check_channel: int | None = None, ratio: float = 1.5, cfg: dict | None = None,
+                    z_um: float | None = None, dapi: int = 2, context_um: float | None = None,
+                    title: str = "", max_ebs: int = 24) -> Path:
+    """One column per EB, one row per channel (DAPI first), all on the EB's own slice with FIJIDTAcc's
+    outline, so channels can be compared EB by EB. With a channel check, the checked channel's ratio is
+    printed and EBs with a signal there are marked."""
+    names = names or {}
+    rows = results.head(max_ebs)
+    chans = [dapi] + [c for c in channels if c != dapi and c in stacks]
+    cols = []
+    for i, (_, r) in enumerate(rows.iterrows()):
+        v, img, mask, box = _tile(stacks[dapi], r, pixel_um, cfg, z_um, context_um)
+        cx, cy = int(float(r["Center X"])), int(float(r["Center Y"]))
+        half = img.shape[0] // 2
+        tiles = {}
+        for c in chans:
+            st = stacks[c]
+            tiles[c] = img if c == dapi else _box_at(np.asarray(st[min(max(v.slice - 1, 0), st.shape[0] - 1)]),
+                                                     cx, cy, half)
+        flag, txt = False, ""
+        if check is not None and check_channel and f"Ch{check_channel} ratio" in check:
+            q = float(check.iloc[i][f"Ch{check_channel} ratio"])
+            flag, txt = q >= ratio, f"ch{check_channel} ×{q:.1f}"
+        cols.append((v, tiles, mask, box, flag, txt))
+    if not cols:
+        raise ValueError("No measured EBs to show.")
+    rng = {}
+    for c in chans:  # one contrast per channel across all EBs, so EBs compare
+        pix = np.concatenate([np.asarray(t[1][c], float).ravel() for t in cols])
+        rng[c] = (float(np.percentile(pix, 1)), float(np.percentile(pix, 99.8)))
+    n, m = len(cols), len(chans)
+    with plt.rc_context(_STYLE):
+        fig = plt.figure(figsize=(max(1.0 * n + 1.4, 6.8), 1.05 * m + 1.1))
+        W, H = fig.get_size_inches()
+        for j, c in enumerate(chans):
+            fig.text(0.1 / W, 1 - (0.85 + j * 1.05 + 0.45) / H, (names.get(c) or ("DAPI" if c == dapi else f"Ch {c}"))[:12],
+                     fontsize=7.5, va="center")
+            for i, (v, tiles, mask, box, flag, txt) in enumerate(cols):
+                ax = fig.add_axes([(1.2 + i * 1.0) / W, 1 - (0.85 + (j + 1) * 1.05) / H, 0.95 / W, 0.95 / H])
+                q = str(v.row.get("Quality", ""))[:1]
+                _draw_tile(ax, tiles[c], mask, QUALITY_COLOR.get(q, ACCENT), *rng[c], box)
+                if j == 0:
+                    ax.set_title(f"#{int(v.row.get('Mark', i + 1))} {q}  z{v.slice}", fontsize=7, pad=2,
+                                 color=BAD if flag else "white")
+                if c == check_channel and txt:
+                    ax.text(0.03, 0.97, txt, color=BAD if flag else "white", fontsize=6.5, ha="left", va="top",
+                            transform=ax.transAxes, fontweight="bold" if flag else "normal")
+        head = (title + "   " if title else "") + f"{n} EBs, each channel on the EB's own slice; outline = FIJIDTAcc's selection"
+        fig.text(0.1 / W, 1 - 0.25 / H, head, fontsize=8.5, va="top")
+        if check_channel:
+            nf = sum(t[4] for t in cols)
+            fig.text(0.1 / W, 1 - 0.5 / H, f"red = signal in ch {check_channel} (inside ≥ {ratio:g}× around): "
+                     f"{nf} of {n}; check these (a mitotic micronucleus is not an EB)", fontsize=7, color=BAD, va="top")
+        dst = Path(dst)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(dst, dpi=110, facecolor=BG)
+        plt.close(fig)
+    return dst
+
+
 def marks_gallery(dapi, marks: pd.DataFrame, pixel_um: float, dst: str | Path, cfg: dict | None = None,
                   title: str = "", context_um: float | None = None, per_row: int = 8, max_marks: int = 64) -> Path:
     """Before measuring: every mark as a tile on its own slice, so they can be reviewed side by side."""

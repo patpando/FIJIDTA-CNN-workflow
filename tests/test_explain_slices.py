@@ -50,3 +50,25 @@ def test_preview_picks_a_good_eb_not_just_the_first_mark():
     row = preview_pick(dapi, marks, 0.17, z_um=1.0)
     assert row["Mark"] == 2 and abs(row["Center X"] - 110.5) <= 1
     assert preview_pick(dapi, marks.iloc[[0]], 0.17, z_um=1.0)["Mark"] == 1  # nothing good: best one still shown
+
+
+def _eb_row(mark, x, y):
+    return pd.Series({"Mark": mark, "Quality": "G", "Area": 1.0, "EB Threshold": 1200.0, "watershed": 0,
+                      "Center X": x + 0.5, "Center Y": y + 0.5, "Slice": 5, "User Slice": 5, "1st Radius um": 0.9})
+
+
+def test_channel_check_flags_a_signal_in_the_checked_channel(tmp_path):
+    from ebmn.explain import channel_check, channel_gallery, flag_signal
+
+    zz, yy, xx = np.mgrid[:9, :120, :120]
+    spot = lambda x, y: np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / 30 - (zz - 4) ** 2 / 4)  # noqa: E731
+    dapi = (100 + 3000 * (spot(30, 30) + spot(90, 90))).astype(np.uint16)
+    ch3 = (200 + 2000 * spot(90, 90)).astype(np.uint16)  # only EB 2 shows up in channel 3 (a mitotic MIC)
+    stacks = {2: dapi, 3: ch3}
+    res = pd.DataFrame([_eb_row(1, 30, 30), _eb_row(2, 90, 90)])
+    chk = channel_check(stacks, res, 0.17, z_um=1.0, dapi=2)
+    assert chk["Ch3 ratio"].iloc[0] < 1.2 and chk["Ch3 ratio"].iloc[1] > 3
+    assert flag_signal(chk, 3).tolist() == [False, True] and not flag_signal(chk, 4).any()
+    dst = channel_gallery(stacks, res, 0.17, tmp_path / "g.png", [3], {3: "pH3"}, chk, 3, z_um=1.0, dapi=2,
+                          context_um=20)
+    assert dst.exists()
