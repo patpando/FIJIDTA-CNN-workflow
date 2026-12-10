@@ -10,6 +10,7 @@ the ⓘ help and the README's "Learn" gallery all show them; their order and cap
 from __future__ import annotations
 
 import io
+import os
 import sys
 from pathlib import Path
 
@@ -22,7 +23,9 @@ from matplotlib.patches import Circle, Polygon, Rectangle  # noqa: E402
 from PIL import Image  # noqa: E402
 from scipy.special import j1  # noqa: E402
 
-OUT = Path(__file__).resolve().parent.parent / "ebmn" / "ui" / "explainers"
+# EBMN_EXPLAINERS_OUT: write somewhere else, e.g. when EBMN_EXAMPLE puts a real image in (those GIFs hold
+# microscopy data and must not be committed into ebmn/ui/explainers).
+OUT = Path(os.environ.get("EBMN_EXPLAINERS_OUT") or Path(__file__).resolve().parent.parent / "ebmn" / "ui" / "explainers")
 BG, FG, ACCENT, GOOD, WARN = "#262930", "#e6e6e6", "#6ab0ff", "#5fd068", "#f0a030"
 plt.rcParams.update({"figure.facecolor": BG, "axes.facecolor": BG, "text.color": FG, "axes.labelcolor": FG,
                      "xtick.color": FG, "ytick.color": FG, "axes.edgecolor": "#555", "font.size": 10})
@@ -45,6 +48,20 @@ def _save(frames, name, ms=350, hold_last=6, colors=64):
 
 
 # ------------------------------------------------------------------------------- fluorescence microscopy
+def _example_dapi():
+    """A real DAPI crop for the 'camera image' (EBMN_EXAMPLE="stack.tif:channel:slice:y0:y1:x0:x1"),
+    or None to draw a made-up cell. Microscopy images never go in git; this reads the user's own file."""
+    spec = os.environ.get("EBMN_EXAMPLE")
+    if not spec:
+        return None
+    from ebmn import stack
+
+    path, ch, z, y0, y1, x0, x1 = spec.rsplit(":", 6)
+    img = np.asarray(stack.lazy_dapi(path, int(ch))[int(z) - 1], dtype=float)[int(y0):int(y1), int(x0):int(x1)]
+    lo, hi = np.percentile(img, [1, 99.7])
+    return np.clip((img - lo) / (hi - lo), 0, 1)
+
+
 def fluorescence():
     """DAPI fluorescence and the epifluorescence light path, with photons moving through it."""
     from matplotlib.patches import FancyBboxPatch
@@ -64,6 +81,9 @@ def fluorescence():
     cell += np.exp(-((xx - 44) ** 2 + (yy - 20) ** 2) / 6)  # EB
     cell += 0.7 * np.exp(-((xx - 17) ** 2 + (yy - 42) ** 2) / 3)  # micronucleus
     cell = np.clip(cell + 0.03 * rng.standard_normal(cell.shape), 0, 1)
+    real = _example_dapi()
+    if real is not None:
+        cell = real
     dapi = np.zeros(cell.shape + (3,))
     dapi[..., 0], dapi[..., 1], dapi[..., 2] = 0.2 * cell, 0.45 * cell, cell
 
@@ -75,8 +95,9 @@ def fluorescence():
     ]
     # light path (axes coords): lamp at right, dichroic in the middle, sample below, camera above
     lamp, dich, samp, cam = (0.93, 0.55), (0.45, 0.55), (0.45, 0.1), (0.45, 0.95)
+    stages = [(2 * a, 2 * b, txt) for a, b, txt in stages]  # twice the frames: smoother photons
     frames = []
-    for f in range(24):
+    for f in range(48):
         stage = next(i for i, (a, b, _) in enumerate(stages) if a <= f < b)
         fig = plt.figure(figsize=(7.2, 4.0))
         # spectra
@@ -105,7 +126,11 @@ def fluorescence():
         im.set_xticks([])
         im.set_yticks([])
         im.set_ylabel("camera image", fontsize=8)
-        if stage >= 2:
+        if stage >= 2 and real is not None:
+            fig.text(0.28, 0.24, "your image (DAPI)", fontsize=7.5, color=BLUE)
+            fig.text(0.28, 0.18, "EB (top)", fontsize=7.5, color=BLUE)
+            fig.text(0.28, 0.12, "macronucleus (bottom)", fontsize=7.5, color=BLUE)
+        elif stage >= 2:
             fig.text(0.28, 0.24, "macronucleus", fontsize=7.5, color=BLUE)
             fig.text(0.28, 0.18, "EB (top right)", fontsize=7.5, color=BLUE)
             fig.text(0.28, 0.12, "micronucleus", fontsize=7.5, color=BLUE)
@@ -129,9 +154,9 @@ def fluorescence():
         lp.add_patch(Rectangle((0.36, 0.9), 0.18, 0.07, fc="#333", ec=FG))
         lp.text(0.56, 0.92, "camera", fontsize=7.5)
         # photons: UV goes lamp -> dichroic -> sample, blue comes back sample -> camera
-        t = (f % 6) / 6
-        for k in range(4):
-            u = (t + k / 4) % 1
+        t = (f % 12) / 12  # each frame moves a photon 1/12 of the way; photons 1/3 apart
+        for k in range(3):
+            u = (t + k / 3) % 1
             if u < 0.5:
                 v = u / 0.5
                 p = (lamp[0] + (dich[0] - lamp[0]) * v, lamp[1])
@@ -144,6 +169,7 @@ def fluorescence():
                 lp.plot(dich[0] + 0.03, y, "o", color=BLUE, ms=7, mec="white", mew=0.5)
             if stage >= 3 and k == 0:  # stray UV reflected back is blocked by the dichroic and filter
                 lp.plot(dich[0] - 0.05, 0.4 + 0.1 * u, "x", color=UV, ms=6)
+        lp.annotate("", xy=(0.47, 0.53), xytext=(0.86, 0.53), arrowprops=dict(arrowstyle="->", color=UV, lw=1.2))
         lp.annotate("", xy=(0.43, 0.12), xytext=(0.43, 0.46), arrowprops=dict(arrowstyle="->", color=UV, lw=1.2))
         if stage >= 1:
             lp.annotate("", xy=(0.48, 0.88), xytext=(0.48, 0.12), arrowprops=dict(arrowstyle="->", color=BLUE, lw=1.2))
@@ -151,7 +177,7 @@ def fluorescence():
                  color=FG if stage < 3 else GOOD)
         fig.suptitle("Fluorescence microscopy with DAPI (widefield / epifluorescence)", fontsize=11)
         frames.append(_frame(fig))
-    _save(frames, "fluorescence.gif", ms=550, hold_last=4)
+    _save(frames, "fluorescence.gif", ms=280, hold_last=8)
 
 
 # ------------------------------------------------------------------------------ magnification -> pixel

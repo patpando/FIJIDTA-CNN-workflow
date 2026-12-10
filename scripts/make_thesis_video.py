@@ -88,6 +88,8 @@ def main(argv=None):
     ap.add_argument("--merge", default="2,3", help="channels in the merge")
     ap.add_argument("--explainers", default=None, help="folder with the Learn GIFs (make_explainers.py)")
     ap.add_argument("--extra", nargs="*", default=[], help="pictures to show near the end (galleries)")
+    ap.add_argument("--fluorescence", default=None, help="fluorescence GIF to use (e.g. one made with your image)")
+    ap.add_argument("--zoom-um", type=float, default=30.0, help="field of the zoomed channel picture (µm)")
     ap.add_argument("--title", default="Measuring chromatin extrusion bodies")
     ap.add_argument("--byline", default="FIJIDTAcc, step by step")
     ap.add_argument("--out", default="thesis_video.mp4")
@@ -116,9 +118,10 @@ def main(argv=None):
     hold(card(a.title, a.byline, f"{path.name}, EB #{a.mark}"), 3.5)
 
     # 1. the cells and their channels
-    if ex and (ex / "fluorescence.gif").exists():
+    fl = Path(a.fluorescence) if a.fluorescence else (ex / "fluorescence.gif" if ex else None)
+    if fl and fl.exists():
         hold(card("1. Seeing DNA", "DAPI binds DNA and glows blue under UV light"), 2)
-        add_gif(ex / "fluorescence.gif", "DAPI: excited at 358 nm, glows at 461 nm", "Illustration")
+        add_gif(fl, "UV light: lamp → mirror → sample; blue light back up to the camera", "Illustration")
     hold(card("2. The cells", "One field of view, every channel, then a merge"), 2)
     z = int(row["Slice"])
     planes = []
@@ -126,8 +129,19 @@ def main(argv=None):
         planes.append({"channel": c, "name": names.get(str(c), ""), "color": colors.get(str(c), "gray"),
                        "plane": np.asarray(stack.lazy_dapi(path, c)[z - 1]), "merge": c in merge})
     mark = pd.DataFrame({"x": [float(row["Center X"])], "y": [float(row["Center Y"])]})
-    pan = channel_panel(planes, work / "panel.png", si.pixel_um, f"{path.name}, slice {z}", mark)
-    hold(fit(Image.open(pan), f"Merge of channels {a.merge}; the circle is EB #{a.mark}", "From your data"), 7)
+    pan = channel_panel(planes, work / "panel.png", si.pixel_um, f"{path.name}, slice {z}", mark,
+                        per_row=int(np.ceil((len(planes) + 1) / 2)))
+    hold(fit(Image.open(pan), f"Merge of channels {a.merge}; the circle is EB #{a.mark}", "From your data"), 6)
+    half = int(round(a.zoom_um / si.pixel_um / 2))
+    cx, cy = int(float(row["Center X"])), int(float(row["Center Y"]))
+    H_, W_ = planes[0]["plane"].shape
+    x0, y0 = min(max(cx - half, 0), W_ - 2 * half), min(max(cy - half, 0), H_ - 2 * half)
+    keep = [p_ for p_ in planes if p_["merge"] or p_["color"] == "gray"]  # DIC + the merged channels
+    zoomed = [{**p_, "plane": p_["plane"][y0:y0 + 2 * half, x0:x0 + 2 * half]} for p_ in keep]
+    zmark = pd.DataFrame({"x": [float(row["Center X"]) - x0], "y": [float(row["Center Y"]) - y0]})
+    zpan = channel_panel(zoomed, work / "panel_zoom.png", si.pixel_um, f"Zoom: {a.zoom_um:g} µm around EB #{a.mark}", zmark,
+                         per_row=int(np.ceil((len(zoomed) + 1) / 2)))
+    hold(fit(Image.open(zpan), f"Closer: EB #{a.mark} next to its cell's nucleus", "From your data"), 6)
 
     # 2. the measurement of one EB, from the real stack
     hold(card(f"3. Measuring EB #{a.mark}", "Which slice? Where is its edge? How big is it?"), 2.5)

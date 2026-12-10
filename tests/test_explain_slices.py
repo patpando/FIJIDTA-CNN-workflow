@@ -2,7 +2,7 @@
 import numpy as np
 import pandas as pd
 
-from ebmn.explain import eb_view, slice_table, slices_frames, voxel_frames
+from ebmn.explain import eb_view, slice_table, slices_frames, stack3d_frames
 
 
 def _stack():
@@ -35,5 +35,5 @@ def test_older_table_is_redone_and_frames_draw():
     assert not any(t["exact"] for t in tab)
     assert tab[4]["hip"] == (40.5, 40.5)  # brightest pixel inside the first circle
     assert max(tab, key=lambda t: t["mean"])["slice"] == 5
-    frames = slices_frames(dapi, v) + voxel_frames(dapi, v, z_um=1.0, turns=2)
-    assert len(frames) == len(tab) + 1 + 3 + 2 and len({f.size for f in frames}) == 1
+    frames = slices_frames(dapi, v) + stack3d_frames(dapi, v, z_um=1.0, turns=2)
+    assert len(frames) == len(tab) + 1 + 3 + 2 * len(tab) + 6 + 2 and len({f.size for f in frames}) == 1

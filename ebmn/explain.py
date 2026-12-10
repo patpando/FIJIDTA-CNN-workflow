@@ -552,64 +552,178 @@ def slices_frames(dapi, v: EBView, cfg: dict | None = None, head: str = "EB") ->
     return frames + [frames[-1]] * 3
 
 
-def voxel_frames(dapi, v: EBView, cfg: dict | None = None, z_um: float | None = None, head: str = "EB",
-                 turns: int = 16, block_um: float = 0.5) -> list:
-    """The EB as blocks (voxels) from the real stack, turning: every block above FIJIDTAcc's threshold,
-    colored by intensity. Pixels are binned to ~``block_um`` blocks; z is drawn compressed so a slice
-    block is as tall as it is wide (real spacing is in the caption)."""
-    tab_slices = [z for z, _ in v.slices]
-    boxes = np.stack([b.astype(float) for _, b in v.slices])
-    px = v.pixel_um
-    f = max(1, int(round(block_um / px)))
-    nz, ny, nx = boxes.shape
-    ny, nx = ny // f * f, nx // f * f
-    vol = boxes[:, :ny, :nx].reshape(nz, ny // f, f, nx // f, f).mean(axis=(2, 4))
-    filled = vol > v.threshold
-    lab, _ = ndi.label(filled)
-    cz = tab_slices.index(v.slice) if v.slice in tab_slices else nz // 2
-    c = lab[cz, vol.shape[1] // 2, vol.shape[2] // 2]
-    if c:
-        filled = lab == c
-    if not filled.any():
-        return []
-    zs, ys, xs = np.nonzero(filled)
-    sub = (slice(zs.min(), zs.max() + 1), slice(max(ys.min() - 1, 0), ys.max() + 2), slice(max(xs.min() - 1, 0), xs.max() + 2))
-    fill, val = filled[sub], vol[sub]
-    vmax = float(val[fill].max())
-    colors = FIRE(np.clip((val - v.threshold) / max(vmax - v.threshold, 1) * 0.55 + 0.45, 0, 1))
-    # matplotlib voxels are indexed (x, y, z); z up = higher slice
-    fill_x = np.transpose(fill, (2, 1, 0))
-    col_x = np.transpose(colors, (2, 1, 0, 3))
-    dz = float(z_um or 1.0)
-    span = tab_slices[sub[0]][0] if False else None  # noqa: F841
-    s0, s1 = tab_slices[zs.min()], tab_slices[zs.max()]
+def _prism(mask, z0, h, px, ox=0.0, oy=0.0):
+    """Faces of a selection extruded from z0 to z0 + h: top, bottom and walls (µm coordinates)."""
+    from skimage.measure import find_contours
+
+    faces = []
+    for cont in find_contours(np.pad(mask.astype(float), 1), 0.5):
+        xy = [((c - 1) * px + ox, (r - 1) * px + oy) for r, c in cont[::2]]
+        if len(xy) < 3:
+            continue
+        faces.append([(x, y, z0) for x, y in xy])
+        faces.append([(x, y, z0 + h) for x, y in xy])
+        for (x1, y1), (x2, y2) in zip(xy, xy[1:] + xy[:1]):
+            faces.append([(x1, y1, z0), (x2, y2, z0), (x2, y2, z0 + h), (x1, y1, z0 + h)])
+    return faces
+
+
+def stack3d_frames(dapi, v: EBView, cfg: dict | None = None, z_um: float | None = None, head: str = "EB",
+                   turns: int = 12) -> list:
+    """The z-stack around one EB in 3D: the slices appear one above the other, move together to their real
+    spacing, then each slice's selection fills in as a slab, so the EB is built from its selections
+    (often cylinder-like: the microscope smears light along z). Slabs and outlines are FIJIDTAcc's boxes
+    and thresholds slice by slice; the chosen slice is green."""
+    from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+
+    tab = slice_table(dapi, v, cfg)
+    px, dz = v.pixel_um, float(z_um or 1.0)
+    n = v.box.shape[0]
+    side = n * px
+    cx, cy = float(v.row["Center X"]), float(v.row["Center Y"])
+    vmax = float(max(np.percentile(np.stack([t["box"] for t in tab]), 99.9), v.threshold * 1.2))
+    means = np.array([t["mean"] for t in tab])
+    zs = [t["slice"] for t in tab]
+    yy, xx = np.mgrid[0:n + 1:2, 0:n + 1:2] * px
     frames = []
-    title = f"{head} in 3D, block by block"
+
+    def draw(gap, shown, filled, img_alpha, azim, elev, title, note):
+        fig = plt.figure(figsize=(7.2, 3.6))
+        ax = fig.add_axes([0.0, 0.0, 0.66, 0.92], projection="3d")
+        ax.set_facecolor(BG)
+        for k, t in enumerate(tab[:shown]):
+            z = k * gap
+            ox = (int(t["hip"][0]) - int(cx)) * px
+            oy = (int(t["hip"][1]) - int(cy)) * px
+            if img_alpha > 0:
+                b = t["box"][::2, ::2]
+                fc = FIRE(np.clip(b / vmax, 0, 1))
+                fc[..., 3] = img_alpha
+                ax.plot_surface(xx[:b.shape[0] + 1, :b.shape[1] + 1][:-1, :-1] + ox, yy[:b.shape[0], :b.shape[1]] + oy,
+                                np.full(b.shape, z), facecolors=fc, shade=False, linewidth=0, antialiased=False)
+            if k < filled:
+                mask = v.mask if t["slice"] == v.slice else t["mask"]
+                chosen = t["slice"] == v.slice
+                col = GOOD if chosen else FIRE(0.3 + 0.65 * (t["mean"] - means.min()) / max(np.ptp(means), 1))
+                pc = Poly3DCollection(_prism(mask, z, dz if gap <= dz * 1.01 else dz * 0.6, px, ox, oy),
+                                      facecolor=col, edgecolor=(0, 0, 0, 0.25), linewidths=0.2, alpha=0.9)
+                ax.add_collection3d(pc)
+        top = max(len(tab) - 1, 1) * max(gap, dz) + dz
+        ax.set_xlim(0, side)
+        ax.set_ylim(0, side)
+        ax.set_zlim(0, top)
+        ax.set_box_aspect((side, side, top))
+        ax.set_xticks([])
+        ax.set_yticks([])
+        ax.set_zticks([])
+        for a_ in (ax.xaxis, ax.yaxis, ax.zaxis):
+            a_.set_pane_color((0.15, 0.16, 0.19, 1))
+        ax.grid(False)
+        ax.view_init(elev=elev, azim=azim)
+        fig.text(0.66, 0.8, title, fontsize=9.5, color=FG, va="top")
+        fig.text(0.66, 0.55, note, fontsize=7.5, color="#aaa", va="top")
+        fig.suptitle(f"{head}: the z-stack in 3D", fontsize=11)
+        return _frame(fig)
+
     with plt.rc_context(_STYLE):
-        for k in range(turns):
-            fig = plt.figure(figsize=(7.2, 3.6))
-            ax = fig.add_axes([0.02, 0.0, 0.6, 0.92], projection="3d")
-            ax.set_facecolor(BG)
-            ax.voxels(fill_x, facecolors=col_x, edgecolors=(0, 0, 0, 0.35), linewidth=0.3)
-            side = max(fill_x.shape[0], fill_x.shape[1])
-            ax.set_box_aspect((fill_x.shape[0], fill_x.shape[1], side))  # z squashed: a ball, not a cigar
-            ax.set_axis_off()
-            ax.view_init(elev=22 + 8 * np.sin(k / turns * 2 * np.pi), azim=-60 + 360 / turns * k)
-            fig.text(0.64, 0.78, f"{int(fill.sum())} blocks above\nFIJIDTAcc's threshold {v.threshold:.0f}",
-                     fontsize=9, color=FG)
-            fig.text(0.64, 0.36, f"block: {f * px:.2f} × {f * px:.2f} µm\n(x, y), one slice tall\n"
-                     f"slices {s0} to {s1}, {dz:g} µm apart:\nreally {len(range(s0, s1 + 1)) * dz:.0f} µm tall, drawn\n"
-                     "squashed into a ball.\nThe microscope smears light\nalong z, so the area is\n"
-                     "measured on one slice.", fontsize=7.5, color="#aaa")
-            fig.suptitle(title, fontsize=11)
-            frames.append(_frame(fig))
+        gap0 = 2.4 * dz
+        for k in range(1, len(tab) + 1):  # 1. slices appear, spread apart
+            frames.append(draw(gap0, k, 0, 1.0, -60, 18, f"slices {zs[0]} to {zs[k - 1]}",
+                               f"each slice is one focal plane,\n{dz:g} µm apart; drawn spread out"))
+        for g in np.linspace(gap0, dz, 6):  # 2. they move together to the real spacing
+            frames.append(draw(g, len(tab), 0, 1.0, -60, 18, "squeezed to the real spacing",
+                               f"{len(tab)} slices × {dz:g} µm = {len(tab) * dz:g} µm\nbox {side:.1f} µm wide"))
+        for k in range(1, len(tab) + 1):  # 3. every slice's selection fills in
+            t = tab[k - 1]
+            frames.append(draw(dz, len(tab), k, 0.35, -60, 18, f"slice {t['slice']}: {t['area']:.2f} µm²",
+                               "each slice's own selection\n(its own threshold) becomes\na slab 1 slice thick"))
+        for k in range(turns):  # 4. turn the stacked selections
+            frames.append(draw(dz, len(tab), len(tab), 0.0, -60 + 360 / turns * (k + 1), 18 + 8 * np.sin(k / turns * 2 * np.pi),
+                               "the EB from its selections",
+                               f"green: slice {v.slice}, the one FIJIDTAcc\nmeasures ({v.area:.2f} µm²).\nTaller than wide: "
+                               "the\nmicroscope smears light along z,\nso the area is measured on one slice"))
     return frames
 
 
 def stack_3d_frames(dapi, v: EBView, cfg: dict | None = None, z_um: float | None = None, head: str = "EB",
                     turns: int = 16) -> list:
-    """FIJIDTAcc's slice search (thesis-figure layout) followed by the EB as turning 3D blocks."""
-    return slices_frames(dapi, v, cfg, head) + voxel_frames(dapi, v, cfg, z_um, head, turns)
+    """The z-stack in 3D built from each slice's selection, then FIJIDTAcc's slice search (thesis-figure
+    layout) with its own per-slice numbers."""
+    return stack3d_frames(dapi, v, cfg, z_um, head, turns) + slices_frames(dapi, v, cfg, head)
+
+
+def quality_checks(v: EBView, cfg: dict | None = None) -> dict:
+    """FIJIDTAcc's quality criteria for the measured selection: centroid and centre of mass inside the
+    first circle (radius '1st Radius um', at least the minimum), no box corner/edge selected, circularity
+    and area above their minimums. Redrawn from the outline; circularity is FIJIDTAcc's own value."""
+    s = _settings(cfg)
+    px = v.pixel_um
+    n = v.box.shape[0]
+    r_um = max(float(v.row.get("1st Radius um", s["min_circle_radius_um"]) or s["min_circle_radius_um"]),
+               s["min_circle_radius_um"])
+    r = int(round(r_um / px))
+    c = n / 2
+    m = v.mask
+    ys, xs = np.nonzero(m)
+    if not len(xs):
+        return {}
+    w = v.box[m].astype(float)
+    cen = (xs.mean() + 0.5, ys.mean() + 0.5)
+    com = ((xs * w).sum() / w.sum() + 0.5, (ys * w).sum() / w.sum() + 0.5)
+
+    def inside(p):  # ImageJ floors the point, then asks if that pixel is one of the circle's pixels
+        return (np.floor(p[0]) + 0.5 - c) ** 2 + (np.floor(p[1]) + 0.5 - c) ** 2 <= r ** 2
+
+    circ = float(v.row.get("circularity", np.nan))
+    edge = bool(m[0].any() or m[-1].any() or m[:, 0].any() or m[:, -1].any())
+    return {"radius_px": r, "centroid": cen, "com": com,
+            "criteria": [("Centroid inside first circle", inside(cen)),
+                         ("Center of mass inside first circle", inside(com)),
+                         ("Corner/edge not selected", not edge),
+                         (f"Circularity {circ:.2f} > minimum 0.5", bool(circ > 0.5)),
+                         (f"Area {v.area:.2f} µm² > minimum (1 pixel)", bool(v.area > px * px))]}
+
+
+def quality_frame(v: EBView, cfg: dict | None = None):
+    """One frame in the style of the thesis figure: the selection with the first circle, centroid, centre
+    of mass and the box corners, next to the five criteria and FIJIDTAcc's verdict."""
+    qc = quality_checks(v, cfg)
+    n = v.box.shape[0]
+    c = n / 2
+    q = str(v.row.get("Quality", ""))[:1]
+    vmax = float(max(np.percentile(v.box, 99.9), v.threshold * 1.2))
+    with plt.rc_context(_STYLE):
+        fig = plt.figure(figsize=(7.2, 3.6))
+        a = fig.add_axes([0.03, 0.08, 0.38, 0.76])
+        a.imshow(v.box, cmap="gray", vmin=0, vmax=vmax)
+        _outline(a, v.mask, "white", 1.0)
+        if qc:
+            a.add_patch(matplotlib.patches.Circle((c - 0.5, c - 0.5), qc["radius_px"], fill=False, ec="white", lw=1.2))
+            a.plot(qc["com"][0] - 0.5, qc["com"][1] - 0.5, "s", color="#00e5ff", ms=4)
+            a.plot(qc["centroid"][0] - 0.5, qc["centroid"][1] - 0.5, "s", color=BAD, ms=2.5)
+            a.text(c + qc["radius_px"] + 1, c - 3, "CoM", color="#00e5ff", fontsize=8)
+            a.text(c + qc["radius_px"] + 1, c + 4, "Centroid", color=BAD, fontsize=8)
+            a.text(1, c - qc["radius_px"] - 2, "First circle", color="white", fontsize=8)
+        for (x, y) in ((0, 0), (n - 1, 0), (0, n - 1), (n - 1, n - 1)):
+            a.add_patch(Rectangle((x - 0.5, y - 0.5), 1.5, 1.5, color=GOOD))
+        a.text(n - 2, 2.5, "Corner", color=GOOD, fontsize=8, ha="right")
+        a.text(1.5, 4, f"{v.slice}", color="white", fontsize=11)
+        a.axis("off")
+        t = fig.add_axes([0.45, 0.08, 0.53, 0.76])
+        t.axis("off")
+        t.text(0, 1.0, "Quality criteria", fontsize=10.5, va="top")
+        cols = [BAD, "#4f8dff", GOOD, FG, FG]
+        for k, ((label, ok), col) in enumerate(zip(qc.get("criteria", []), cols)):
+            t.text(0, 0.83 - k * 0.12, label, fontsize=9, color=col, va="top")
+            t.text(1.0, 0.83 - k * 0.12, "True" if ok else "False", fontsize=9, color=col, va="top", ha="right")
+        verdict = {"G": "Good", "B": "Bad", "S": "Saturated"}.get(q, q)
+        t.text(0, 0.12, "EB quality", fontsize=10.5, va="top")
+        t.text(1.0, 0.12, verdict, fontsize=10.5, va="top", ha="right", color=QUALITY_COLOR.get(q, FG))
+        if int(float(v.row.get("watershed", 0) or 0)):
+            t.text(0, -0.02, "Watershed was used to split this EB from a neighbour", fontsize=7.5, color=WARN, va="top")
+        mark = int(v.row.get("Mark", 0))
+        fig.suptitle(f"EB #{mark}: threshold first, then the quality check", fontsize=11)
+        return _frame(fig)
 
 
 def explain_gif(dapi, row: pd.Series, pixel_um: float, dst: str | Path, cfg: dict | None = None,
@@ -710,6 +824,9 @@ def explain_gif(dapi, row: pd.Series, pixel_um: float, dst: str | Path, cfg: dic
             b.set_title(f"everything above {v.threshold:.0f} is the EB", fontsize=9)
             fig.suptitle(f"{head}: the threshold as a plane", fontsize=11)
             frames.append(_frame(fig))
+        # 3b. the quality check (after the threshold): FIJIDTAcc's five criteria
+        if not preview:
+            frames += [quality_frame(v, cfg)] * 4
         # 4. the result
         fig = plt.figure(figsize=(7.2, 3.6))
         a = fig.add_axes([0.04, 0.08, 0.4, 0.8])
@@ -757,7 +874,7 @@ def _norm(plane: np.ndarray) -> np.ndarray:
 
 
 def channel_panel(planes: list[dict], dst: str | Path, pixel_um: float | None = None, title: str = "",
-                  marks: pd.DataFrame | None = None) -> Path:
+                  marks: pd.DataFrame | None = None, per_row: int | None = None) -> Path:
     """One picture with every channel of one slice side by side, plus a merge.
 
     ``planes``: dicts with ``channel`` (1-based), ``name``, ``color`` (gray, green, red, blue, magenta,
@@ -775,12 +892,16 @@ def channel_panel(planes: list[dict], dst: str | Path, pixel_um: float | None = 
         weight = 0.5 if is_transmitted(p.get("name", "")) else 1.0
         merge += weight * _norm(p["plane"])[..., None] * rgb
     merge = np.clip(merge, 0, 1)
-    cols = n + 1
-    fig, axes = plt.subplots(1, cols, figsize=(2.6 * cols, 2.6 * h / w + 0.5), facecolor=BG)
+    cols = per_row or n + 1
+    nrows = int(np.ceil((n + 1) / cols))
+    fig, axes = plt.subplots(nrows, cols, figsize=(2.6 * cols, (2.6 * h / w + 0.3) * nrows + 0.2), facecolor=BG,
+                             squeeze=False)
+    for ax in axes.ravel()[n + 1:]:
+        ax.axis("off")
     shown = [(p, _norm(p["plane"])[..., None] * np.array(_RGB.get(p.get("color") or "gray", (1, 1, 1))))
              for p in planes] + [({"channel": None, "name": "merge", "title": "Merge: " + ", ".join(
         str(p["channel"]) for p in planes if p.get("merge", True))}, merge)]
-    for ax, (p, img) in zip(np.atleast_1d(axes), shown):
+    for ax, (p, img) in zip(axes.ravel(), shown):
         ax.imshow(img)
         head = p.get("title") or (f"Ch {p['channel']}" + (f": {p['name']}" if p.get("name") else ""))
         ax.set_title(head, color=FG, fontsize=9)
