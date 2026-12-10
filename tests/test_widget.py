@@ -685,6 +685,10 @@ def test_eb_gallery_and_explain_from_own_results(widget, marked_stack, tmp_path,
     qtbot.waitUntil(lambda: widget._job is None, timeout=60000)
     assert dst.exists() and dst.name == f"EB{int(widget.results.iloc[2]['Mark'])}.gif"
     assert widget._media_dialog.movie is not None and widget._media_dialog.movie.isValid()
+    widget.table.selectRow(1)
+    widget.explain_btn.click()  # clicked(bool) must not reach explain_selected's row argument
+    qtbot.waitUntil(lambda: widget._job is None, timeout=60000)
+    assert (out / f"EB{int(widget.results.iloc[1]['Mark'])}.gif").exists()
     fig = widget.eb_figure(show=False)  # one selected row -> one column; DAPI + the other channel
     assert fig.exists() and fig.name == "eb_figure.png" and "channels 2, 1" in widget.status.text()
     widget.figure_color.setCurrentIndex(1)

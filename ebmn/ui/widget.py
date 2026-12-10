@@ -168,7 +168,7 @@ class EBMNWidget(QWidget):
         lay = QVBoxLayout(inner)
         self.learn_btn = QPushButton("Learn: how it works (animations)…")
         self.learn_btn.setToolTip(tooltip("learn"))
-        self.learn_btn.clicked.connect(self.open_learn)
+        self.learn_btn.clicked.connect(lambda _checked=False: self.open_learn())
         lay.addWidget(self.learn_btn)
 
         # --- settings
@@ -491,7 +491,8 @@ class EBMNWidget(QWidget):
     # ------------------------------------------------------------------ helpers
     def _button(self, layout, text, slot):
         b = QPushButton(text)
-        b.clicked.connect(slot)
+        # clicked(bool) would pass `checked` (False) as the slot's first optional argument
+        b.clicked.connect(lambda _checked=False: slot())
         layout.addWidget(b)
         return b
 
