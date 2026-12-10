@@ -44,13 +44,17 @@ def _settings(cfg: dict | None) -> dict:
 
 
 # ------------------------------------------------------------------------------------------ the numbers
-def dta_lines(box: np.ndarray, pixel_um: float, box_um: float = 8.5, line_um: float = 0.85):
+def dta_lines(box: np.ndarray, pixel_um: float, box_um: float = 8.5, line_um: float = 0.85,
+              start: tuple[float, float] | None = None):
     """FIJIDTAcc's derivative threshold analysis (``DerivativeThresh`` + ``derivative``): 8 lines from
     the box centre at 0.785 rad steps (the first points left), each box/2 long and ``line_um`` wide;
     on each profile the steepest drop (central difference) before the slope turns flat or up, and the
-    intensity there. Returns (lines, mean of the non-zero intensities)."""
+    intensity there. ``start`` (x, y in box coordinates, ImageJ style: pixel i spans i..i+1) moves the
+    lines' start off the centre, e.g. to the user's click for the first pass. Returns (lines, mean of the
+    non-zero intensities)."""
     n = box.shape[0]
     c = n / 2
+    sx, sy = start if start is not None else (c, c)
     L = int(round(box_um / 2 / pixel_um))
     half = int(round(line_um / pixel_um)) // 2
     out = []
@@ -60,7 +64,7 @@ def dta_lines(box: np.ndarray, pixel_um: float, box_um: float = 8.5, line_um: fl
         t = np.arange(L + 1)
         prof = np.zeros(len(t))
         for o in range(-half, half + 1):  # average across the line width
-            px_, py_ = c + t * dx - o * dy, c + t * dy + o * dx
+            px_, py_ = sx + t * dx - o * dy, sy + t * dy + o * dx
             prof += ndi.map_coordinates(box, [py_ - 0.5, px_ - 0.5], order=1, mode="nearest")
         prof /= 2 * half + 1
         big, k_at = 0.0, 0
@@ -486,7 +490,8 @@ def first_circle_frames(dapi, v: EBView, cfg: dict | None = None, head: str = "E
     ux, uy = float(row.get("User X", row["Center X"])), float(row.get("User Y", row["Center Y"]))
     nz = dapi.shape[0]
     box = _box_at(np.asarray(dapi[min(max(user_z - 1, 0), nz - 1)], float), int(ux), int(uy), half)
-    lines, _ = dta_lines(box, px, s["box_um"], s["line_width_um"])
+    sx, sy = half + (ux - int(ux)), half + (uy - int(uy))  # your click, exactly, in box coordinates
+    lines, _ = dta_lines(box, px, s["box_um"], s["line_width_um"], start=(sx, sy))
     ks = [ln["k"] for ln in lines if ln["k"]]
     r_calc = float(np.mean(ks)) * px if ks else 0.0
     r_tab = row.get("1st Radius um")
@@ -504,13 +509,13 @@ def first_circle_frames(dapi, v: EBView, cfg: dict | None = None, head: str = "E
             for j, ln in enumerate(lines[:min(i + 1, 8)]):
                 cur = j == i
                 L = len(ln["prof"]) - 1
-                a.plot([c - 0.5, c - 0.5 + L * ln["dx"]], [c - 0.5, c - 0.5 + L * ln["dy"]],
+                a.plot([sx - 0.5, sx - 0.5 + L * ln["dx"]], [sy - 0.5, sy - 0.5 + L * ln["dy"]],
                        color=WARN if cur else ACCENT, lw=2.5 if cur else 1.0, alpha=0.9 if cur else 0.5)
                 if ln["k"]:
-                    a.plot(c - 0.5 + ln["k"] * ln["dx"], c - 0.5 + ln["k"] * ln["dy"], "o", color=GOOD, ms=3.5)
-            a.plot(c - 0.5, c - 0.5, "+", color=WARN, ms=9, mew=1.5)
+                    a.plot(sx - 0.5 + ln["k"] * ln["dx"], sy - 0.5 + ln["k"] * ln["dy"], "o", color=GOOD, ms=3.5)
+            a.plot(sx - 0.5, sy - 0.5, "+", color=WARN, ms=9, mew=1.5)
             if i >= 8:
-                a.add_patch(matplotlib.patches.Circle((c - 0.5, c - 0.5), r_um / px, fill=False, ec="white", lw=2))
+                a.add_patch(matplotlib.patches.Circle((sx - 0.5, sy - 0.5), r_um / px, fill=False, ec="white", lw=2))
             a.set_title(f"your slice {user_z}, your mark (+)", fontsize=9)
             t = fig.add_axes([0.46, 0.1, 0.52, 0.76])
             t.axis("off")
@@ -524,7 +529,67 @@ def first_circle_frames(dapi, v: EBView, cfg: dict | None = None, head: str = "E
                        "you clicked do not change the measurement.", fontsize=7.5, color="#aaa", va="top")
             fig.suptitle(f"{head}: derivative threshold analysis, pass 1: the first circle", fontsize=11)
             frames.append(_frame(fig))
+        frames += [frames[-1]] * 2
+        frames += recentre_frames(dapi, v, (ux, uy), r_um, cfg, head)
+    return frames
+
+
+def recentre_frames(dapi, v: EBView, click: tuple[float, float], r_um: float, cfg: dict | None = None,
+                    head: str = "EB", steps: int = 4) -> list:
+    """On FIJIDTAcc's chosen slice: the first circle around your click, the brightest pixel (HIP) inside
+    it, the EB box sliding over to centre on the HIP, and pass 2's 8 lines starting from the HIP."""
+    s = _settings(cfg)
+    px = v.pixel_um
+    half = v.box.shape[0] // 2
+    ux, uy = click
+    hx, hy = float(v.row["Center X"]), float(v.row["Center Y"])  # FIJIDTAcc's centre = the HIP it used
+    m = half + 8  # view: a bit more than the box, around the click
+    vx0, vy0 = int(ux) - m, int(uy) - m
+    plane = np.asarray(dapi[min(max(v.slice - 1, 0), dapi.shape[0] - 1)], float)
+    view = _box_at(plane, int(ux), int(uy), m)
+    vmax = float(max(np.percentile(view, 99.9), 1))
+    to = lambda x, y: (x - vx0 - 0.5, y - vy0 - 0.5)  # noqa: E731  image coords -> view pixel centres
+    lines, _ = dta_lines(v.box, px, s["box_um"], s["line_width_um"])
+    frames = []
+    with plt.rc_context(_STYLE):
+        for k in range(steps + 3):
+            f = min(k / steps, 1.0)
+            bx = ux + (hx - ux) * f  # box centre slides from the click to the HIP
+            by = uy + (hy - uy) * f
+            fig = plt.figure(figsize=(7.2, 3.6))
+            a = fig.add_axes([0.02, 0.06, 0.42, 0.82])
+            a.imshow(view, cmap="gray", vmin=0, vmax=vmax)
+            a.axis("off")
+            cxu, cyu = to(ux, uy)
+            a.add_patch(matplotlib.patches.Circle((cxu, cyu), r_um / px, fill=False, ec="white", lw=1.5))
+            a.plot(cxu, cyu, "+", color=WARN, ms=9, mew=1.5)
+            hxv, hyv = to(hx, hy)
+            a.plot(hxv, hyv, "s", color=BAD, ms=4)
+            ox, oy = to(bx - half + 0.5, by - half + 0.5)
+            a.add_patch(Rectangle((ox, oy), 2 * half, 2 * half, fill=False, ec=GOOD if f >= 1 else ACCENT, lw=1.6,
+                                  ls="-" if f >= 1 else "--"))
+            if k >= steps + 1:  # pass 2 starts from the HIP
+                for ln in lines:
+                    L = len(ln["prof"]) - 1
+                    a.plot([hxv, hxv + L * ln["dx"]], [hyv, hyv + L * ln["dy"]], color=ACCENT, lw=1, alpha=0.7)
+            a.set_title(f"slice {v.slice}", fontsize=9)
+            t = fig.add_axes([0.48, 0.1, 0.5, 0.76])
+            t.axis("off")
+            txt = [("+  your click", WARN), ("○  first circle (pass 1)", FG), ("■  brightest pixel (HIP) in the circle", BAD)]
+            if k >= 1:
+                txt.append(("□  the EB box moves to centre on the HIP", GOOD if f >= 1 else ACCENT))
+            if k >= steps + 1:
+                txt.append(("—  pass 2: 8 lines from the HIP", ACCENT))
+            for r_, (line, col) in enumerate(txt):
+                t.text(0, 0.95 - r_ * 0.13, line, fontsize=9, color=col, va="top")
+            t.text(0, 0.18, f"moved {np.hypot(hx - ux, hy - uy) * px:.2f} µm from your click to the HIP;\n"
+                   "every slice is measured from its own HIP the same way", fontsize=8, color="#aaa", va="top")
+            fig.suptitle(f"{head}: re-centring on the brightest pixel before pass 2", fontsize=11)
+            frames.append(_frame(fig))
     return frames + [frames[-1]] * 2
+
+
+
 
 
 def slices_frames(dapi, v: EBView, cfg: dict | None = None, head: str = "EB") -> list:
@@ -623,7 +688,7 @@ def _prism(mask, z0, h, px, ox=0.0, oy=0.0):
 
 
 def stack3d_frames(dapi, v: EBView, cfg: dict | None = None, z_um: float | None = None, head: str = "EB",
-                   turns: int = 12) -> list:
+                   turns: int = 6) -> list:
     """The z-stack around one EB in 3D: the slices appear one above the other, move together to their real
     spacing, then each slice's selection fills in as a slab, so the EB is built from its selections
     (often cylinder-like: the microscope smears light along z). Slabs and outlines are FIJIDTAcc's boxes
@@ -700,7 +765,7 @@ def stack3d_frames(dapi, v: EBView, cfg: dict | None = None, z_um: float | None 
 
 
 def stack_3d_frames(dapi, v: EBView, cfg: dict | None = None, z_um: float | None = None, head: str = "EB",
-                    turns: int = 16) -> list:
+                    turns: int = 6) -> list:
     """The z-stack in 3D built from each slice's selection, then FIJIDTAcc's slice search (thesis-figure
     layout) with its own per-slice numbers."""
     return (stack3d_frames(dapi, v, cfg, z_um, head, turns) + first_circle_frames(dapi, v, cfg, head)
