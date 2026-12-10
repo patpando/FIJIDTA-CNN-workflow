@@ -53,11 +53,16 @@ def _dir(p: str | Path) -> str:
     return s if s.endswith(os.sep) else s + os.sep
 
 
+def clean_exe(path: str | None) -> str:
+    """A Fiji path as typed or pasted: Windows "Copy as path" and `set VAR="..."` keep the quotes."""
+    return (path or "").strip().strip('"').strip("'").strip()
+
+
 def run_fijidtacc(cfg: dict[str, Any], img_dir: str | Path, out_dir: str | Path,
                   fiji_exe: str | None = None, timeout: int = 3600, progress=None) -> subprocess.CompletedProcess:
     """Run FIJIDTAcc and wait. ``progress(0, 0)`` is called about once a second while Fiji runs;
     if it raises (``jobs.Cancelled``), Fiji is stopped and the exception passes on."""
-    exe = fiji_exe or os.environ.get("FIJI_EXE")
+    exe = clean_exe(fiji_exe or os.environ.get("FIJI_EXE"))
     if not exe:
         raise RuntimeError("Set FIJI_EXE to your Fiji launcher (ImageJ-linux64, ImageJ-win64.exe, ...)")
     Path(out_dir).mkdir(parents=True, exist_ok=True)

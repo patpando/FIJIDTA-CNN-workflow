@@ -37,3 +37,16 @@ def test_older_table_is_redone_and_frames_draw():
     assert max(tab, key=lambda t: t["mean"])["slice"] == 5
     frames = slices_frames(dapi, v) + stack3d_frames(dapi, v, z_um=1.0, turns=2)
     assert len(frames) >= len(tab) + 1 + 3 + 2 * len(tab) + 6 + 2 and len({f.size for f in frames}) == 1
+
+
+def test_preview_picks_a_good_eb_not_just_the_first_mark():
+    from ebmn.explain import preview_pick
+
+    zz, yy, xx = np.mgrid[:9, :160, :160]
+    blob = 3000 * np.exp(-((xx - 110) ** 2 + (yy - 110) ** 2) / 30 - (zz - 4) ** 2 / 4)
+    big = 3000 * np.exp(-((xx - 40) ** 2 + (yy - 40) ** 2) / 2000)  # a nucleus far bigger than the EB box
+    dapi = (100 + blob + big).astype(np.uint16)
+    marks = pd.DataFrame({"x": [55.0, 110.0], "y": [55.0, 110.0], "slice": [5, 5]})
+    row = preview_pick(dapi, marks, 0.17, z_um=1.0)
+    assert row["Mark"] == 2 and abs(row["Center X"] - 110.5) <= 1
+    assert preview_pick(dapi, marks.iloc[[0]], 0.17, z_um=1.0)["Mark"] == 1  # nothing good: best one still shown
