@@ -51,6 +51,10 @@ ImageJ's code, not look-alikes:
 
 ## Checked against ImageJ
 
+Step-by-step code side by side and the per-EB comparison: [docs/MACRO_VS_PYTHON.md](../docs/MACRO_VS_PYTHON.md)
+(`scripts/compare_engines.py`). On the golden and stress sets, all 151 EBs have the same quality,
+the same values at the table's 3 decimals, and the same final selection pixel for pixel.
+
 - Golden case `lee_lab_40x` (23 EBs): identical final table (21/23 G, mean good area 5.0431 µm²)
   for marks saved in Fiji and marks re-saved by ebmn; checked by `tests/golden/test_golden.py`.
   Of the 136 columns of the full table (per-slice values too), one cell differs (below).
