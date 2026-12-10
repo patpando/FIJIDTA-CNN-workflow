@@ -110,8 +110,8 @@ HELP: dict[str, tuple[str, str, str | None]] = {
         None),
     "batch": (
         "Run the CNN or FIJIDTAcc on many images at once. Cancel keeps what is finished.",
-        "<b>Find candidates</b> runs the CNN on each image (review them afterwards). <b>Measure reviewed</b> "
-        "runs FIJIDTAcc on every image with saved marks, 20 images per Fiji start. Images without marks or "
+        "<b>Find candidates</b> runs the CNN on each image (review them afterwards). <b>Measure all marked</b> "
+        "runs FIJIDTAcc on every image with marks: the ones you edited in the app, else the marks saved in the file (premarked TIFF). You can still open any image and add or delete marks first. Images without marks or "
         "without a known pixel size are skipped.", None),
     "groups": (
         "Put images into strains, conditions or working sets (WT, WT/replicate 1) to compare them.",
@@ -174,6 +174,16 @@ HELP: dict[str, tuple[str, str, str | None]] = {
         "removes too much or too little. Subtraction can also remove real signal (Leica's note on "
         "autofluorescence), which is why FIJIDTAcc always gets the raw DAPI channel. DAPI minus "
         "autofluorescence is added as an extra layer, switched off.", None),
+    "eb_channels": (
+        "Every measured EB in every channel, on the EB's own slice, with FIJIDTAcc's outline; EBs with a signal in "
+        "the checked channel are listed in red.",
+        "For each EB the app takes FIJIDTAcc's selection on the slice it chose and measures every other channel there: "
+        "the mean inside the outline and the median of the EB box around it (a ring next to the EB left out). Inside "
+        "divided by around is the ratio; at or above the threshold (1.5× by default) the EB counts as having a "
+        "signal in that channel. In Tetrahymena, α-pH3S10 marks mitotic micronuclei, so a DAPI body with that signal "
+        "is not an EB. The check only flags EBs for you to look at: FIJIDTAcc's quality and numbers stay as they "
+        "are. Numbers per channel are saved as channel_check.csv next to the image's results, the picture as "
+        "explain/eb_channels.png. Channels left out of the merge are skipped, except the checked one.", None),
     "eb_figure": (
         "Paper-style figure: one column per EB (select rows with Ctrl/Shift, or up to 4 good EBs), a row per "
         "channel in black and white, then the merge, each with an enlarged inset.",

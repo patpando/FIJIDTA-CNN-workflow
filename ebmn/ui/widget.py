@@ -115,6 +115,7 @@ class EBMNWidget(QWidget):
         self.path: Path | None = None
         self.info: dict = {}
         self.results = pd.DataFrame()
+        self._channel_check = None
         self.reviewed_suggestions = io.empty_points()  # CNN suggestions the user saw and accepted
         self.dapi = None            # DAPI channel (Z, Y, X): numpy, or dask when big
         self.ws: Workspace | None = None
@@ -336,7 +337,7 @@ class EBMNWidget(QWidget):
         self.batch_scope.addItem("All images shown", "shown")
         row.addWidget(self.batch_scope)
         self.batch_detect_btn = self._button(row, "Find candidates", self.batch_detect)
-        self.batch_measure_btn = self._button(row, "Measure reviewed", self.batch_measure)
+        self.batch_measure_btn = self._button(row, "Measure all marked", self.batch_measure)
         form.addRow(self._label("Batch", "batch"), row)
         lay.addWidget(box)
 
@@ -477,6 +478,26 @@ class EBMNWidget(QWidget):
         self.gallery_context.currentIndexChanged.connect(self._gallery_context_changed)
         row.addWidget(self.gallery_context)
         row.addWidget(self._info("explain", "Pictures from your own data"))
+        lay.addLayout(row)
+        row = QHBoxLayout()  # every EB in the other channels: compare, and check one for a signal
+        self.channels_eb_btn = self._button(row, "EBs in all channels", self.eb_channels)
+        self.channels_eb_btn.setToolTip(tooltip("eb_channels"))
+        row.addWidget(QLabel("check"))
+        self.check_channel = QComboBox()
+        self.check_channel.setToolTip("A channel where an EB should show nothing (e.g. α-pH3S10: a signal there "
+                                      "means a mitotic micronucleus, not an EB). EBs with a signal are listed in red.")
+        self.check_channel.currentIndexChanged.connect(self._check_settings_changed)
+        row.addWidget(self.check_channel)
+        row.addWidget(QLabel("signal ≥"))
+        self.check_ratio = QDoubleSpinBox()
+        self.check_ratio.setRange(1.0, 20.0)
+        self.check_ratio.setSingleStep(0.1)
+        self.check_ratio.setValue(1.5)
+        self.check_ratio.setSuffix("× around")
+        self.check_ratio.setToolTip("Mean inside FIJIDTAcc's outline divided by the box around it, on the EB's slice")
+        self.check_ratio.valueChanged.connect(self._check_settings_changed)
+        row.addWidget(self.check_ratio)
+        row.addWidget(self._info("eb_channels", "EBs in all channels"))
         lay.addLayout(row)
         self.table.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         lay.addWidget(self.table, 1)
@@ -841,6 +862,7 @@ class EBMNWidget(QWidget):
         self._best_slice = int(np.argmax(self.dapi.reshape(self.dapi.shape[0], -1).mean(1))) if not big else self.dapi.shape[0] // 2
         self.reset_view()
         self.results = pd.DataFrame()
+        self._channel_check = None
         self.reviewed_suggestions = io.empty_points()
         self.table.setRowCount(0)
         self.decon = self.ws.load_deconvolved(self.path)
@@ -852,6 +874,7 @@ class EBMNWidget(QWidget):
             if prev is not None and (variant == "raw" or self.variant() == "deconvolved"):
                 self.show_results(prev, save=False, variant=variant)
         self._loaded_marks = pts
+        self._fill_check_channels()
         self.ws.update(self.path, n_marks=len(pts), slices=si.shape[0], channels=si.shape[1],
                        size=f"{si.shape[3]}x{si.shape[2]}")
         self._refresh_list()
@@ -999,6 +1022,8 @@ class EBMNWidget(QWidget):
                 luts["DAPI" if int(c) == self.channel.value() else f"Ch {int(c)}"] = col
             values["luts"] = luts
         ws.save_settings(**values)
+        if self.path is not None:
+            self._fill_check_channels()
         if self.path is not None and self.other_channels_btn.isChecked():
             self.show_other_channels(True)
         if self.path is not None:
@@ -1525,6 +1550,14 @@ class EBMNWidget(QWidget):
                     f"{float(row['circularity']):.3f}" if "circularity" in table else "", row["Slice"]]
             for j, v in enumerate(vals):
                 self.table.setItem(i, j, QTableWidgetItem(str(v)))
+        check = self.ws.image_dir(self.path) / "channel_check.csv" if self.ws is not None and self.path is not None else None
+        if save:
+            self._channel_check = None  # new measurement: the old check no longer matches
+            if check is not None and check.exists():
+                check.unlink()
+        elif check is not None and check.exists():
+            self._channel_check = pd.read_csv(check)
+        self._mark_flagged_rows()
         text = convert.summary(table)
         other = "deconvolved" if variant == "raw" else "raw"
         prev = self.ws.load_results(self.path, other) if self.ws is not None and self.path is not None else None
@@ -1690,6 +1723,117 @@ class EBMNWidget(QWidget):
 
         self._start_job("Drawing the EB gallery" + (" and every EB" if every_eb else ""), run, done,
                         indeterminate=not every_eb)
+        return dst
+
+    # ------------------------------------------------------------------ EBs in the other channels
+    def default_check_channel(self) -> int | None:
+        """The channel to check EBs in: what was picked for this output folder, else the first fluorescence
+        channel that is not DAPI, autofluorescence or transmitted light (channel 3 in Lee lab stacks)."""
+        from ..channels import is_autofluorescence, is_transmitted
+
+        n = int(self.info.get("n_channels", 1) or 1)
+        saved = self.ws.settings.get("check_channel", "auto") if self.ws is not None else "auto"
+        if saved != "auto":
+            return int(saved) if saved and 1 <= int(saved) <= n else None
+        names, dapi = self.channel_names(), self.channel.value()
+        for c in range(1, n + 1):
+            nm = names.get(c, "")
+            if c != dapi and not is_transmitted(nm) and not is_autofluorescence(nm) and c != self.subtract_channel():
+                if c == 1 and not nm and n >= 3:  # Lee lab: channel 1 is DIC even when unnamed
+                    continue
+                return c
+        return None
+
+    def _fill_check_channels(self):
+        n = int(self.info.get("n_channels", 1) or 1)
+        self.check_channel.blockSignals(True)
+        self.check_channel.clear()
+        self.check_channel.addItem("none", 0)
+        names = self.channel_names()
+        for c in range(1, n + 1):
+            if c != self.channel.value():
+                self.check_channel.addItem(f"ch {c}" + (f": {names[c]}" if c in names else ""), c)
+        cur = self.default_check_channel() or 0
+        self.check_channel.setCurrentIndex(max(self.check_channel.findData(cur), 0))
+        if self.ws is not None:
+            self.check_ratio.blockSignals(True)
+            self.check_ratio.setValue(float(self.ws.settings.get("check_ratio", 1.5)))
+            self.check_ratio.blockSignals(False)
+        self.check_channel.blockSignals(False)
+        self._mark_flagged_rows()
+
+    def _check_settings_changed(self, *_):
+        if self.ws is not None and self.check_channel.count():
+            self.ws.save_settings(check_channel=int(self.check_channel.currentData() or 0),
+                                  check_ratio=float(self.check_ratio.value()))
+        self._mark_flagged_rows()
+
+    def _mark_flagged_rows(self):
+        """EBs with a signal in the checked channel get red text in the table."""
+        from qtpy.QtGui import QColor
+
+        flags = self.flagged_marks()
+        for i in range(self.table.rowCount()):
+            mark = self.table.item(i, 0).text() if self.table.item(i, 0) else ""
+            for j in range(self.table.columnCount()):
+                it = self.table.item(i, j)
+                if it is not None:
+                    it.setForeground(QColor("#ff6b6b") if mark in flags else QColor(Qt.white))
+                    it.setToolTip(f"Signal in channel {self.check_channel.currentData()}: check it"
+                                  if mark in flags else "")
+
+    def flagged_marks(self) -> set[str]:
+        from .. import explain
+
+        c = int(self.check_channel.currentData() or 0) if self.check_channel.count() else 0
+        if not c or self._channel_check is None or self._channel_check.empty:
+            return set()
+        f = explain.flag_signal(self._channel_check, c, float(self.check_ratio.value()))
+        return {str(int(m)) for m in self._channel_check.loc[f, "Mark"]}
+
+    def eb_channels(self, show: bool = True):
+        """Every measured EB in every channel on its own slice (images/<image>/explain/eb_channels.png), and
+        each channel's signal inside FIJIDTAcc's outline (channel_check.csv). FIJIDTAcc's numbers stay as they are."""
+        inputs = self._explain_inputs()
+        if inputs is None:
+            return None
+        from .. import explain
+
+        dapi_stack, px, z_um, out = inputs
+        n = int(self.info.get("n_channels", 1) or 1)
+        if n < 2:
+            return self._say("This image has one channel only.")
+        d = self.channel.value()
+        hidden, names = self.hidden_channels(), self.channel_names()
+        table, cfg, path, ctx = self.results.copy(), self._explain_cfg(), self.path, self.context_um() or 20.0
+        chk = int(self.check_channel.currentData() or 0) or None
+        ratio = float(self.check_ratio.value())
+        show_chs = [c for c in range(1, n + 1) if c != d and (c not in hidden or c == chk)]
+        names = {**names, d: names.get(d, "DAPI")}
+        dst, csv = out / "eb_channels.png", out.parent / "channel_check.csv"
+        title = path.stem
+
+        def run(progress):
+            stacks = {c: stack.lazy_dapi(path, c) for c in range(1, n + 1) if c != d}
+            stacks[d] = dapi_stack
+            check = explain.channel_check(stacks, table, px, cfg, z_um, dapi=d)
+            check.to_csv(csv, index=False)
+            explain.channel_gallery(stacks, table, px, dst, show_chs, names, check, chk, ratio, cfg, z_um, d,
+                                    ctx, title)
+            return check
+
+        def done(check):
+            self._channel_check = check
+            self._mark_flagged_rows()
+            flags = sorted(self.flagged_marks(), key=int)
+            msg = (f"Signal in channel {chk} at EB {', '.join(flags)}: check these (not an EB if it is a mitotic "
+                   "micronucleus)." if flags else (f"No EB shows a signal in channel {chk}." if chk else ""))
+            self._say(f"{msg} Per-channel numbers: {csv}".strip())
+            if show:
+                self._media(dst, f"EBs in all channels: {title}", "Each EB on its own slice in every channel, "
+                            "with FIJIDTAcc's outline. " + msg)
+
+        self._start_job("Looking at every EB in the other channels", run, done, indeterminate=True)
         return dst
 
     def _preview_while_measuring(self, marks: pd.DataFrame):
@@ -1893,7 +2037,7 @@ class EBMNWidget(QWidget):
     def _lock(self, busy: bool):
         """While a long step runs, steps that would clash with it are greyed out."""
         for w in (self.detect_btn, self.measure_btn, self.train_btn, self.decon_btn, self.add_train_btn,
-                  self.open_btn, self.image_list, self.batch_detect_btn, self.batch_measure_btn, self.channel, self.explain_btn, self.gallery_btn, self.figure_btn, self.gallery_context,
+                  self.open_btn, self.image_list, self.batch_detect_btn, self.batch_measure_btn, self.channel, self.explain_btn, self.gallery_btn, self.figure_btn, self.channels_eb_btn, self.gallery_context,
                   *self.part_boxes.values()):
             w.setEnabled(not busy)
 

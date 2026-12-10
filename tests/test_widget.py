@@ -492,7 +492,7 @@ def test_many_images_rules_filter_and_batch_measure(widget, tmp_path, qtbot):
     assert log.read_text().split() == ["2", "2", "1"]  # 3 Fiji runs for 5 images
     allr = widget.ws.all_results()
     assert allr["image_id"].nunique() == 5 and len(allr) == 3 * 23  # each fake run returns 23 EBs
-    assert "skipped 7 (no reviewed marks)" in rep.text("Measured")
+    assert "skipped 7 (no marks)" in rep.text("Measured")
 
     widget.batch_measure()  # same through the app's job runner
     qtbot.waitUntil(lambda: widget._job is None, timeout=60000)
@@ -726,3 +726,46 @@ def test_explain_matches_fijidtacc_on_golden_numbers():
     assert v.exact and v.slice == 2 and [z for z, _ in v.slices] == [1, 2, 3]
     pre = explain.preview_row(dapi, 59, 49, 1, 0.17, z_um=1.0)
     assert pre["Slice"] == 2 and abs(pre["Center X"] - 60.5) <= 1 and pre["Quality"] == "preview"
+
+
+def test_ebs_in_all_channels_flags_a_signal_in_channel_3(widget, tmp_path, qtbot):
+    """Lee lab layout: 1 DIC, 2 DAPI, 3 α-pH3S10, 4 autofluorescence. An EB lit up in channel 3 is flagged."""
+    zz, yy, xx = np.mgrid[:5, :100, :100]
+    spot = lambda x, y: np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / 30 - (zz - 2) ** 2 / 2)  # noqa: E731
+    data = np.zeros((5, 4, 100, 100), np.uint16)
+    data[:, 0] = 1500
+    data[:, 1] = 100 + 3000 * (spot(30, 30) + spot(70, 70))
+    data[:, 2] = 200 + 2000 * spot(70, 70)
+    data[:, 3] = 300
+    src = tmp_path / "four.tif"
+    tifffile.imwrite(src, data, imagej=True, resolution=(1 / 0.17, 1 / 0.17),
+                     metadata={"axes": "ZCYX", "spacing": 1.0, "unit": "micron"})
+    widget.channel.setValue(2)
+    widget.load(str(src))
+    widget.set_channel_names({1: "DIC", 4: "autofluorescence"})
+    assert widget.check_channel.currentData() == 3  # the stain, not DIC, DAPI or autofluorescence
+    res = pd.DataFrame([{"Mark": m, "Quality": "G", "Area": 1.0, "EB Threshold": 1200.0, "watershed": 0,
+                         "circularity": 0.9, "Center X": x + 0.5, "Center Y": x + 0.5, "Slice": 3,
+                         "User Slice": 3, "1st Radius um": 0.9} for m, x in ((1, 30), (2, 70))])
+    widget.show_results(res)
+    dst = widget.eb_channels(show=False)
+    qtbot.waitUntil(lambda: widget._job is None, timeout=60000)
+    assert dst.exists() and (widget.ws.image_dir(src) / "channel_check.csv").exists()
+    assert widget.flagged_marks() == {"2"} and "Signal in channel 3 at EB 2" in widget.status.text()
+    assert widget.table.item(1, 0).foreground().color().name() == "#ff6b6b"
+    widget.check_ratio.setValue(20.0)  # stricter: nothing flagged
+    assert widget.flagged_marks() == set() and widget.ws.settings["check_ratio"] == 20.0
+    widget.load(str(src))  # the saved check comes back with the results
+    widget.check_ratio.setValue(1.5)
+    assert widget.flagged_marks() == {"2"}
+
+
+def test_measure_all_marked_uses_premarked_tiffs(widget, marked_stack, tmp_path, monkeypatch):
+    import ebmn.batch as batch
+
+    widget.load(str(marked_stack))  # opens the workspace; marks only in the file
+    (widget.ws.image_dir(marked_stack) / "marks.csv").unlink(missing_ok=True)
+    seen = {}
+    monkeypatch.setattr(batch, "_measure_chunks", lambda ws, todo, *a: seen.update(todo=todo))
+    batch.measure_images(widget.ws, [marked_stack], widget.cfg, calibration=lambda p: {})
+    assert len(seen["todo"]) == 1 and len(seen["todo"][0][2]) == len(stack.read_marks(marked_stack)) > 0

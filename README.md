@@ -130,6 +130,13 @@ and channels; images in one folder can differ (one golden stack has 3 channels, 
 rows in the table, or the first 4 good EBs), a row per channel (black and white or in its color),
 then the merge, each with an enlarged inset; one display range per channel for every column.
 **Explain selected EB** now also shows the real z-stack around the EB in 3D.
+
+**EBs in all channels** (row under EB gallery) shows every measured EB in every channel on the EB's own
+slice, with FIJIDTAcc's outline, so channels can be compared EB by EB. Pick a channel under **check**
+(channel 3 by default in Lee lab stacks, α-pH3S10): an EB whose mean inside the outline is at least
+1.5× the box around it (**signal ≥**) is listed in red in the table and the picture, because a DAPI body
+with an α-pH3S10 signal is a mitotic micronucleus, not an EB. It only flags; FIJIDTAcc's quality and
+numbers are unchanged. Numbers per channel: `images/<image>/channel_check.csv`.
 `scripts/make_thesis_video.py STACK.tif RESULTS.csv --mark 1 --explainers <Learn GIFs>` builds a
 short MP4 (needs ffmpeg) that walks through one EB, from the channels to FIJIDTAcc's numbers.
 
@@ -184,8 +191,8 @@ largest, all on one intensity scale. Saved as `results/eb_gallery_groups.png`.
 - **Filter** the image list by part of a name, a status or a group (`N2KO set2 measured`).
   Previous / Next and batch steps use only the images shown.
 - **Batch**: choose *Selected images* (Ctrl/Shift-click) or *All images shown*, then **Find
-  candidates** (CNN on each image; review them one by one afterwards) or **Measure reviewed**
-  (FIJIDTAcc on every image with saved marks, 20 images per Fiji run). The blue bar counts images;
+  candidates** (CNN on each image; review them one by one afterwards) or **Measure all marked**
+  (FIJIDTAcc on every image with marks: your edits in the app, else the premarked TIFF's own marks). The blue bar counts images;
   **Cancel** keeps everything finished before it. Images without marks or without a known pixel
   size are skipped and counted in the status line.
 - Checked with 400 images, 5 strains and about 2000 EBs: the list, the filter and the Compare
