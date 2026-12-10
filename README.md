@@ -45,7 +45,9 @@ GitHub account or any Python knowledge: every command is copy and paste.
    ```
    pip install -e ".[ui,bigdata]"
    ```
-6. **Install [Fiji](https://fiji.sc)** and note its launcher: `ImageJ-win64.exe` or
+6. **Fiji (optional).** The app measures with FIJIDTAcc's Python engine by default, so Fiji is not
+   needed. To also run the macro itself (to double-check, or to keep FIJIDTAcc's EB image stacks
+   for U-Net training), install **[Fiji](https://fiji.sc)** and note its launcher: `ImageJ-win64.exe` or
    `fiji-windows-x64.exe` on Windows, `Fiji.app/Contents/MacOS/ImageJ-macosx` on Mac. Optional,
    to fill it in automatically: `conda env config vars set FIJI_EXE="C:\Fiji.app\fiji-windows-x64.exe"`.
 7. **CNN weights (optional).** Put the `.pth` file you got from Patrick in the `weights` folder.
@@ -67,8 +69,10 @@ output folders are separate, so updating never touches results.
      or 63x) and **Microscope** (widefield or confocal). They are independent: MN at 40x on a
      confocal works as well as EBs at 63x. Add your own as YAML files in `configs/bodies`,
      `configs/objectives` or `configs/microscopes`.
-   - **DAPI channel** (2 for Lee lab stacks; only this channel is loaded), **CNN weights**, and
-     the **Fiji launcher**.
+   - **DAPI channel** (2 for Lee lab stacks; only this channel is loaded) and **CNN weights**.
+   - **Measure with:** *Python* (default: FIJIDTAcc rewritten in Python, same table, seconds
+     instead of minutes) or *Fiji* (runs the macro in Fiji; then set the **Fiji launcher**). See
+     [FIJIDTAcc in Python](fiji/PYTHON_ENGINE.md).
 4. **Image info** shows what is known about the open image: **Pixel size** and **Z step** from the
    file ("known: 0.1705 µm (from the file)"), or "unknown: set" when the file has none; click
    *set* to enter it. **Objective NA** and **Immersion** come from the objective barrel (e.g.
@@ -342,7 +346,7 @@ thesis archive: no raw stacks, and no `.pth` unless you add `--weights`.
 | Panel cut off or slice slider missing | Scroll the panel; use the *View* box; **Reset view** |
 | First open of a SharePoint image is slow | OneDrive is downloading it: **Always keep on this device** |
 | "Pixel size is unknown" | Click *set* next to Pixel size under *Image info* |
-| "Set the Fiji launcher first" | Pick the Fiji launcher under Settings |
+| "Set the Fiji launcher first" | Pick the Fiji launcher under Settings, or set **Measure with** to *Python* |
 | "FIJIDTAcc wrote no table" | Check that Fiji opens on its own and the DAPI channel is right; the message includes Fiji's output |
 | "Set the objective NA" | Set *Objective NA* under *Image info*, or pick a Bead PSF |
 | CNN finds nothing | The original notebook weights miss EBs on 12-bit images; review a few images by hand and train your own |
@@ -357,7 +361,8 @@ screenshot of the panel.
 conda activate ebmn
 ebmn ui [stack.tif]                                            # the app
 ebmn detect "<folder>" -o points.csv --workspace "<folder>/ebmn_output"   # CNN candidates
-ebmn measure "<premarked folder>" out/ --fiji "<Fiji launcher>"           # FIJIDTAcc, no dialogs
+ebmn measure "<premarked folder>" out/                         # FIJIDTAcc (Python engine)
+ebmn measure "<premarked folder>" out/ --engine fiji --fiji "<Fiji launcher>"  # the macro in Fiji
 ebmn train "<output folder>/training/training_set.csv" -o my_cnn.pth
 ebmn package "<output folder>"                                 # zip, no raw images or .pth
 ebmn to-zarr "<data folder>" "<new folder>"                    # fast copy for big batches
@@ -376,7 +381,8 @@ Settings on the command line: `-c tetrahymena_eb_40x` (a preset) or `-c mn/63x/c
 | `ebmn/io.py` | shared points/results CSV format (`ebmn-points v1`) and readers for older CSVs |
 | `ebmn/preprocess.py`, `ebmn/detect_cnn.py` | CNN1 inference, ported from `CNN1EBClassifier.ipynb` |
 | `ebmn/train.py` | human-in-the-loop training |
-| `ebmn/fiji_bridge.py`, `ebmn/batch.py` | runs FIJIDTAcc from Python, one image or hundreds |
+| `ebmn/fijidtacc.py`, `ebmn/ijport.py` | FIJIDTAcc's Python engine and the ImageJ routines it needs ([notes](fiji/PYTHON_ENGINE.md)) |
+| `ebmn/fiji_bridge.py`, `ebmn/batch.py` | runs FIJIDTAcc (Python or Fiji), one image or hundreds |
 | `ebmn/stack.py` | DAPI-only and lazy reading of TIFF / OME-Zarr stacks, `ebmn to-zarr` |
 | `ebmn/psf.py` | calculated or bead-measured PSF, Richardson-Lucy deconvolution |
 | `ebmn/workspace.py`, `ebmn/groups.py` | output folder layout, manifest, results, groups and comparisons |
@@ -388,7 +394,7 @@ Settings on the command line: `-c tetrahymena_eb_40x` (a preset) or `-c mn/63x/c
 ```
 pip install -e ".[dev]"
 pytest                                                   # unit tests (napari tests need a display: xvfb-run)
-python scripts/fetch_golden_data.py && FIJI_EXE=/path/to/ImageJ-linux64 pytest tests/golden
+python scripts/fetch_golden_data.py && pytest tests/golden    # Python engine; add FIJI_EXE=... for Fiji too
 ```
 
 See [CLAUDE.md](CLAUDE.md) for the rules AI assistants (Claude, Copilot) follow in this repo.

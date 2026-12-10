@@ -254,6 +254,7 @@ def _fake_fiji(tmp_path, mode=""):
 def test_measure_keeps_tables_not_eb_images(widget, marked_stack, tmp_path, qtbot):
     widget.load(str(marked_stack))
     widget.fiji.setText(str(_fake_fiji(tmp_path)))
+    widget.engine.setCurrentIndex(widget.engine.findData("fiji"))  # the fake Fiji
     widget.measure()
     qtbot.waitUntil(lambda: widget._job is None, timeout=60000)
     assert widget.table.rowCount() == 23, widget.status.text()
@@ -266,9 +267,24 @@ def test_measure_keeps_tables_not_eb_images(widget, marked_stack, tmp_path, qtbo
     assert list(d.rglob("*.tif"))
 
 
+def test_measure_with_python_engine_needs_no_fiji(widget, marked_stack, qtbot):
+    widget.load(str(marked_stack))
+    widget.fiji.setText("")
+    assert widget.engine.currentData() == "python"  # the default
+    widget.measure()
+    qtbot.waitUntil(lambda: widget._job is None, timeout=60000)
+    assert widget.table.rowCount() == 2, widget.status.text()
+    assert "Python engine" in (widget.ws.fijidtacc_dir(marked_stack) / "fiji_log.txt").read_text()
+    widget.engine.setCurrentIndex(widget.engine.findData("fiji"))
+    assert widget.ws.settings["engine"] == "fiji"  # remembered with the workspace
+    widget.measure()
+    assert "Fiji launcher" in widget.status.text()
+
+
 def test_cancel_measure_stops_fiji(widget, marked_stack, tmp_path, qtbot):
     widget.load(str(marked_stack))
     widget.fiji.setText(str(_fake_fiji(tmp_path, "--slow")))
+    widget.engine.setCurrentIndex(widget.engine.findData("fiji"))  # the fake Fiji
     widget.measure()
     qtbot.wait(1500)
     widget.cancel_job()
@@ -323,6 +339,7 @@ def test_image_info_known_or_unknown(widget, marked_stack, tmp_path):
     assert not widget.pixel_row.known and not widget.z_row.known
     assert "unknown" in widget.pixel_row.label.text() and "set" in widget.pixel_row.label.text()
     widget.fiji.setText(str(_fake_fiji(tmp_path)))
+    widget.engine.setCurrentIndex(widget.engine.findData("fiji"))  # the fake Fiji
     widget.viewer.layers[MARKS].add([1, 10, 10])
     widget.measure()
     assert "Pixel size is unknown" in widget.status.text() and widget._job is None
@@ -456,6 +473,7 @@ def test_many_images_rules_filter_and_batch_measure(widget, tmp_path, qtbot):
     exe.write_text(BATCH_FIJI.format(expected=Path("tests/golden/cases/lee_lab_40x/expected.csv").resolve(), log=log))
     exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
     widget.fiji.setText(str(exe))
+    widget.engine.setCurrentIndex(widget.engine.findData("fiji"))  # the fake Fiji
     import ebmn.batch
 
     ebmn.batch.MEASURE_CHUNK = 2
@@ -464,7 +482,8 @@ def test_many_images_rules_filter_and_batch_measure(widget, tmp_path, qtbot):
 
         widget.batch_scope.setCurrentIndex(widget.batch_scope.findData("shown"))
         assert len(widget.batch_images()) == 12
-        cfg = {**widget.cfg, "image": {**widget.cfg["image"], "dapi_channel": 2}}
+        cfg = {**widget.cfg, "image": {**widget.cfg["image"], "dapi_channel": 2},
+               "fijidtacc": {**widget.cfg["fijidtacc"], "engine": "fiji"}}
         rep = measure_images(widget.ws, widget.images, cfg, str(exe), chunk=2,
                              calibration=lambda p: {"pixel_um": 0.17})
     finally:
@@ -654,6 +673,7 @@ def test_eb_gallery_and_explain_from_own_results(widget, marked_stack, tmp_path,
     widget.explain_selected()
     assert "Measure first" in widget.status.text()
     widget.fiji.setText(str(_fake_fiji(tmp_path)))
+    widget.engine.setCurrentIndex(widget.engine.findData("fiji"))  # the fake Fiji
     widget.measure()  # also plays a preview on the first mark while "Fiji" runs
     assert widget._preview_dialog is not None and widget._preview_dialog.movie.isValid()
     qtbot.waitUntil(lambda: widget._job is None, timeout=60000)  # measuring, then the gallery

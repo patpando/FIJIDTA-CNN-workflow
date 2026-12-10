@@ -85,3 +85,46 @@ def run_fijidtacc(cfg: dict[str, Any], img_dir: str | Path, out_dir: str | Path,
         out.seek(0)
         err.seek(0)
         return subprocess.CompletedProcess(cmd, proc.returncode, out.read(), err.read())
+
+
+# ------------------------------------------------------------------------------ engine choice
+ENGINES = ("python", "fiji")
+
+
+def engine_for(cfg: dict[str, Any], engine: str | None = None, fiji_exe: str | None = None,
+               keep_images: bool = False) -> tuple[str, str]:
+    """Which FIJIDTAcc engine to run, and a note for the user when it isn't the one asked for.
+
+    ``python`` (``ebmn.fijidtacc``, the default) gives the same table and Log as the macro, much
+    faster. FIJIDTAcc's EB image stacks and masks (``smallImgs/``, ``bigImgs/``, kept for U-Net
+    training) only come from Fiji, so with ``keep_images`` and a Fiji launcher, Fiji is used.
+    """
+    want = (engine or cfg.get("fijidtacc", {}).get("engine") or "python").lower()
+    if want not in ENGINES:
+        raise ValueError(f"engine must be one of {ENGINES}, not {want!r}")
+    exe = fiji_exe or os.environ.get("FIJI_EXE")
+    if want == "python" and keep_images:
+        if exe:
+            return "fiji", "Using Fiji: FIJIDTAcc's EB image stacks (for U-Net training) come from Fiji."
+        return "python", "No Fiji launcher set, so FIJIDTAcc's EB image stacks are not made (table and Log are)."
+    return want, ""
+
+
+def run_measure(cfg: dict[str, Any], img_dir: str | Path, out_dir: str | Path, fiji_exe: str | None = None,
+                engine: str | None = None, keep_images: bool = False, timeout: int = 3600,
+                progress=None) -> subprocess.CompletedProcess:
+    """FIJIDTAcc on the premarked TIFFs in ``img_dir`` with either engine; same outputs (``<title>.csv``
+    and ``Log.txt``) in ``out_dir``. Returns a CompletedProcess like :func:`run_fijidtacc`."""
+    which, note = engine_for(cfg, engine, fiji_exe, keep_images)
+    if which == "fiji":
+        r = run_fijidtacc(cfg, img_dir, out_dir, fiji_exe, timeout=timeout, progress=progress)
+        if note:
+            r.stdout = note + "\n" + (r.stdout or "")
+        return r
+    from . import fijidtacc
+
+    step = (lambda *_: progress(0, 0)) if progress is not None else None
+    fijidtacc.run(img_dir, out_dir, cfg, save_boxes=keep_images, progress=step)
+    log = (Path(out_dir) / "Log.txt").read_text()
+    return subprocess.CompletedProcess(["ebmn.fijidtacc", str(img_dir)], 0,
+                                       ((note + "\n") if note else "") + "FIJIDTAcc (Python engine)\n" + log, "")

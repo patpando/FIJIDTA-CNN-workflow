@@ -22,6 +22,13 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
   `key=value;...` argument it skips the dialogs (`ebmn/fiji_bridge.py`); without one it behaves
   like the original. It also carries reviewed fixes that leave the golden numbers unchanged
   (`fiji/HEADLESS_FIXES.md`).
+- `ebmn/fijidtacc.py`: FIJIDTAcc's **Python engine** (default; Fiji stays selectable with
+  `fijidtacc: engine: fiji`, `ebmn measure --engine fiji` or the app's *Measure with*). Follows the
+  headless macro function by function on the ImageJ routines ported in `ebmn/ijport.py` (line
+  profiles, Create Selection outlines, perimeters, EDM/MaximumFinder Watershed), so the golden table
+  is identical. Quirks it reproduces on purpose are in `fiji/PYTHON_ENGINE.md` (macro `^` is XOR,
+  split pieces' RECTANGLE perimeters, `d2s(x, 0)` rounds half up). FIJIDTAcc's EB image stacks
+  (`smallImgs/`, `bigImgs/`) still come only from Fiji.
 - `fiji/FIJIMacroCoordResults2Overlay.ijm`: puts CSV points on images as overlays for review.
 - `ebmn/io.py`: the **one CSV format** (`ebmn-points v1`) every stage reads and writes, plus
   readers for older formats (CNN inference CSV, `TestMake.csv`, FIJIDTAcc results table).
@@ -56,7 +63,8 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
 
 ## Rules
 1. **Never change FIJIDTAcc's numeric behaviour without a golden test.** Add code, don't edit the
-   algorithm. `tests/test_fiji_bridge.py::test_headless_changes_only_listed_lines` checks that every
+   algorithm. The golden test runs both engines (Python always, Fiji when `FIJI_EXE` is set); a
+   change to the macro must be mirrored in `ebmn/fijidtacc.py` in the same PR. `tests/test_fiji_bridge.py::test_headless_changes_only_listed_lines` checks that every
    original code line is still in the headless copy, except the fixes listed in `CHANGED_LINES`. If results must change, regenerate the golden
    `expected.csv` in the same PR and explain why.
 2. Coordinates are pixels with ImageJ's top-left origin. `slice` and `channel` are **1-based**
@@ -75,9 +83,10 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
 ```
 pip install -e ".[dev]"
 pytest                                  # unit tests
-python scripts/fetch_golden_data.py && FIJI_EXE=/path/to/ImageJ-linux64 pytest tests/golden
+python scripts/fetch_golden_data.py && pytest tests/golden   # Python engine; FIJI_EXE=... adds Fiji
 ebmn detect images/ -w weights/x.pth -o points.csv --overlay-csv overlay.csv
-ebmn measure images/ results/ --fiji /path/to/ImageJ-linux64
+ebmn measure images/ results/                         # Python engine
+ebmn measure images/ results/ --engine fiji --fiji /path/to/ImageJ-linux64
 ebmn convert old.csv points.csv
 ebmn train training/training_set.csv -o weights/my_cnn.pth
 ebmn ui [stack.tif]                     # napari app; tests need a display (xvfb-run on Linux)

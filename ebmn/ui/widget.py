@@ -188,6 +188,12 @@ class EBMNWidget(QWidget):
         form.addRow(self._label("DAPI channel", "channel"), self.channel)
         self.channel.valueChanged.connect(self._channel_changed)
         self.weights = self._path_row(form, self._label("CNN weights", "weights"), "Model weights (*.pth *.pt)")
+        self.engine = QComboBox()
+        self.engine.addItem("Python (fast, same results)", "python")
+        self.engine.addItem("Fiji (runs the macro in Fiji)", "fiji")
+        self.engine.currentIndexChanged.connect(
+            lambda *_: self.ws is not None and self.ws.save_settings(engine=self.engine.currentData()))
+        form.addRow(self._label("Measure with", "engine"), self.engine)
         self.fiji = self._path_row(form, self._label("Fiji launcher", "fiji"), "Fiji (*)")
         self.fiji.setText(os.environ.get("FIJI_EXE", ""))
         self.training_csv = self._path_row(form, self._label("Training set", "training_set"), "CSV (*.csv)")
@@ -698,6 +704,9 @@ class EBMNWidget(QWidget):
             self.f_for_training.setChecked(bool(self.ws.settings["filters"].get("for_training")))
             self.f_for_training.blockSignals(False)
         saving = self.ws.settings.get("saving", {})
+        self.engine.blockSignals(True)
+        self.engine.setCurrentIndex(max(self.engine.findData(self.ws.settings.get("engine", "python")), 0))
+        self.engine.blockSignals(False)
         k = self.gallery_context.findData(float(self.ws.settings.get("gallery_context_um", 0.0) or 0.0))
         self.gallery_context.blockSignals(True)
         self.gallery_context.setCurrentIndex(max(k, 0))
@@ -1246,13 +1255,19 @@ class EBMNWidget(QWidget):
         paths = self.batch_images()
         if not paths or self._ensure_workspace() is None:
             return self._say("Select images in the list (or choose 'All images shown') first.")
-        if not self.fiji.text():
-            return self._say("Set the Fiji launcher (ImageJ-win64.exe / ImageJ-linux64) first.")
         from ..batch import measure_images
 
+        keep = self.keep_fiji_images.isChecked()
+        chosen = self._measure_engine(keep)
+        if chosen is None:
+            return
+        engine, fiji, note = chosen
+        if note:
+            self._say(note)
         self.save_marks()
-        ws, fiji, keep = self.ws, self.fiji.text(), self.keep_fiji_images.isChecked()
-        cfg = {**self.cfg, "image": {**self.cfg["image"], "dapi_channel": self.channel.value()}}
+        ws = self.ws
+        cfg = {**self.cfg, "image": {**self.cfg["image"], "dapi_channel": self.channel.value()},
+               "fijidtacc": {**self.cfg.get("fijidtacc", {}), "engine": engine}}
 
         def calibration(p):
             c = self._calibration(stack.stack_info(p), p)
@@ -1398,6 +1413,17 @@ class EBMNWidget(QWidget):
         self.viewer.layers.remove(CANDIDATES)
         self._say(f"{len(marks.data)} marks. Review them, then measure.")
 
+    def _measure_engine(self, keep_images: bool):
+        """(engine, Fiji launcher or None, note) for a measurement, or None after telling the user why not."""
+        from ..fiji_bridge import engine_for
+
+        fiji = self.fiji.text() or None
+        engine, note = engine_for(self.cfg, self.engine.currentData(), fiji, keep_images)
+        if engine == "fiji" and not fiji:
+            self._say("Set the Fiji launcher (ImageJ-win64.exe / ImageJ-linux64) first, or measure with Python.")
+            return None
+        return engine, fiji, note
+
     def save_premarked(self, dst: str | None = None):
         if self.path is None:
             return
@@ -1411,15 +1437,17 @@ class EBMNWidget(QWidget):
     def measure(self):
         if self.path is None:
             return self._say("Open a stack first.")
-        if not self.fiji.text():
-            return self._say("Set the Fiji launcher (ImageJ-win64.exe / ImageJ-linux64) first.")
         if self.calib.get("pixel_um", (None,))[0] is None:
             return self._say("Pixel size is unknown: set it under Image info first (FIJIDTAcc measures in µm).")
         marks = self.marks()
         if marks.empty:
             return self._say("No marks to measure.")
-        from ..fiji_bridge import run_fijidtacc
+        from ..fiji_bridge import run_measure
 
+        chosen = self._measure_engine(self.keep_fiji_images.isChecked())
+        if chosen is None:
+            return
+        engine, fiji, note = chosen
         self.save_marks()
         name = self.path.name if not stack.is_zarr(self.path) else self.path.name.split(".")[0] + ".tif"
         variant = self.variant()
@@ -1428,7 +1456,7 @@ class EBMNWidget(QWidget):
             # deconvolution makes peaks brighter than the camera's limit; saturation is a property of
             # the raw data, so it is not flagged again here
             cfg["fijidtacc"] = {**cfg.get("fijidtacc", {}), "saturated_value": 65535}
-        fiji, ws, src, ch, decon = self.fiji.text(), self.ws, self.path, self.channel.value(), self.decon
+        ws, src, ch, decon = self.ws, self.path, self.channel.value(), self.decon
         keep_images = self.keep_fiji_images.isChecked()
         calib = self._calibration_overrides()  # a pixel size the user set goes into the measured copy
 
@@ -1442,7 +1470,8 @@ class EBMNWidget(QWidget):
                     write_stack_with_dapi(src, img_dir / name, decon, ch, marks, **calib)
                 else:
                     overlay.write_premarked(src, img_dir / name, marks, ch, **calib)
-                r = run_fijidtacc(cfg, img_dir, out_dir, fiji, progress=progress)
+                r = run_measure(cfg, img_dir, out_dir, fiji, engine=engine, keep_images=keep_images,
+                                progress=progress)
                 tables = sorted(out_dir.glob("*.csv"))
                 if not tables:
                     raise RuntimeError(f"FIJIDTAcc wrote no table.\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}")
@@ -1458,7 +1487,10 @@ class EBMNWidget(QWidget):
             finally:
                 shutil.rmtree(work, ignore_errors=True)  # also after an error or Cancel
 
-        self._start_job(f"Measuring {len(marks)} marks with FIJIDTAcc ({variant})", run,
+        if note:
+            self._say(note)
+        how = "in Python" if engine == "python" else "in Fiji"
+        self._start_job(f"Measuring {len(marks)} marks with FIJIDTAcc {how} ({variant})", run,
                         lambda t: self._measured(t, variant), indeterminate=True)
         if self.show_while_measuring.isChecked() and self._job is not None:
             self._preview_while_measuring(marks.iloc[0])
