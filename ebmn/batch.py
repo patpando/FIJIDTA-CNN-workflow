@@ -36,6 +36,7 @@ class BatchReport:
     done: list[str] = field(default_factory=list)        # image ids
     skipped: dict[str, str] = field(default_factory=dict)  # image id -> why
     failed: dict[str, str] = field(default_factory=dict)   # image id -> error
+    notes: dict[str, str] = field(default_factory=dict)    # image id -> something to know (done anyway)
 
     def text(self, what: str) -> str:
         parts = [f"{what} {len(self.done)} image{'s' if len(self.done) != 1 else ''}"]
@@ -47,6 +48,9 @@ class BatchReport:
         if self.failed:
             first = next(iter(self.failed.items()))
             parts.append(f"{len(self.failed)} failed (e.g. {first[0]}: {first[1][:120]})")
+        if self.notes:
+            first = next(iter(self.notes.items()))
+            parts.append(f"{len(self.notes)} with a note (e.g. {first[0]}: {first[1][:120]})")
         return "; ".join(parts) + "."
 
 
@@ -87,12 +91,35 @@ def _safe(name: str) -> str:
     return re.sub(r"[^\w.\-]+", "_", name)
 
 
+def mic_check_image(path, table: pd.DataFrame, channel: int, ratio: float, pixel_um: float,
+                    z_um: float | None, dapi_channel: int, cfg: dict | None = None, dapi=None,
+                    save_to: Path | None = None) -> pd.DataFrame:
+    """The mitotic-micronucleus check on one image's FIJIDTAcc table: each EB's signal in ``channel`` on its
+    own slice inside FIJIDTAcc's outline (:func:`ebmn.explain.channel_check`, saved as ``save_to``); EBs at
+    or above ``ratio`` × around become bad selections (:func:`ebmn.explain.apply_mic_check`). Images
+    without that channel, or an empty table, come back unchanged."""
+    from . import explain
+
+    n = stack.stack_info(path).shape[1]
+    if table.empty or not channel or channel > n or channel == dapi_channel:
+        return table
+    stacks = {c: stack.lazy_dapi(path, c) for c in range(1, n + 1) if c != dapi_channel}
+    stacks[dapi_channel] = dapi if dapi is not None else stack.lazy_dapi(path, dapi_channel)
+    check = explain.channel_check(stacks, table, pixel_um, cfg, z_um, dapi=dapi_channel)
+    if save_to is not None:
+        check.to_csv(save_to, index=False)
+    return explain.apply_mic_check(table, check, channel, ratio)
+
+
 def measure_images(ws: Workspace, paths, cfg: dict, fiji_exe: str | None = None, calibration=None,
-                   keep_images: bool = False, chunk: int = MEASURE_CHUNK, progress=no_progress) -> BatchReport:
+                   keep_images: bool = False, chunk: int = MEASURE_CHUNK, progress=no_progress,
+                   after=None) -> BatchReport:
     """FIJIDTAcc on the reviewed marks (``marks.csv``) of each image; results saved per image.
 
     ``calibration(path)`` returns ``(pixel_um, z_um)`` to write into the measured copy for images
     whose file lacks them (None where the file has it), or raises ``ValueError`` to skip the image.
+    ``after(path, table)`` may change each image's table before it is saved (the mitotic-MIC check);
+    if it fails, FIJIDTAcc's table is saved as it is and the reason goes in the report.
     """
     paths = list(paths)
     rep = BatchReport()
@@ -117,14 +144,14 @@ def measure_images(ws: Workspace, paths, cfg: dict, fiji_exe: str | None = None,
     total = len(todo)
     done = 0
     try:
-        _measure_chunks(ws, todo, cfg, fiji_exe, keep_images, chunk, progress, rep)
+        _measure_chunks(ws, todo, cfg, fiji_exe, keep_images, chunk, progress, rep, after)
     finally:  # also after Cancel: what was measured stays in all_results.csv
         ws.collect_results()
     progress(total, total)
     return rep
 
 
-def _measure_chunks(ws, todo, cfg, fiji_exe, keep_images, chunk, progress, rep):
+def _measure_chunks(ws, todo, cfg, fiji_exe, keep_images, chunk, progress, rep, after=None):
     from .fiji_bridge import run_measure
 
     total, done = len(todo), 0
@@ -167,7 +194,13 @@ def _measure_chunks(ws, todo, cfg, fiji_exe, keep_images, chunk, progress, rep):
                     rows = table
                 dst = ws.fijidtacc_dir(p)
                 (dst / "fiji_log.txt").write_text(f"Measured in a batch; FIJIDTAcc's outputs are in {run_dir}\n\n{log}")
-                ws.save_results(p, rows.reset_index(drop=True), collect=False)
+                rows = rows.reset_index(drop=True)
+                if after is not None:
+                    try:
+                        rows = after(p, rows)
+                    except Exception as e:  # noqa: BLE001 - FIJIDTAcc's table is still saved
+                        rep.notes[iid] = f"MIC check skipped: {type(e).__name__}: {e}"
+                ws.save_results(p, rows, collect=False)
                 rep.done.append(iid)
         finally:
             shutil.rmtree(work, ignore_errors=True)

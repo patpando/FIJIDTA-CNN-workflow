@@ -159,10 +159,18 @@ merge, with insets) in black and white or colour.
 slice, with FIJIDTAcc's outline, so channels can be compared EB by EB. Pick a channel under **check**
 (channel 3 by default in Lee lab stacks, α-pH3S10): an EB whose mean inside the outline is at least
 1.5× the box around it (**signal ≥**) is listed in red in the table and the picture, because a DAPI body
-with an α-pH3S10 signal is a mitotic micronucleus, not an EB. It only flags; FIJIDTAcc's quality and
-numbers are unchanged. Numbers per channel: `images/<image>/channel_check.csv`.
+with an α-pH3S10 signal is a mitotic micronucleus, not an EB.
 
-![EBs in all channels: EB 5 lights up in channel 3 (×5.8), so it is flagged as a possible mitotic micronucleus](images/05_ebs_in_all_channels.png)
+**Mitotic MIC check when measuring** (on by default, under the check row): in Tetrahymena DAPI alone
+can't tell an EB from a micronucleus in mitosis, so after every measurement (one image or **Measure all
+marked**) each EB is checked in that channel on its own slice, and an EB with a signal becomes a **bad
+selection (B)**. FIJIDTAcc's measurement is not changed: its own verdict stays in the column
+`FIJIDTAcc Quality` and the reason in `MIC check` (e.g. `MIC: ch3 ×5.8`); only `Quality` becomes B, so
+the good count, mean area, gallery, Compare groups (column `mitotic_MIC`) and CNN training leave these
+out. Changing the channel or ratio, or turning the check off, redoes it from FIJIDTAcc's verdicts. Turn it
+off for stacks without such a stain. Numbers per channel: `images/<image>/channel_check.csv`.
+
+![EBs in all channels: EB 5 lights up in channel 3 (×5.8), so it is a mitotic micronucleus and counted as a bad EB](images/05_ebs_in_all_channels.png)
 
 
 **Channels:** click **Channels…** to name each channel, pick its colour (DAPI cyan by default,
@@ -242,9 +250,9 @@ by side, are in [Macro and Python side by side](MACRO_VS_PYTHON.md) and
 
 ## Learn: how it works
 
-Seventeen short animations explain the ideas behind each step. In the app, click
+Eighteen short animations explain the ideas behind each step. In the app, click
 **Learn: how it works (animations)…** at the top of the panel (◀ Previous / Next ▶ to page
-through), or the ⓘ next to any setting. All seventeen are also in the
+through), or the ⓘ next to any setting. All eighteen are also in the
 [README's Learn section](../README.md#learn-how-it-works).
 
 1. **Fluorescence and DAPI:** DAPI sits in AT-rich DNA, absorbs UV (~358 nm) and emits blue
@@ -273,6 +281,8 @@ through), or the ⓘ next to any setting. All seventeen are also in the
 16. **Watershed in 3D:** splits an EB from a touching nucleus.
 17. **Comparing strains: why many EBs:** with few EBs a real difference hides in the spread; with
     many EBs from several images and replicates the test can see it.
+18. **Mitotic micronucleus check:** two DAPI spots outside the macronucleus look alike; α-pH3S10 lights
+    up only the micronucleus in mitosis, so it becomes a bad selection and only the other counts as an EB.
 
 ## Tips
 

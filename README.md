@@ -135,8 +135,16 @@ then the merge, each with an enlarged inset; one display range per channel for e
 slice, with FIJIDTAcc's outline, so channels can be compared EB by EB. Pick a channel under **check**
 (channel 3 by default in Lee lab stacks, α-pH3S10): an EB whose mean inside the outline is at least
 1.5× the box around it (**signal ≥**) is listed in red in the table and the picture, because a DAPI body
-with an α-pH3S10 signal is a mitotic micronucleus, not an EB. It only flags; FIJIDTAcc's quality and
-numbers are unchanged. Numbers per channel: `images/<image>/channel_check.csv`.
+with an α-pH3S10 signal is a mitotic micronucleus, not an EB.
+
+**Mitotic MIC check when measuring** (on by default, under the check row): in Tetrahymena DAPI alone
+can't tell an EB from a micronucleus in mitosis, so after every measurement (one image or **Measure all
+marked**) each EB is checked in that channel on its own slice, and an EB with a signal becomes a **bad
+selection (B)**. FIJIDTAcc's measurement is not changed: its own verdict stays in the column
+`FIJIDTAcc Quality` and the reason in `MIC check` (e.g. `MIC: ch3 ×5.8`); only `Quality` becomes B, so
+the good count, mean area, gallery, Compare groups (column `mitotic_MIC`) and CNN training leave these
+out. Changing the channel or ratio, or turning the check off, redoes it from FIJIDTAcc's verdicts. Turn it
+off for stacks without such a stain. Numbers per channel: `images/<image>/channel_check.csv`.
 `scripts/make_thesis_video.py STACK.tif RESULTS.csv --mark 1 --explainers <Learn GIFs>` builds a
 short MP4 (needs ffmpeg) that walks through one EB, from the channels to FIJIDTAcc's numbers.
 
@@ -201,7 +209,7 @@ largest, all on one intensity scale. Saved as `results/eb_gallery_groups.png`.
 
 ## Learn: how it works
 
-Seventeen short animations, in reading order. The same ones are in the app: **Learn: how it works**
+Eighteen short animations, in reading order. The same ones are in the app: **Learn: how it works**
 at the top of the panel, or the ⓘ next to each setting. They are drawn from formulas, synthetic
 images and the app's own code (PSF, Richardson-Lucy, the CNN) by `scripts/make_explainers.py`;
 captions live in `ebmn/ui/help.py` (`LEARN`).
@@ -241,7 +249,7 @@ captions live in `ebmn/ui/help.py` (`LEARN`).
 </tr>
 <tr>
 <td width="50%" valign="top"><img src="ebmn/ui/explainers/sample_size.gif" width="400" alt="Comparing strains: why many EBs"><br><b>17. Comparing strains: why many EBs.</b> Two strains whose EBs differ a little, as box-and-whisker plots. With few EBs neither the Mann-Whitney U test (EBs) nor the Wilcoxon signed-rank test (paired replicates), both two-sided, can tell them apart; with many EBs from several replicates they can. Then the same EBs as histograms, flat and in 3D.</td>
-<td></td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/mic_check.gif" width="400" alt="Mitotic micronucleus check"><br><b>18. Mitotic micronucleus check.</b> Two DAPI spots outside the macronucleus look alike; α-pH3S10 lights up only the one in mitosis, so it becomes a bad selection and only the other counts as an EB.</td>
 </tr>
 </table>
 

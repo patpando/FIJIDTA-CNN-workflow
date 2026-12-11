@@ -554,7 +554,7 @@ def test_learn_gallery_has_every_animation(widget):
     win.next_btn.click()
     assert win.topics.currentRow() == 1 and "pixel size" in win.caption.text()
     win.show_topic(len(LEARN) - 1)
-    assert "Comparing strains" in win.caption.text() and not win.next_btn.isEnabled()
+    assert "Mitotic micronucleus" in win.caption.text() and not win.next_btn.isEnabled()
     win.close()
 
 
@@ -760,6 +760,66 @@ def test_ebs_in_all_channels_flags_a_signal_in_channel_3(widget, tmp_path, qtbot
     assert widget.flagged_marks() == {"2"}
 
 
+def _mic_stack(tmp_path):
+    """Lee lab layout with two DAPI bodies; the one at (70, 70) also lights up channel 3 (a mitotic MIC)."""
+    zz, yy, xx = np.mgrid[:5, :100, :100]
+    spot = lambda x, y: np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / 30 - (zz - 2) ** 2 / 2)  # noqa: E731
+    data = np.zeros((5, 4, 100, 100), np.uint16)
+    data[:, 0] = 1500
+    data[:, 1] = 100 + 3000 * (spot(30, 30) + spot(70, 70))
+    data[:, 2] = 200 + 2000 * spot(70, 70)
+    data[:, 3] = 300
+    src = tmp_path / "mic.tif"
+    tifffile.imwrite(src, data, imagej=True, resolution=(1 / 0.17, 1 / 0.17),
+                     metadata={"axes": "ZCYX", "spacing": 1.0, "unit": "micron"})
+    return src
+
+
+def test_mic_check_makes_a_mitotic_micronucleus_a_bad_eb(widget, tmp_path, qtbot):
+    src = _mic_stack(tmp_path)
+    widget.channel.setValue(2)
+    widget.load(str(src))
+    widget.set_channel_names({1: "DIC", 4: "autofluorescence"})
+    assert widget.mic_check.isChecked() and widget.mic_settings() == (3, 1.5)
+    res = pd.DataFrame([{"Mark": m, "Quality": "G", "Area": 1.0, "EB Threshold": 1200.0, "watershed": 0,
+                         "circularity": 0.9, "Center X": x + 0.5, "Center Y": x + 0.5, "Slice": 3,
+                         "User Slice": 3, "1st Radius um": 0.9} for m, x in ((1, 30), (2, 70))])
+    widget.show_results(res)
+    widget.eb_channels(show=False)
+    qtbot.waitUntil(lambda: widget._job is None, timeout=60000)
+    saved = widget.ws.load_results(src)
+    assert list(saved["Quality"]) == ["G", "B"] and list(saved["FIJIDTAcc Quality"]) == ["G", "G"]
+    assert saved["MIC check"][0] == "ok" and saved["MIC check"][1].startswith("MIC: ch3")
+    assert list(saved["Area"]) == [1.0, 1.0]  # FIJIDTAcc's numbers are not touched
+    assert widget.table.item(1, 1).text() == "B" and "mitotic" in widget.status.text()
+    widget.check_ratio.setValue(20.0)  # stricter: FIJIDTAcc's verdict is back
+    assert list(widget.ws.load_results(src)["Quality"]) == ["G", "G"]
+    widget.check_ratio.setValue(1.5)
+    widget.mic_check.setChecked(False)  # off: no MIC columns, still flagged in red for a look
+    t = widget.ws.load_results(src)
+    assert list(t["Quality"]) == ["G", "G"] and "MIC check" not in t and widget.flagged_marks() == {"2"}
+    assert widget.ws.settings["mic_check"] is False
+
+
+def test_measuring_runs_the_mic_check(widget, tmp_path, qtbot):
+    """Python engine on real marks: the body lit up in channel 3 comes out bad, the other as FIJIDTAcc says."""
+    src = _mic_stack(tmp_path)
+    widget.channel.setValue(2)
+    widget.load(str(src))
+    widget.set_channel_names({1: "DIC", 4: "autofluorescence"})
+    widget.engine.setCurrentIndex(widget.engine.findData("python"))
+    widget.show_while_measuring.setChecked(False)
+    widget.viewer.layers[MARKS].data = np.array([[2.0, 30.0, 30.0], [2.0, 70.0, 70.0]])  # z, y, x
+    widget.measure()
+    qtbot.waitUntil(lambda: widget._job is None, timeout=120000)
+    t = widget.ws.load_results(src)
+    assert "MIC check" in t, widget.status.text()
+    mic = t["MIC check"].astype(str).str.startswith("MIC")
+    assert mic.sum() == 1 and (t.loc[mic, "Quality"] == "B").all()
+    assert float(t.loc[mic, "Center X"].iloc[0]) > 50
+    assert (widget.ws.image_dir(src) / "channel_check.csv").exists()
+
+
 def test_measure_all_marked_uses_premarked_tiffs(widget, marked_stack, tmp_path, monkeypatch):
     import ebmn.batch as batch
 
@@ -769,3 +829,23 @@ def test_measure_all_marked_uses_premarked_tiffs(widget, marked_stack, tmp_path,
     monkeypatch.setattr(batch, "_measure_chunks", lambda ws, todo, *a: seen.update(todo=todo))
     batch.measure_images(widget.ws, [marked_stack], widget.cfg, calibration=lambda p: {})
     assert len(seen["todo"]) == 1 and len(seen["todo"][0][2]) == len(stack.read_marks(marked_stack)) > 0
+
+
+def test_measure_all_marked_runs_the_mic_check(widget, tmp_path, qtbot):
+    import ebmn.batch as batch
+
+    src = _mic_stack(tmp_path)
+    widget.channel.setValue(2)
+    widget.load(str(src))
+    widget.set_channel_names({1: "DIC", 4: "autofluorescence"})
+    widget.viewer.layers[MARKS].data = np.array([[2.0, 30.0, 30.0], [2.0, 70.0, 70.0]])
+    widget.save_marks()
+    cfg = {**widget.cfg, "image": {**widget.cfg["image"], "dapi_channel": 2},
+           "fijidtacc": {**widget.cfg.get("fijidtacc", {}), "engine": "python"}}
+    rep = batch.measure_images(widget.ws, [src], cfg, calibration=lambda p: {},
+                               after=widget._mic_for_measure())
+    assert rep.done and not rep.notes, rep.text("Measured")
+    t = widget.ws.load_results(src)
+    assert t["MIC check"].astype(str).str.startswith("MIC").sum() == 1
+    s = pd.read_csv(widget.ws.results_dir / "summary.csv")
+    assert int(s["mitotic_MIC"].iloc[0]) == 1

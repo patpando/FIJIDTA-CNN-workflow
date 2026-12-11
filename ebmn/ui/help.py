@@ -181,9 +181,20 @@ HELP: dict[str, tuple[str, str, str | None]] = {
         "the mean inside the outline and the median of the EB box around it (a ring next to the EB left out). Inside "
         "divided by around is the ratio; at or above the threshold (1.5× by default) the EB counts as having a "
         "signal in that channel. In Tetrahymena, α-pH3S10 marks mitotic micronuclei, so a DAPI body with that signal "
-        "is not an EB. The check only flags EBs for you to look at: FIJIDTAcc's quality and numbers stay as they "
-        "are. Numbers per channel are saved as channel_check.csv next to the image's results, the picture as "
+        "is not an EB. With the mitotic MIC check on, those EBs become bad selections (Quality B); otherwise they "
+        "are only flagged for you to look at. Numbers per channel are saved as channel_check.csv next to the image's results, the picture as "
         "explain/eb_channels.png. Channels left out of the merge are skipped, except the checked one.", None),
+    "mic_check": (
+        "On: after FIJIDTAcc measures, every EB is checked in the channel picked above; a signal there makes it a "
+        "bad selection (B). Turn it off if your stacks have no such stain.",
+        "In Tetrahymena a DAPI spot outside the macronucleus can be an EB or a micronucleus in mitosis, and DAPI "
+        "alone can't tell them apart (unlike micronuclei in mammalian cells). An α-pH3S10 (or similar mitotic) stain "
+        "can: a signal inside FIJIDTAcc's outline, on the EB's own slice, at or above the ratio set above, means a "
+        "mitotic micronucleus. The check runs after every measurement (one image or a whole folder) and when you "
+        "click 'EBs in all channels'. FIJIDTAcc's own measurement is not changed: its verdict stays in the column "
+        "'FIJIDTAcc Quality', the reason in 'MIC check' (e.g. 'MIC: ch3 ×5.8'), and only 'Quality' becomes B, so "
+        "counts, the gallery, Compare groups and CNN training all leave these out. Changing the channel or ratio, "
+        "or turning the check off, redoes it from FIJIDTAcc's verdicts.", None),
     "eb_figure": (
         "Paper-style figure: one column per EB (select rows with Ctrl/Shift, or up to 4 good EBs), a row per "
         "channel in black and white, then the merge, each with an enlarged inset.",
@@ -273,11 +284,16 @@ LEARN: list[tuple[str, str, str]] = [
      "CNN1 finds EBs, FIJIDTAcc measures them and saves EB boxes and masks, CNN2 learns to draw the masks."),
     ("CNN2 (U-Net) as dots", "unet.gif",
      "Every dot is a pixel or neuron: weighted sums with ReLU going down and back up, then a sigmoid gives "
-     "each pixel a probability of being EB."),    ("Comparing strains: why many EBs", "sample_size.gif",
+     "each pixel a probability of being EB."),
+    ("Comparing strains: why many EBs", "sample_size.gif",
      "Two strains whose EBs differ a little, as box-and-whisker plots (whiskers: furthest EB within 1.5× the box). "
      "With few EBs neither the Mann-Whitney U test (EBs) nor the Wilcoxon signed-rank test (paired replicates), both "
      "two-sided, can tell them apart; with many EBs from several replicates they can. Then the same EBs as "
      "histograms, flat and in 3D."),
+    ("Mitotic micronucleus check", "mic_check.gif",
+     "Two DAPI spots outside the macronucleus look alike. α-pH3S10 lights up only the micronucleus in mitosis: "
+     "inside FIJIDTAcc's outline it is many times brighter than around it, so that spot becomes a bad selection "
+     "(B) and only the other counts as an EB. FIJIDTAcc's own numbers stay."),
 ]
 
 

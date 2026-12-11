@@ -76,4 +76,7 @@ def summary(table: pd.DataFrame) -> str:
         if "Mean" in good:
             parts.append(f"mean intensity {good['Mean'].astype(float).mean():.3f}")
     parts.append(f"saturated {int((q == 'S').sum())}")
+    if "MIC check" in table:
+        n = int(table["MIC check"].astype(str).str.startswith("MIC").sum())
+        parts.append(f"{n} bad as mitotic micronuclei (other channel)")
     return ", ".join(parts)

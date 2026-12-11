@@ -309,6 +309,7 @@ class Workspace:
             rows.append({
                 "image_id": iid, "data": variant, "measured": len(t), "good": int((q == "G").sum()),
                 "bad": int((q == "B").sum()), "saturated": int((q == "S").sum()),
+                "mitotic_MIC": int(t["MIC check"].astype(str).str.startswith("MIC").sum()) if "MIC check" in t else 0,
                 "mean_area_good": float(g["Area"].astype(float).mean()) if "Area" in t and len(g) else float("nan"),
                 "mean_intensity_good": float(g["Mean"].astype(float).mean()) if "Mean" in t and len(g) else float("nan"),
             })

@@ -286,12 +286,14 @@ def gallery(dapi_by_label: dict, results: pd.DataFrame, pixel_um: float, dst: st
     vmin, vmax = float(np.percentile(allpix, 1)), float(np.percentile(allpix, 99.8))
     box_um = _settings(cfg)["box_um"]
     labels = [(f"{t[0].area:.2f} µm²" + ("" if t[0].exact else "*"), f"#{int(t[0].row.get('Mark', i + 1))} "
-               f"{str(t[0].row.get('Quality', ''))[:1]}", QUALITY_COLOR.get(str(t[0].row.get("Quality", ""))[:1], ACCENT))
+               f"{str(t[0].row.get('Quality', ''))[:1]}" + (" MIC" if mic_flag(t[0].row) else ""), QUALITY_COLOR.get(str(t[0].row.get("Quality", ""))[:1], ACCENT))
               for i, t in enumerate(tiles)]
     note = ("* split by Watershed: outline redrawn approximately; area is FIJIDTAcc's"
             if not all(t[0].exact for t in tiles) else "")
     head = ((title + "   " if title else "") + f"{len(tiles)} EBs, largest first; outline = FIJIDTAcc's selection "
-            "(green good, red bad, yellow saturated)" + (f"; {context_um:g} µm context, dashed = EB box"
+            "(green good, red bad, yellow saturated)" + ("; B MIC = mitotic micronucleus (other channel)"
+                                                         if any(mic_flag(t[0].row) for t in tiles) else "")
+            + (f"; {context_um:g} µm context, dashed = EB box"
                                                         if context_um and context_um > box_um else ""))
     return _tile_figure([(t[1], t[2], t[3]) for t in tiles], labels, vmin, vmax, dst, head, note, per_row,
                         _scale_for(context_um, box_um), pixel_um)
@@ -366,6 +368,46 @@ def flag_signal(check: pd.DataFrame, channel: int, ratio: float = 1.5) -> pd.Ser
     return check[col].astype(float) >= ratio
 
 
+MIC_COLUMNS = ("FIJIDTAcc Quality", "MIC check")
+
+
+def mic_flag(row) -> str:
+    """'' or the reason an EB was made bad by the mitotic-MIC check (e.g. 'mitotic MIC: ch3 ×5.8')."""
+    m = str(row.get("MIC check", "") if hasattr(row, "get") else "")
+    return m if m.startswith("MIC") else ""
+
+
+def apply_mic_check(results: pd.DataFrame, check: pd.DataFrame, channel: int, ratio: float = 1.5) -> pd.DataFrame:
+    """Turn EBs with a signal in ``channel`` (a mitotic micronucleus in Tetrahymena, e.g. α-pH3S10) into bad
+    selections: ``Quality`` becomes ``B``. FIJIDTAcc's own verdict stays in ``FIJIDTAcc Quality`` and every
+    measured number is unchanged; ``MIC check`` says why (``MIC: ch3 ×5.8``) or ``ok``. Applying it again
+    (another channel or ratio) starts from FIJIDTAcc's verdict, so it can be redone or undone
+    (:func:`undo_mic_check`). ``check`` is :func:`channel_check`'s table for the same rows."""
+    t = undo_mic_check(results)
+    col = f"Ch{channel} ratio"
+    if col in check and len(check) == len(t):
+        r = check[col].astype(float).to_numpy()
+    elif col in check and "Mark" in check and "Mark" in t:  # different rows: match by mark (and image)
+        keys = ["Label", "Mark"] if "Label" in check and "Label" in t else ["Mark"]
+        r = t[keys].merge(check[keys + [col]], on=keys, how="left")[col].astype(float).to_numpy()
+    else:
+        return t
+    t["FIJIDTAcc Quality"] = t["Quality"].astype(str)
+    flag = np.nan_to_num(r, nan=0.0) >= ratio
+    t["MIC check"] = [f"MIC: ch{channel} ×{x:.1f}" if f else ("ok" if np.isfinite(x) else "")
+                      for f, x in zip(flag, r)]
+    t["Quality"] = np.where(flag, "B", t["FIJIDTAcc Quality"])
+    return t
+
+
+def undo_mic_check(results: pd.DataFrame) -> pd.DataFrame:
+    """FIJIDTAcc's own verdicts back, without the mitotic-MIC columns."""
+    t = results.copy()
+    if "FIJIDTAcc Quality" in t:
+        t["Quality"] = t["FIJIDTAcc Quality"]
+    return t.drop(columns=[c for c in MIC_COLUMNS if c in t])
+
+
 def channel_gallery(stacks: dict, results: pd.DataFrame, pixel_um: float, dst: str | Path,
                     channels: list[int], names: dict | None = None, check: pd.DataFrame | None = None,
                     check_channel: int | None = None, ratio: float = 1.5, cfg: dict | None = None,
@@ -419,8 +461,11 @@ def channel_gallery(stacks: dict, results: pd.DataFrame, pixel_um: float, dst: s
         fig.text(0.1 / W, 1 - 0.25 / H, head, fontsize=8.5, va="top")
         if check_channel:
             nf = sum(t[4] for t in cols)
+            used = "MIC check" in results
             fig.text(0.1 / W, 1 - 0.5 / H, f"red = signal in ch {check_channel} (inside ≥ {ratio:g}× around): "
-                     f"{nf} of {n}; check these (a mitotic micronucleus is not an EB)", fontsize=7, color=BAD, va="top")
+                     f"{nf} of {n}; " + ("counted as bad EBs (a mitotic micronucleus is not an EB)" if used else
+                                         "check these (a mitotic micronucleus is not an EB)"),
+                     fontsize=7, color=BAD, va="top")
         dst = Path(dst)
         dst.parent.mkdir(parents=True, exist_ok=True)
         fig.savefig(dst, dpi=110, facecolor=BG)
@@ -969,20 +1014,64 @@ def quality_frame(v: EBView, cfg: dict | None = None):
         for k, ((label, ok), col) in enumerate(zip(qc.get("criteria", []), cols)):
             t.text(0, 0.83 - k * 0.12, label, fontsize=9, color=col, va="top")
             t.text(1.0, 0.83 - k * 0.12, "True" if ok else "False", fontsize=9, color=col, va="top", ha="right")
-        verdict = {"G": "Good", "B": "Bad", "S": "Saturated"}.get(q, q)
-        t.text(0, 0.12, "EB quality", fontsize=10.5, va="top")
-        t.text(1.0, 0.12, verdict, fontsize=10.5, va="top", ha="right", color=QUALITY_COLOR.get(q, FG))
-        if int(float(v.row.get("watershed", 0) or 0)):
+        mic = mic_flag(v.row)
+        if mic:  # FIJIDTAcc's verdict, then the mitotic-MIC check overrides it
+            q0 = str(v.row.get("FIJIDTAcc Quality", q))[:1]
+            t.text(0, 0.2, "FIJIDTAcc", fontsize=9, va="top")
+            t.text(1.0, 0.2, {"G": "Good", "B": "Bad", "S": "Saturated"}.get(q0, q0), fontsize=9, va="top",
+                   ha="right", color=QUALITY_COLOR.get(q0, FG))
+            t.text(0, 0.1, f"Other channel: {mic.split(': ', 1)[-1]}", fontsize=9, va="top", color=BAD)
+        verdict = {"G": "Good", "B": "Bad", "S": "Saturated"}.get(q, q) + (": mitotic MIC" if mic else "")
+        t.text(0, -0.0 if mic else 0.12, "EB quality", fontsize=10.5, va="top")
+        t.text(1.0, -0.0 if mic else 0.12, verdict, fontsize=10.5, va="top", ha="right", color=QUALITY_COLOR.get(q, FG))
+        if int(float(v.row.get("watershed", 0) or 0)) and not mic:
             t.text(0, -0.02, "Watershed was used to split this EB from a neighbour", fontsize=7.5, color=WARN, va="top")
         mark = int(v.row.get("Mark", 0))
         fig.suptitle(f"EB #{mark}: threshold first, then the quality check", fontsize=11)
         return _frame(fig)
 
 
+def mic_frame(v: EBView, check_stack, channel: int, name: str = "", ratio: float = 1.5,
+              pixel_um: float = 1.0):
+    """The EB in DAPI and in the check channel on its slice, with FIJIDTAcc's outline: a signal inside
+    (≥ ``ratio`` × the box around it) means a mitotic micronucleus, so the selection is bad."""
+    st = check_stack
+    cx, cy = int(float(v.row["Center X"])), int(float(v.row["Center Y"]))
+    half = v.box.shape[0] // 2
+    other = np.asarray(_box_at(np.asarray(st[min(max(v.slice - 1, 0), st.shape[0] - 1)]), cx, cy, half), float)
+    near = ndi.binary_dilation(v.mask, iterations=max(2, int(round(0.5 / pixel_um))))
+    inside = float(other[v.mask].mean()) if v.mask.any() else np.nan
+    around = float(np.median(other[~near])) if (~near).any() else np.nan
+    r = inside / around if around and np.isfinite(around) and around > 0 else np.nan
+    flag = bool(np.isfinite(r) and r >= ratio)
+    label = name or f"Ch {channel}"
+    with plt.rc_context(_STYLE):
+        fig = plt.figure(figsize=(7.2, 3.6))
+        for k, (img, title) in enumerate(((v.box, "DAPI"), (other, label))):
+            a = fig.add_axes([0.02 + k * 0.27, 0.12, 0.25, 0.66])
+            lo, hi = np.percentile(img, [1, 99.8])
+            a.imshow(img, cmap="gray", vmin=lo, vmax=max(hi, lo + 1))
+            _outline(a, v.mask, BAD if (flag and k) else GOOD, 1.5)
+            a.set_title(title, fontsize=9)
+            a.axis("off")
+        t = fig.add_axes([0.58, 0.1, 0.4, 0.75])
+        t.axis("off")
+        lines = [(f"{label} on slice {v.slice}", FG, 9.5), (f"inside the outline  {inside:.0f}", FG, 9),
+                 (f"around it           {around:.0f}", FG, 9), (f"ratio  ×{r:.1f}   (signal from ×{ratio:g})", FG, 9),
+                 (("signal: a mitotic micronucleus,\nnot an EB → bad selection") if flag else
+                  "no signal: stays an EB", BAD if flag else GOOD, 10)]
+        for i, (txt, col, fs) in enumerate(lines):
+            t.text(0, 0.95 - i * 0.16, txt, fontsize=fs, color=col, va="top", family="monospace" if 0 < i < 4 else None)
+        fig.suptitle(f"EB #{int(v.row.get('Mark', 0))}: mitotic micronucleus check in {label}", fontsize=11)
+        return _frame(fig)
+
+
 def explain_gif(dapi, row: pd.Series, pixel_um: float, dst: str | Path, cfg: dict | None = None,
-                z_um: float | None = None, stack_3d: bool = False) -> Path:
+                z_um: float | None = None, stack_3d: bool = False, check_stack=None, check_channel: int | None = None,
+                check_name: str = "", ratio: float = 1.5) -> Path:
     """One EB, step by step, as an animated GIF. ``stack_3d`` adds the real z-stack as tilted slices
-    and the EB as a turning 3D surface (longer GIF)."""
+    and the EB as a turning 3D surface (longer GIF). ``check_stack`` (the mitotic-MIC channel) adds the
+    other-channel check after FIJIDTAcc's quality check."""
     s = _settings(cfg)
     v = eb_view(dapi, row, pixel_um, cfg, z_um)
     lines, mean_lines = dta_lines(v.box, pixel_um, s["box_um"], s["line_width_um"])
@@ -991,7 +1080,7 @@ def explain_gif(dapi, row: pd.Series, pixel_um: float, dst: str | Path, cfg: dic
     vmax = float(max(np.percentile(v.box, 99.9), v.threshold * 1.2))
     preview = str(row.get("Quality", "")) == "preview"
     q = "" if preview else str(row.get("Quality", ""))[:1]
-    qname = {"G": "good", "B": "bad", "S": "saturated"}.get(q, q)
+    qname = {"G": "good", "B": "bad", "S": "saturated"}.get(q, q) + (" (mitotic MIC)" if mic_flag(row) else "")
     mark = int(row.get("Mark", 0))
     head = f"EB #{mark}" + (" (preview)" if preview else "")
     frames = []
@@ -1081,6 +1170,9 @@ def explain_gif(dapi, row: pd.Series, pixel_um: float, dst: str | Path, cfg: dic
         # 3b. the quality check (after the threshold): FIJIDTAcc's five criteria
         if not preview:
             frames += [quality_frame(v, cfg)] * 4
+        # 3c. the mitotic-MIC check in the other channel (a signal there = not an EB)
+        if check_stack is not None and check_channel and not preview:
+            frames += [mic_frame(v, check_stack, check_channel, check_name, ratio, pixel_um)] * 4
         # 4. the result
         fig = plt.figure(figsize=(7.2, 3.6))
         a = fig.add_axes([0.04, 0.08, 0.4, 0.8])
