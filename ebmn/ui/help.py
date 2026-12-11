@@ -274,8 +274,10 @@ LEARN: list[tuple[str, str, str]] = [
     ("CNN2 (U-Net) as dots", "unet.gif",
      "Every dot is a pixel or neuron: weighted sums with ReLU going down and back up, then a sigmoid gives "
      "each pixel a probability of being EB."),    ("Comparing strains: why many EBs", "sample_size.gif",
-     "Two strains whose EBs differ a little. With a few EBs the difference hides in the spread and the test "
-     "can't tell them apart; with many EBs from several images the means settle and it can. Use Compare groups."),
+     "Two strains whose EBs differ a little, as box-and-whisker plots (whiskers: furthest EB within 1.5× the box). "
+     "With few EBs neither the Mann-Whitney U test (EBs) nor the Wilcoxon signed-rank test (paired replicates), both "
+     "two-sided, can tell them apart; with many EBs from several replicates they can. Then the same EBs as "
+     "histograms, flat and in 3D."),
 ]
 
 

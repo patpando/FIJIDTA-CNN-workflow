@@ -241,7 +241,7 @@ def magnification():
             (f"{M}x objective, NA {na:.2f} ({imm})", FG, 11),
             ("Magnification → pixel size", ACCENT, 10),
             (f"   {cam_um} µm ÷ {M} = {pix:.2f} µm per pixel", ACCENT, 9),
-            ("NA → sharpness", GOOD, 10),
+            ("NA (numerical aperture) → sharpness", GOOD, 10),
             (f"   finest detail ≈ {res:.2f} µm: {sharp}", GOOD, 9),
             ("✓ enough pixels to measure an EB" if enough else "✗ too few pixels per EB", GOOD if enough else WARN, 9.5),
         ]
@@ -617,8 +617,8 @@ def pipeline():
                      weight="bold" if j == k else "normal")
         fig.text(0.52, 0.47, note, fontsize=9, color=FG, va="top")
         if k >= 2:
-            for j, bx in enumerate(boxes[:3]):
-                ax = fig.add_axes([0.52 + j * 0.13, 0.05, 0.11, 0.22])
+            for j, bx in enumerate(boxes[:4]):  # every EB in the picture
+                ax = fig.add_axes([0.52 + j * 0.118, 0.05, 0.105, 0.21])
                 ax.imshow(bx, cmap="gray", vmin=0, vmax=1)
                 if k >= 3:
                     ax.contour(mask, levels=[0.5], colors=[GOOD if k == 3 else ACCENT], linewidths=1.5)
@@ -1405,48 +1405,120 @@ def _style3d(ax, zlabel, azim, zmax=3200):
 
 # ------------------------------------------------------------------------------- comparing strains
 def sample_size():
-    """Two strains whose EBs differ a little: with few EBs the difference is lost in the spread; with
-    many EBs (from many images) the means settle and the test can tell them apart."""
-    from scipy.stats import mannwhitneyu
+    """Two strains whose EBs differ a little, measured with more and more EBs: box-and-whisker plots
+    (Tukey whiskers) with every EB, the Mann-Whitney U test on EBs and the Wilcoxon signed-rank test on
+    paired replicates (both two-sided); then the same EBs as histograms, flat and in 3D."""
+    from mpl_toolkits.mplot3d import Axes3D  # noqa: F401
+    from scipy.stats import mannwhitneyu, wilcoxon
 
-    rng = np.random.default_rng(11)
-    a_all = rng.lognormal(np.log(2.0), 0.35, 400)   # WT EB areas, µm²
-    b_all = rng.lognormal(np.log(2.35), 0.35, 400)  # KO: ~17% bigger on average
+    rng = np.random.default_rng(12)
+    per_rep = 10  # EBs per strain per replicate (WT and KO imaged side by side the same day)
+    n_rep_max = 30
+    day = rng.normal(0, 0.12, n_rep_max)  # day-to-day staining/imaging differences, shared by the pair
+    a_all = np.concatenate([rng.lognormal(np.log(2.0) + d, 0.33, per_rep) for d in day])   # WT, µm²
+    b_all = np.concatenate([rng.lognormal(np.log(2.35) + d, 0.33, per_rep) for d in day])  # KO ~17% bigger
+    cols = {"WT": ACCENT, "KO": WARN}
     frames = []
-    for n in (3, 5, 10, 20, 40, 80, 160, 300):
+
+    def boxplot(ax, vals, k, col):
+        q1, med, q3 = np.percentile(vals, [25, 50, 75])
+        iqr = q3 - q1
+        lo = vals[vals >= q1 - 1.5 * iqr].min()  # Tukey whiskers: furthest EB within 1.5 IQR
+        hi = vals[vals <= q3 + 1.5 * iqr].max()
+        ax.add_patch(Rectangle((k - 0.22, q1), 0.44, q3 - q1, fc=col, alpha=0.25, ec=col, lw=1.4))
+        ax.plot([k - 0.22, k + 0.22], [med, med], color=FG, lw=2)
+        for y0, y1 in ((q1, lo), (q3, hi)):
+            ax.plot([k, k], [y0, y1], color=col, lw=1.3)
+            ax.plot([k - 0.1, k + 0.1], [y1, y1], color=col, lw=1.3)
+        out = vals[(vals < lo) | (vals > hi)]
+        ax.scatter(np.full(len(out), k), out, s=14, facecolors="none", edgecolors=col, lw=1)
+        return med
+
+    for n_rep in (1, 2, 4, 6, 10, 16, 30):
+        n = n_rep * per_rep
         a, b = a_all[:n], b_all[:n]
-        p = mannwhitneyu(a, b).pvalue
+        p_mw = mannwhitneyu(a, b, alternative="two-sided").pvalue
+        ra = a.reshape(n_rep, per_rep).mean(1)
+        rb = b.reshape(n_rep, per_rep).mean(1)
+        p_w = wilcoxon(ra, rb, alternative="two-sided").pvalue if n_rep >= 2 else np.nan
         fig = plt.figure(figsize=(7.2, 3.6))
-        ax = fig.add_axes([0.08, 0.15, 0.5, 0.68])
-        for k, (vals, col, name) in enumerate(((a, ACCENT, "WT"), (b, WARN, "KO"))):
-            x = k + rng.uniform(-0.18, 0.18, len(vals))
-            ax.scatter(x, vals, s=max(4, 40 / np.sqrt(n)), color=col, alpha=0.6, lw=0)
-            m = vals.mean()
-            ci = 1.96 * vals.std(ddof=1) / np.sqrt(n) if n > 1 else 0
-            ax.errorbar(k + 0.3, m, yerr=ci, fmt="o", color=FG, ms=5, capsize=4, lw=1.4)
-            ax.text(k + 0.42, m, f"{m:.2f}", fontsize=8, va="center", color=FG)
+        ax = fig.add_axes([0.08, 0.15, 0.46, 0.68])
+        for k, (vals, name) in enumerate(((a, "WT"), (b, "KO"))):
+            x = k + 0.38 + rng.uniform(-0.08, 0.08, len(vals))
+            ax.scatter(x, vals, s=max(3, 30 / np.sqrt(n)), color=cols[name], alpha=0.5, lw=0)
+            med = boxplot(ax, vals, k, cols[name])
+            ax.text(k - 0.26, med, f"{med:.2f}", fontsize=7.5, va="center", ha="right", color=FG)
         ax.set_xticks([0, 1])
         ax.set_xticklabels(["WT", "KO"])
-        ax.set_xlim(-0.5, 1.8)
+        ax.set_xlim(-0.6, 1.6)
         ax.set_ylim(0, 6)
         ax.set_ylabel("EB area (µm²)")
-        ax.set_title(f"{n} EBs per strain", fontsize=10)
-        t = fig.add_axes([0.62, 0.1, 0.36, 0.75])
+        ax.set_title(f"{n} EBs per strain ({n_rep} replicate{'s' if n_rep > 1 else ''})", fontsize=10)
+        t = fig.add_axes([0.58, 0.1, 0.41, 0.75])
         t.axis("off")
-        sig = p < 0.05
-        lines = [("dots = EBs, white = mean ± 95% CI", FG, 8.5),
-                 (f"Mann-Whitney p = {p:.3g}", GOOD if sig else WARN, 10.5),
-                 ("✓ a real difference shows up" if sig else "✗ could be chance: measure more", GOOD if sig else WARN, 9.5),
-                 ("The true difference is the same in", FG, 8.5),
-                 ("every frame (KO EBs ~17% bigger).", FG, 8.5),
-                 ("Only the number of EBs changes.", FG, 8.5)]
+        lines = [("box = middle half, line = median,", FG, 8),
+                 ("whiskers = furthest EB within 1.5×box,", FG, 8),
+                 ("circles = outliers, dots = every EB", FG, 8),
+                 ("Mann-Whitney U, two-sided (EBs):", FG, 8.5),
+                 (f"   p = {p_mw:.2g}", GOOD if p_mw < 0.05 else WARN, 10.5),
+                 ("Wilcoxon signed-rank, two-sided", FG, 8.5),
+                 ("(paired replicate means, same day):", FG, 8.5),
+                 ("   needs 2+ pairs" if np.isnan(p_w) else f"   p = {p_w:.2g}"
+                  + ("  (6+ pairs to reach 0.05)" if n_rep < 6 else ""), GOOD if p_w < 0.05 else WARN, 10)]
         for i, (txt, col, fs) in enumerate(lines):
-            t.text(0, 0.95 - i * 0.14, txt, fontsize=fs, color=col, va="top")
-        fig.text(0.5, 0.02, "EBs vary a lot in size, so compare strains with many EBs from several images and replicates.",
-                 ha="center", fontsize=8.5)
+            t.text(0, 0.97 - i * 0.115, txt, fontsize=fs, color=col, va="top")
+        fig.text(0.5, 0.02, "Same true difference in every frame (KO EBs ~17% bigger); only the number of EBs and "
+                 "replicates grows.", ha="center", fontsize=8.5)
         fig.suptitle("Comparing strains: why you need many EBs", fontsize=11.5)
         frames.append(_frame(fig))
+
+    # the same 300 + 300 EBs as histograms: the box plot is a summary of this shape
+    bins = np.linspace(0, 6, 25)
+    ha, _ = np.histogram(a_all, bins)
+    hb, _ = np.histogram(b_all, bins)
+    for grow in (0.35, 0.7, 1.0):
+        fig = plt.figure(figsize=(7.2, 3.6))
+        ax = fig.add_axes([0.08, 0.15, 0.6, 0.68])
+        w = np.diff(bins)
+        for k, (h, name) in enumerate(((ha, "WT"), (hb, "KO"))):
+            ax.barh(bins[:-1], h / h.max() * 0.45 * grow, height=w * 0.9, left=k, align="edge",
+                    color=cols[name], alpha=0.75)
+            boxplot(ax, a_all if k == 0 else b_all, k - 0.12, cols[name])
+        ax.set_xticks([0, 1])
+        ax.set_xticklabels(["WT", "KO"])
+        ax.set_xlim(-0.5, 1.6)
+        ax.set_ylim(0, 6)
+        ax.set_ylabel("EB area (µm²)")
+        ax.set_title("each box plot next to its histogram (300 EBs per strain)", fontsize=10)
+        fig.text(0.71, 0.6, "the histogram shows the\nwhole shape: most EBs\nnear the median, a tail\nof big ones",
+                 fontsize=8.5, color=FG, va="top")
+        fig.suptitle("Comparing strains: box plot → histogram", fontsize=11.5)
+        frames.append(_frame(fig))
+    centers = (bins[:-1] + bins[1:]) / 2
+    for azim in (-70, -55, -40, -25):
+        fig = plt.figure(figsize=(7.2, 3.6))
+        ax = fig.add_axes([0.0, 0.0, 0.75, 0.92], projection="3d")
+        for k, (h, name) in enumerate(((ha, "WT"), (hb, "KO"))):
+            ax.bar3d(centers - 0.1, np.full(len(h), k) - 0.2, np.zeros(len(h)), 0.2, 0.4, h,
+                     color=cols[name], alpha=0.85, shade=True)
+        ax.set_xlabel("EB area (µm²)", fontsize=8)
+        ax.set_yticks([0, 1])
+        ax.set_yticklabels(["WT", "KO"])
+        ax.set_zlabel("EBs", fontsize=8)
+        ax.view_init(elev=24, azim=azim)
+        _style3d_simple(ax)
+        fig.text(0.74, 0.55, "KO's mountain sits a\nlittle to the right:\nbigger EBs on average", fontsize=8.5,
+                 color=FG, va="top")
+        fig.suptitle("Comparing strains: the histograms in 3D", fontsize=11.5)
+        frames.append(_frame(fig))
     _save(frames, "sample_size.gif", ms=1500, hold_last=3, colors=128)
+
+
+def _style3d_simple(ax):
+    for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
+        axis.set_pane_color((0.15, 0.16, 0.19, 1.0))
+        axis.label.set_color(FG)
+    ax.tick_params(colors=FG, labelsize=7)
 
 
 if __name__ == "__main__":
