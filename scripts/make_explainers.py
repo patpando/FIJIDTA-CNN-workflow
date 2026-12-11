@@ -583,9 +583,11 @@ def pipeline():
     → FIJIDTAcc's masks (ground truth) → CNN2 (U-Net) learns to segment."""
     img, ebs = _synthetic_cell()
     yy, xx = np.mgrid[:img.shape[0], :img.shape[1]]
-    mics = [(176, 98), (186, 112)]  # a micronucleus dividing in two: looks like two EBs in DAPI
+    # a micronucleus dividing in two, beside the macronucleus: the half at (128, 70) is the one you delete
+    # in review, the other half (120, 52) looks like an EB until the mitotic-MIC check
+    caught, mics = (128, 70), [(120, 52)]
     for x, y in mics:
-        img = img + 0.5 * np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / 18)
+        img = img + 0.45 * np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / 40)
     img = np.clip(img, 0, 1)
     yy, xx = np.mgrid[:50, :50]
     boxes = []
@@ -598,7 +600,7 @@ def pipeline():
         ("1  CNN1 finds candidates", "50 px window scores every position;\nhits become candidate points"),
         ("2  You review", "keep, delete or add marks,\non each EB's sharpest slice"),
         ("3  FIJIDTAcc measures", "per EB: a box around the mark, threshold\n→ mask, area, intensity, circularity, G/B/S"),
-        ("4  Mitotic MIC check", "a pH3S10 signal inside the outline means a\ndividing micronucleus (two spots): B, left out"),
+        ("4  Mitotic MIC check", "the micronucleus beside the macronucleus is\ndividing: you deleted one half, pH3S10 catches\nthe other (B, left out). The rest are EBs"),
         ("5  Ground truth for CNN2", "the good EBs' boxes (smallStack) and\nmasks (_BW) become U-Net training data"),
         ("6  CNN2 (U-Net) segments", "it learns to draw the mask itself;\nchecked against FIJIDTAcc (IoU), then measures"),
     ]
@@ -609,13 +611,15 @@ def pipeline():
         a.imshow(img, cmap="gray", vmin=0, vmax=1)
         a.axis("off")
         if k == 0:
-            for x, y in ebs + mics + [(128, 70)]:
+            for x, y in ebs + mics + [caught]:
                 a.add_patch(Circle((x, y), 7, fill=False, ec=WARN, lw=1.5))
         elif k == 1:
             for x, y in ebs + mics:
                 a.add_patch(Circle((x, y), 7, fill=False, ec="cyan", lw=1.5))
-            a.plot([128 - 8, 128 + 8], [70 - 8, 70 + 8], color="red", lw=2)
-            a.plot([128 - 8, 128 + 8], [70 + 8, 70 - 8], color="red", lw=2)
+            cx, cy = caught
+            a.plot([cx - 8, cx + 8], [cy - 8, cy + 8], color="red", lw=2)
+            a.plot([cx - 8, cx + 8], [cy + 8, cy - 8], color="red", lw=2)
+            a.text(cx + 10, cy + 2, "MIC", color="red", fontsize=8, va="center")
         else:
             for x, y in ebs:
                 a.add_patch(Rectangle((x - 25, y - 25), 50, 50, fill=False, ec=GOOD, lw=1.6))
@@ -626,7 +630,8 @@ def pipeline():
                 if k == 3:
                     a.add_patch(Circle((x, y), 9, fill=False, ec=BAD_C, lw=1, ls="--"))
             if k == 3:
-                a.text(181, 84, "B: dividing MIC", color=BAD_C, fontsize=8, ha="center", va="bottom")
+                a.text(mics[0][0] + 6, mics[0][1] - 12, "B: other half of the MIC", color=BAD_C, fontsize=8,
+                       ha="right", va="bottom")
         for j, (t, _) in enumerate(stages):
             fig.text(0.52, 0.88 - j * 0.065, t, fontsize=9, color=FG if j == k else "#777",
                      weight="bold" if j == k else "normal")
@@ -1425,8 +1430,8 @@ def mic_check():
     the EB is measured."""
     yy, xx = np.mgrid[:80, :80].astype(float)
     g = lambda x, y, w=6: np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / w)  # noqa: E731
-    spots = [(62, 14, "EB"), (56, 58, "MIC"), (69, 68, "MIC")]  # the MIC halves pull apart in anaphase
-    mac = 0.85 * np.exp(-(((xx - 30) / 14) ** 2 + ((yy - 36) / 11) ** 2) ** 1.5)
+    spots = [(64, 62, "EB"), (51, 24, "MIC"), (53, 40, "MIC")]  # the MIC halves pull apart beside the MAC
+    mac = 0.85 * np.exp(-(((xx - 28) / 14) ** 2 + ((yy - 33) / 11) ** 2) ** 1.5)
     dapi = np.clip(mac + sum(0.8 * g(x, y) for x, y, _ in spots) + 0.03, 0, 1)
     ph3 = np.clip(sum(0.9 * g(x, y, 7) for x, y, k in spots if k == "MIC") + 0.04, 0, 1)
     cyan = np.dstack([0 * dapi, dapi, dapi])
@@ -1456,8 +1461,7 @@ def mic_check():
                 for n, (x, y, kind) in enumerate(spots, 1):
                     col = FG if extra != "verdict" else (GOOD if kind == "EB" else BAD_C)
                     ax.add_patch(Circle((x, y), 5, fill=False, ec=col, lw=1.4))
-                    ax.text(x - 8 if n != 3 else x + 8, y, str(n), color=col, fontsize=10,
-                            ha="right" if n != 3 else "left", va="center")
+                    ax.text(x + 8, y, str(n), color=col, fontsize=10, ha="left", va="center")
                     if extra == "ratio" and name == "pH3S10":
                         ax.add_patch(Rectangle((x - 9, y - 9), 18, 18, fill=False, ec=ACCENT, lw=1, ls="--"))
             t = fig.add_axes([0.70, 0.17, 0.29, 0.64])

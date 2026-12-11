@@ -31,7 +31,7 @@ def synthetic_stack(dst: Path, eb_r: float = 4.0, seed: int = 7) -> Path:
     ebs = [(250, 80, 7), (90, 200, 6), (230, 190, 8), (70, 100, 7)]
     for x, y, z in ebs:
         dapi += 2200 * blob(x, y, z, eb_r)
-    mics = [(196, 128, 7), (218, 148, 7)]  # a micronucleus in mitosis: two halves, DAPI and α-pH3S10
+    mics = [(185, 104, 7), (188, 128, 7)]  # a micronucleus in mitosis: two halves, DAPI and α-pH3S10
     ph3 = 150 + 220 * cell
     for m in mics:
         dapi += 2000 * blob(*m, 4.5)
