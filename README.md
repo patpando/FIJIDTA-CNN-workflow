@@ -201,7 +201,7 @@ largest, all on one intensity scale. Saved as `results/eb_gallery_groups.png`.
 
 ## Learn: how it works
 
-Sixteen short animations, in reading order. The same ones are in the app: **Learn: how it works**
+Seventeen short animations, in reading order. The same ones are in the app: **Learn: how it works**
 at the top of the panel, or the ⓘ next to each setting. They are drawn from formulas, synthetic
 images and the app's own code (PSF, Richardson-Lucy, the CNN) by `scripts/make_explainers.py`;
 captions live in `ebmn/ui/help.py` (`LEARN`).
@@ -209,7 +209,7 @@ captions live in `ebmn/ui/help.py` (`LEARN`).
 <table>
 <tr>
 <td width="50%" valign="top"><img src="ebmn/ui/explainers/fluorescence.gif" width="400" alt="Fluorescence and DAPI"><br><b>1. Fluorescence and DAPI.</b> DAPI sits in AT-rich DNA, absorbs UV (~358 nm) and emits blue (~461 nm); a dichroic mirror and filters send only that blue light to the camera, so DNA glows on a dark background.</td>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/magnification.gif" width="400" alt="Magnification sets the pixel size"><br><b>2. Magnification sets the pixel size.</b> pixel size = camera pixel / magnification. More magnification: more pixels per EB, smaller field of view. Nyquist: pixels about 2.3x smaller than the resolution keep every detail.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/magnification.gif" width="400" alt="Magnification and NA"><br><b>2. Magnification and NA: pixel size and sharpness.</b> Magnification decides how big each pixel is (camera pixel ÷ magnification, e.g. 6.5 µm ÷ 40 = 0.16 µm); NA decides how sharp the picture is. Both are printed on the objective.</td>
 </tr>
 <tr>
 <td width="50%" valign="top"><img src="ebmn/ui/explainers/pixel_size.gif" width="400" alt="Pixel size and area"><br><b>3. Pixel size and area.</b> Area is counted in pixels and converted with the pixel size squared, so a wrong pixel size scales every area.</td>
@@ -238,6 +238,10 @@ captions live in `ebmn/ui/help.py` (`LEARN`).
 <tr>
 <td width="50%" valign="top"><img src="ebmn/ui/explainers/pipeline.gif" width="400" alt="CNN1 to FIJIDTAcc to CNN2"><br><b>15. CNN1 to FIJIDTAcc to CNN2.</b> CNN1 finds EBs, FIJIDTAcc measures them and saves EB boxes and masks, CNN2 learns to draw the masks.</td>
 <td width="50%" valign="top"><img src="ebmn/ui/explainers/unet.gif" width="400" alt="CNN2 (U-Net) as dots"><br><b>16. CNN2 (U-Net) as dots.</b> Every dot is a pixel or neuron: weighted sums with ReLU going down and back up, then a sigmoid gives each pixel a probability of being EB.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/sample_size.gif" width="400" alt="Comparing strains: why many EBs"><br><b>17. Comparing strains: why many EBs.</b> Two strains whose EBs differ a little. With a few EBs the difference hides in the spread and the test can't tell them apart; with many EBs from several images the means settle and it can. Use Compare groups.</td>
+<td></td>
 </tr>
 </table>
 

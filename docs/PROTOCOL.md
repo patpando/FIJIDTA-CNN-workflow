@@ -242,15 +242,15 @@ by side, are in [Macro and Python side by side](MACRO_VS_PYTHON.md) and
 
 ## Learn: how it works
 
-Sixteen short animations explain the ideas behind each step. In the app, click
+Seventeen short animations explain the ideas behind each step. In the app, click
 **Learn: how it works (animations)…** at the top of the panel (◀ Previous / Next ▶ to page
-through), or the ⓘ next to any setting. All sixteen are also in the
+through), or the ⓘ next to any setting. All seventeen are also in the
 [README's Learn section](../README.md#learn-how-it-works).
 
 1. **Fluorescence and DAPI:** DAPI sits in AT-rich DNA, absorbs UV (~358 nm) and emits blue
    (~461 nm); a dichroic mirror and filters let only that blue light reach the camera.
-2. **Magnification sets the pixel size:** pixel size = camera pixel / magnification
-   (6.5 µm / 40 ≈ 0.16 µm).
+2. **Magnification and NA:** magnification decides how big each pixel is (camera pixel ÷
+   magnification, 6.5 µm ÷ 40 ≈ 0.16 µm); NA decides how sharp the picture is.
 3. **Pixel size and area:** a wrong pixel size scales every area.
 4. **Numerical aperture:** a wider lens catches steeper light, so the blur spot shrinks
    (0.61·λ/NA). Read NA off the objective barrel.
@@ -271,6 +271,8 @@ through), or the ⓘ next to any setting. All sixteen are also in the
 15. **Z-stack:** slices about 1 µm apart stack into a 3D volume; FIJIDTAcc checks every slice
     within 9 µm and keeps the brightest good one.
 16. **Watershed in 3D:** splits an EB from a touching nucleus.
+17. **Comparing strains: why many EBs:** with few EBs a real difference hides in the spread; with
+    many EBs from several images and replicates the test can see it.
 
 ## Tips
 

@@ -78,8 +78,8 @@ def fluorescence():
     yy, xx = np.mgrid[:60, :60]
     rng = np.random.default_rng(3)
     cell = 0.9 * np.exp(-(((xx - 26) / 11) ** 2 + ((yy - 30) / 9) ** 2) ** 1.5)  # macronucleus
-    cell += np.exp(-((xx - 44) ** 2 + (yy - 20) ** 2) / 6)  # EB
-    cell += 0.7 * np.exp(-((xx - 17) ** 2 + (yy - 42) ** 2) / 3)  # micronucleus
+    cell += 0.75 * np.exp(-((xx - 37) ** 2 + (yy - 22) ** 2) / 3)  # micronucleus, in the macronucleus' notch
+    cell += np.exp(-((xx - 47) ** 2 + (yy - 46) ** 2) / 6)  # EB, outside the nucleus
     cell = np.clip(cell + 0.03 * rng.standard_normal(cell.shape), 0, 1)
     real = _example_dapi()
     if real is not None:
@@ -128,12 +128,14 @@ def fluorescence():
         im.set_ylabel("camera image", fontsize=8)
         if stage >= 2 and real is not None:
             fig.text(0.28, 0.24, "your image (DAPI)", fontsize=7.5, color=BLUE)
-            fig.text(0.28, 0.18, "EB (top)", fontsize=7.5, color=BLUE)
-            fig.text(0.28, 0.12, "macronucleus (bottom)", fontsize=7.5, color=BLUE)
+            fig.text(0.28, 0.18, "1 EB (top)", fontsize=7.5, color=BLUE)
+            fig.text(0.28, 0.12, "2 macronucleus (bottom)", fontsize=7.5, color=BLUE)
         elif stage >= 2:
-            fig.text(0.28, 0.24, "macronucleus", fontsize=7.5, color=BLUE)
-            fig.text(0.28, 0.18, "EB (top right)", fontsize=7.5, color=BLUE)
-            fig.text(0.28, 0.12, "micronucleus", fontsize=7.5, color=BLUE)
+            for num, (x, y) in enumerate([(11, 17), (43, 15), (55, 53)], 1):  # numbers next to each object
+                im.text(x, y, str(num), color="white", fontsize=7, ha="center", va="center", weight="bold")
+            fig.text(0.28, 0.24, "1 macronucleus (MAC)", fontsize=7.5, color=BLUE)
+            fig.text(0.28, 0.18, "2 micronucleus (MIC)", fontsize=7.5, color=BLUE)
+            fig.text(0.28, 0.12, "3 EB", fontsize=7.5, color=BLUE)
         # light path
         lp = fig.add_axes([0.5, 0.08, 0.48, 0.8])
         lp.set_xlim(0, 1)
@@ -233,21 +235,21 @@ def magnification():
         c.text(G / 2, G * 1.06, f"each square = one {cam_um} µm camera pixel", ha="center", fontsize=7.5, va="top")
         t = fig.add_axes([0.66, 0.1, 0.33, 0.7])
         t.axis("off")
-        ok = pix <= res / 2.3
+        sharp = "very sharp" if res < 0.25 else "sharp" if res < 0.45 else "blurry"
+        enough = 2 * rad >= 10
         lines = [
-            (f"{M}x objective, NA {na:.2f} {imm}", FG, 11),
-            (f"pixel = {cam_um} µm / {M} = {pix:.3f} µm", ACCENT, 10),
-            (f"resolution ≈ 0.61·λ/NA = {res:.2f} µm", FG, 9.5),
-            (f"Nyquist: pixel ≤ resolution / 2.3 = {res / 2.3:.3f}", FG, 9),
-            ("✓ samples every detail the lens resolves" if ok else "✗ undersampled: finest detail is lost" +
-             ("\n   (enough pixels for EB area)" if 2 * rad >= 10 else "\n   (and too few pixels per EB)"), GOOD if ok else WARN, 9),
-            (f"field of view (2048 px): {2048 * pix:.0f} µm", FG, 9),
+            (f"{M}x objective, NA {na:.2f} ({imm})", FG, 11),
+            ("Magnification → pixel size", ACCENT, 10),
+            (f"   {cam_um} µm ÷ {M} = {pix:.2f} µm per pixel", ACCENT, 9),
+            ("NA → sharpness", GOOD, 10),
+            (f"   finest detail ≈ {res:.2f} µm: {sharp}", GOOD, 9),
+            ("✓ enough pixels to measure an EB" if enough else "✗ too few pixels per EB", GOOD if enough else WARN, 9.5),
         ]
         for i, (txt, col, fs) in enumerate(lines):
             t.text(0, 0.95 - i * 0.15, txt, fontsize=fs, color=col, va="top")
-        fig.text(0.5, 0.02, "Higher magnification = smaller pixels = more pixels per EB, but a smaller field of view. "
-                 "Your real NA is printed on the objective.", ha="center", fontsize=8)
-        fig.suptitle("Magnification sets the pixel size", fontsize=11.5)
+        fig.text(0.5, 0.02, "Magnification decides how big each pixel is; NA decides how sharp the picture is. "
+                 "Both are printed on the objective.", ha="center", fontsize=8.5)
+        fig.suptitle("Magnification and NA: pixel size and sharpness", fontsize=11.5)
         frames.append(_frame(fig))
     _save(frames[:-1], "magnification.gif", ms=1800, hold_last=1)
 
@@ -608,7 +610,7 @@ def pipeline():
             a.plot([128 - 8, 128 + 8], [70 + 8, 70 - 8], color="red", lw=2)
         else:
             for x, y in ebs:
-                a.add_patch(Rectangle((x - 25, y - 25), 50, 50, fill=False, ec=GOOD, lw=1))
+                a.add_patch(Rectangle((x - 25, y - 25), 50, 50, fill=False, ec=GOOD, lw=1.6))
                 a.add_patch(Circle((x, y), 5, fill=False, ec=GOOD, lw=1.5))
         for j, (t, _) in enumerate(stages):
             fig.text(0.52, 0.86 - j * 0.07, t, fontsize=9, color=FG if j == k else "#777",
@@ -627,7 +629,7 @@ def pipeline():
                                  loc="left")
         fig.suptitle("From CNN1 to CNN2: how FIJIDTAcc's measurements train the next model", fontsize=11)
         frames.append(_frame(fig))
-    _save(frames, "pipeline.gif", ms=2200, hold_last=1)
+    _save(frames, "pipeline.gif", ms=2200, hold_last=1, colors=256)
 
 
 # ------------------------------------------------------------------------------------------------ CNN
@@ -896,7 +898,7 @@ def training():
 
     # last: the trained model slides over a whole image
     img, ebs = _synthetic_cell()
-    H, S = img.shape[0], 10
+    H, S = img.shape[0], 4
     pad = np.pad(img, 25, mode="constant", constant_values=float(np.median(img)))
     cs = list(range(0, H, S))
     win = np.stack([pad[r:r + 50, c:c + 50] for r in cs for c in cs]).astype(np.float32)
@@ -911,12 +913,19 @@ def training():
         b = fig.add_axes([0.52, 0.12, 0.4, 0.74])
         b.imshow(img, cmap="gray", vmin=0, vmax=1)
         if reveal:
-            b.imshow(np.ma.masked_less(heat, 0.5), cmap="inferno", alpha=0.75, vmin=0, vmax=1, extent=(-S / 2, H - S / 2, H - S / 2, -S / 2))
+            # P(EB) for every window, drawn at the window's centre (smooth, so no squares)
+            b.imshow(np.ma.masked_less(heat, 0.5), cmap="autumn_r", alpha=0.55, vmin=0.5, vmax=1,
+                     extent=(-S / 2, cs[-1] + S / 2, cs[-1] + S / 2, -S / 2), interpolation="bilinear")
+            from scipy import ndimage as ndi
+
+            peaks = (heat == ndi.maximum_filter(heat, size=5)) & (heat >= 0.5)
+            for i, j in zip(*np.nonzero(peaks)):  # the CNN's suggestions: one per bright spot
+                b.add_patch(Circle((cs[j], cs[i]), 6, fill=False, ec=WARN, lw=1.2))
             for x, y_ in ebs:
-                b.add_patch(Circle((x, y_), 9, fill=False, ec=GOOD, lw=1.2))
+                b.add_patch(Circle((x, y_), 10, fill=False, ec=GOOD, lw=1.2, ls="--"))
         b.set_title("P(EB) at every window position" if reveal else "the trained CNN slides over it ...", fontsize=9)
         b.axis("off")
-        fig.text(0.5, 0.02, "bright = likely EB, green circles = real EBs. It misses the EB touching the macronucleus:\n"
+        fig.text(0.5, 0.02, "orange = the CNN's suggestions, dashed green = real EBs. It misses the EB touching the macronucleus:\n"
                  "review its suggestions, add examples like that one, and train again" if reveal else "",
                  ha="center", fontsize=8.5, color=GOOD if reveal else FG)
         fig.suptitle("After training: finding EBs in a new image", fontsize=11)
@@ -1394,9 +1403,54 @@ def _style3d(ax, zlabel, azim, zmax=3200):
     ax.set_zlabel(zlabel, fontsize=8, color=FG)
     ax.view_init(elev=30, azim=azim)
 
+# ------------------------------------------------------------------------------- comparing strains
+def sample_size():
+    """Two strains whose EBs differ a little: with few EBs the difference is lost in the spread; with
+    many EBs (from many images) the means settle and the test can tell them apart."""
+    from scipy.stats import mannwhitneyu
+
+    rng = np.random.default_rng(11)
+    a_all = rng.lognormal(np.log(2.0), 0.35, 400)   # WT EB areas, µm²
+    b_all = rng.lognormal(np.log(2.35), 0.35, 400)  # KO: ~17% bigger on average
+    frames = []
+    for n in (3, 5, 10, 20, 40, 80, 160, 300):
+        a, b = a_all[:n], b_all[:n]
+        p = mannwhitneyu(a, b).pvalue
+        fig = plt.figure(figsize=(7.2, 3.6))
+        ax = fig.add_axes([0.08, 0.15, 0.5, 0.68])
+        for k, (vals, col, name) in enumerate(((a, ACCENT, "WT"), (b, WARN, "KO"))):
+            x = k + rng.uniform(-0.18, 0.18, len(vals))
+            ax.scatter(x, vals, s=max(4, 40 / np.sqrt(n)), color=col, alpha=0.6, lw=0)
+            m = vals.mean()
+            ci = 1.96 * vals.std(ddof=1) / np.sqrt(n) if n > 1 else 0
+            ax.errorbar(k + 0.3, m, yerr=ci, fmt="o", color=FG, ms=5, capsize=4, lw=1.4)
+            ax.text(k + 0.42, m, f"{m:.2f}", fontsize=8, va="center", color=FG)
+        ax.set_xticks([0, 1])
+        ax.set_xticklabels(["WT", "KO"])
+        ax.set_xlim(-0.5, 1.8)
+        ax.set_ylim(0, 6)
+        ax.set_ylabel("EB area (µm²)")
+        ax.set_title(f"{n} EBs per strain", fontsize=10)
+        t = fig.add_axes([0.62, 0.1, 0.36, 0.75])
+        t.axis("off")
+        sig = p < 0.05
+        lines = [("dots = EBs, white = mean ± 95% CI", FG, 8.5),
+                 (f"Mann-Whitney p = {p:.3g}", GOOD if sig else WARN, 10.5),
+                 ("✓ a real difference shows up" if sig else "✗ could be chance: measure more", GOOD if sig else WARN, 9.5),
+                 ("The true difference is the same in", FG, 8.5),
+                 ("every frame (KO EBs ~17% bigger).", FG, 8.5),
+                 ("Only the number of EBs changes.", FG, 8.5)]
+        for i, (txt, col, fs) in enumerate(lines):
+            t.text(0, 0.95 - i * 0.14, txt, fontsize=fs, color=col, va="top")
+        fig.text(0.5, 0.02, "EBs vary a lot in size, so compare strains with many EBs from several images and replicates.",
+                 ha="center", fontsize=8.5)
+        fig.suptitle("Comparing strains: why you need many EBs", fontsize=11.5)
+        frames.append(_frame(fig))
+    _save(frames, "sample_size.gif", ms=1500, hold_last=3, colors=128)
+
 
 if __name__ == "__main__":
     which = sys.argv[1:] or ["fluorescence", "magnification", "pixel_size", "numerical_aperture", "circularity", "filters", "pipeline", "cnn", "slices",
-                             "psf", "training", "unet", "threshold_3d", "dta", "zstack_3d", "watershed_3d"]
+                             "psf", "training", "unet", "threshold_3d", "dta", "zstack_3d", "watershed_3d", "sample_size"]
     for name in which:
         globals()[name]()
