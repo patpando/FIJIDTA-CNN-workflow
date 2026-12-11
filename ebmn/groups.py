@@ -219,6 +219,11 @@ class Groups:
 
 
 # ---------------------------------------------------------------------- statistics
+def _mic_count(t: pd.DataFrame) -> int:
+    """EBs made bad by the mitotic-MIC check (a signal in the check channel); they are counted in ``bad``."""
+    return int(t["MIC check"].astype(str).str.startswith("MIC").sum()) if "MIC check" in t else 0
+
+
 def _quality(t: pd.DataFrame) -> pd.Series:
     return t["Quality"].astype(str) if "Quality" in t else pd.Series([""] * len(t), index=t.index)
 
@@ -250,6 +255,7 @@ def compare(results: pd.DataFrame, groups: Groups, paths: list[str], data: str =
             "group": path, "images": len(ids), "images_measured": int(t["image_id"].nunique()) if len(t) else 0,
             "EBs_measured": len(t), "good": int((q == "G").sum()), "bad": int((q == "B").sum()),
             "saturated": int((q == "S").sum()),
+            "mitotic_MIC": _mic_count(t),
             "pct_good": 100.0 * (q == "G").sum() / len(t) if len(t) else math.nan,
             "EBs_per_image": float(per_image.mean()) if len(per_image) else math.nan,
             f"n_{measure}": n,

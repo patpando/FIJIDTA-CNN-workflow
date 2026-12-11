@@ -72,3 +72,30 @@ def test_channel_check_flags_a_signal_in_the_checked_channel(tmp_path):
     dst = channel_gallery(stacks, res, 0.17, tmp_path / "g.png", [3], {3: "pH3"}, chk, 3, z_um=1.0, dapi=2,
                           context_um=20)
     assert dst.exists()
+
+
+def test_mic_check_turns_a_mitotic_micronucleus_into_a_bad_eb(tmp_path):
+    from PIL import Image
+
+    from ebmn.explain import apply_mic_check, channel_check, explain_gif, gallery, undo_mic_check
+
+    zz, yy, xx = np.mgrid[:9, :120, :120]
+    spot = lambda x, y: np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / 30 - (zz - 4) ** 2 / 4)  # noqa: E731
+    dapi = (100 + 3000 * (spot(30, 30) + spot(90, 90))).astype(np.uint16)
+    ch3 = (200 + 2000 * spot(90, 90)).astype(np.uint16)
+    res = pd.DataFrame([_eb_row(1, 30, 30), _eb_row(2, 90, 90)])
+    res["Quality"] = ["G", "S"]
+    chk = channel_check({2: dapi, 3: ch3}, res, 0.17, z_um=1.0, dapi=2)
+    t = apply_mic_check(res, chk, 3)
+    assert t["Quality"].tolist() == ["G", "B"] and t["FIJIDTAcc Quality"].tolist() == ["G", "S"]
+    assert t["MIC check"][0] == "ok" and t["MIC check"][1].startswith("MIC: ch3 ×")
+    assert t.drop(columns=["Quality", "FIJIDTAcc Quality", "MIC check"]).equals(res.drop(columns=["Quality"]))
+    again = apply_mic_check(t, chk, 3, ratio=50)  # redone from FIJIDTAcc's verdicts, not from B
+    assert again["Quality"].tolist() == ["G", "S"]
+    assert undo_mic_check(t).equals(res)
+    by_mark = apply_mic_check(res, chk.iloc[::-1].reset_index(drop=True).head(1), 3)  # matched by Mark
+    assert by_mark["Quality"].tolist() == ["G", "B"]
+    gif = explain_gif(dapi, t.iloc[1], 0.17, tmp_path / "eb2.gif", z_um=1.0, check_stack=ch3, check_channel=3,
+                      check_name="pH3S10")
+    assert Image.open(gif).n_frames > 10
+    assert gallery({None: dapi}, t, 0.17, tmp_path / "gal.png", z_um=1.0).exists()

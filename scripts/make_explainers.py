@@ -27,6 +27,7 @@ from scipy.special import j1  # noqa: E402
 # microscopy data and must not be committed into ebmn/ui/explainers).
 OUT = Path(os.environ.get("EBMN_EXPLAINERS_OUT") or Path(__file__).resolve().parent.parent / "ebmn" / "ui" / "explainers")
 BG, FG, ACCENT, GOOD, WARN = "#262930", "#e6e6e6", "#6ab0ff", "#5fd068", "#f0a030"
+BAD_C = "#ff6b6b"
 plt.rcParams.update({"figure.facecolor": BG, "axes.facecolor": BG, "text.color": FG, "axes.labelcolor": FG,
                      "xtick.color": FG, "ytick.color": FG, "axes.edgecolor": "#555", "font.size": 10})
 
@@ -578,8 +579,16 @@ def filters():
 
 # --------------------------------------------------------------------------------------------- pipeline
 def pipeline():
-    """CNN1 finds EBs → you review → FIJIDTAcc measures and makes masks (ground truth) → CNN2 (U-Net) learns to segment."""
+    """CNN1 finds EBs → you review → FIJIDTAcc measures → the mitotic-MIC check removes dividing micronuclei
+    → FIJIDTAcc's masks (ground truth) → CNN2 (U-Net) learns to segment."""
     img, ebs = _synthetic_cell()
+    yy, xx = np.mgrid[:img.shape[0], :img.shape[1]]
+    # a micronucleus dividing in two, beside the macronucleus: the half at (128, 70) is the one you delete
+    # in review, the other half (120, 52) looks like an EB until the mitotic-MIC check
+    caught, mics = (128, 70), [(120, 52)]
+    for x, y in mics:
+        img = img + 0.45 * np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / 40)
+    img = np.clip(img, 0, 1)
     yy, xx = np.mgrid[:50, :50]
     boxes = []
     for x, y in ebs:
@@ -591,8 +600,9 @@ def pipeline():
         ("1  CNN1 finds candidates", "50 px window scores every position;\nhits become candidate points"),
         ("2  You review", "keep, delete or add marks,\non each EB's sharpest slice"),
         ("3  FIJIDTAcc measures", "per EB: a box around the mark, threshold\n→ mask, area, intensity, circularity, G/B/S"),
-        ("4  Ground truth for CNN2", "the EB boxes (smallStack) and their\nmasks (_BW) become U-Net training data"),
-        ("5  CNN2 (U-Net) segments", "it learns to draw the mask itself;\nchecked against FIJIDTAcc (IoU), then measures"),
+        ("4  Mitotic MIC check", "the micronucleus beside the macronucleus is\ndividing: you deleted one half, pH3S10 catches\nthe other (B, left out). The rest are EBs"),
+        ("5  Ground truth for CNN2", "the good EBs' boxes (smallStack) and\nmasks (_BW) become U-Net training data"),
+        ("6  CNN2 (U-Net) segments", "it learns to draw the mask itself;\nchecked against FIJIDTAcc (IoU), then measures"),
     ]
     frames = []
     for k, (title, note) in enumerate(stages):
@@ -601,31 +611,41 @@ def pipeline():
         a.imshow(img, cmap="gray", vmin=0, vmax=1)
         a.axis("off")
         if k == 0:
-            for x, y in ebs + [(128, 70)]:
+            for x, y in ebs + mics + [caught]:
                 a.add_patch(Circle((x, y), 7, fill=False, ec=WARN, lw=1.5))
         elif k == 1:
-            for x, y in ebs:
+            for x, y in ebs + mics:
                 a.add_patch(Circle((x, y), 7, fill=False, ec="cyan", lw=1.5))
-            a.plot([128 - 8, 128 + 8], [70 - 8, 70 + 8], color="red", lw=2)
-            a.plot([128 - 8, 128 + 8], [70 + 8, 70 - 8], color="red", lw=2)
+            cx, cy = caught
+            a.plot([cx - 8, cx + 8], [cy - 8, cy + 8], color="red", lw=2)
+            a.plot([cx - 8, cx + 8], [cy + 8, cy - 8], color="red", lw=2)
+            a.text(cx + 10, cy + 2, "MIC", color="red", fontsize=8, va="center")
         else:
             for x, y in ebs:
                 a.add_patch(Rectangle((x - 25, y - 25), 50, 50, fill=False, ec=GOOD, lw=1.6))
                 a.add_patch(Circle((x, y), 5, fill=False, ec=GOOD, lw=1.5))
+            for x, y in mics:
+                col = GOOD if k == 2 else BAD_C
+                a.add_patch(Circle((x, y), 5, fill=False, ec=col, lw=1.5))
+                if k == 3:
+                    a.add_patch(Circle((x, y), 9, fill=False, ec=BAD_C, lw=1, ls="--"))
+            if k == 3:
+                a.text(mics[0][0] + 6, mics[0][1] - 12, "B: other half of the MIC", color=BAD_C, fontsize=8,
+                       ha="right", va="bottom")
         for j, (t, _) in enumerate(stages):
-            fig.text(0.52, 0.86 - j * 0.07, t, fontsize=9, color=FG if j == k else "#777",
+            fig.text(0.52, 0.88 - j * 0.065, t, fontsize=9, color=FG if j == k else "#777",
                      weight="bold" if j == k else "normal")
         fig.text(0.52, 0.47, note, fontsize=9, color=FG, va="top")
-        if k >= 2:
-            for j, bx in enumerate(boxes[:4]):  # every EB in the picture
+        if k >= 2 and k != 3:
+            for j, bx in enumerate(boxes[:4]):  # every good EB in the picture
                 ax = fig.add_axes([0.52 + j * 0.118, 0.05, 0.105, 0.21])
                 ax.imshow(bx, cmap="gray", vmin=0, vmax=1)
-                if k >= 3:
-                    ax.contour(mask, levels=[0.5], colors=[GOOD if k == 3 else ACCENT], linewidths=1.5)
+                if k >= 4:
+                    ax.contour(mask, levels=[0.5], colors=[GOOD if k == 4 else ACCENT], linewidths=1.5)
                 ax.set_xticks([])
                 ax.set_yticks([])
                 if j == 0:
-                    ax.set_title({2: "EB boxes", 3: "boxes + FIJIDTAcc masks", 4: "U-Net masks"}[k], fontsize=8,
+                    ax.set_title({2: "EB boxes", 4: "boxes + FIJIDTAcc masks", 5: "U-Net masks"}[k], fontsize=8,
                                  loc="left")
         fig.suptitle("From CNN1 to CNN2: how FIJIDTAcc's measurements train the next model", fontsize=11)
         frames.append(_frame(fig))
@@ -839,7 +859,7 @@ def training():
                     sp.set_linewidth(2.5)
                 ax.set_title("EB = 1" if y[j] else "not = 0", fontsize=8, color=col)
         msg = ("Your training set: 50 px patches cut where you clicked, and where the CNN suggested something"
-               if not step else "Label 1 = EB you reviewed (FIJIDTAcc-good).  Label 0 = a suggestion you deleted.")
+               if not step else "Label 1 = EB you reviewed (FIJIDTAcc-good, not a mitotic MIC).  Label 0 = a suggestion you deleted.")
         fig.text(0.5, 0.06, msg, ha="center", fontsize=8.5, color=FG if not step else GOOD)
         fig.suptitle("Training the CNN: it learns from your examples", fontsize=11)
         frames.append(_frame(fig))
@@ -1403,6 +1423,66 @@ def _style3d(ax, zlabel, azim, zmax=3200):
     ax.set_zlabel(zlabel, fontsize=8, color=FG)
     ax.view_init(elev=30, azim=azim)
 
+# ------------------------------------------------------------------------------- mitotic micronucleus check
+def mic_check():
+    """Three DAPI spots outside the macronucleus look alike: one EB and a micronucleus dividing in two. The
+    α-pH3S10 channel lights up both halves of the dividing micronucleus, so those are bad selections and only
+    the EB is measured."""
+    yy, xx = np.mgrid[:80, :80].astype(float)
+    g = lambda x, y, w=6: np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / w)  # noqa: E731
+    spots = [(64, 62, "EB"), (51, 24, "MIC"), (53, 40, "MIC")]  # the MIC halves pull apart beside the MAC
+    mac = 0.85 * np.exp(-(((xx - 28) / 14) ** 2 + ((yy - 33) / 11) ** 2) ** 1.5)
+    dapi = np.clip(mac + sum(0.8 * g(x, y) for x, y, _ in spots) + 0.03, 0, 1)
+    ph3 = np.clip(sum(0.9 * g(x, y, 7) for x, y, k in spots if k == "MIC") + 0.04, 0, 1)
+    cyan = np.dstack([0 * dapi, dapi, dapi])
+    red = np.dstack([np.clip(ph3 * 1.3, 0, 1), 0.25 * ph3, 0.25 * ph3])
+    steps = [
+        ("three DAPI spots outside the macronucleus", [(cyan, "DAPI")], None,
+         "All three look like EBs in DAPI. In Tetrahymena a micronucleus dividing in mitosis sits outside the "
+         "macronucleus too, as two spots."),
+        ("α-pH3S10 in the other channel marks mitosis", [(cyan, "DAPI"), (red, "pH3S10")], None,
+         "pH3S10 lights up chromosomes in mitosis: both halves of the dividing micronucleus. FIJIDTAcc's outline "
+         "from DAPI is laid on the same slice."),
+        ("inside the outline vs the box around it", [(cyan, "DAPI"), (red, "pH3S10")], "ratio",
+         "Spot 1: inside ≈ around (×1.0), no signal. Spots 2 and 3: inside ≫ around (×5+), a signal."),
+        ("spots 2 and 3 are one dividing micronucleus, not EBs", [(np.clip(cyan + red, 0, 1), "merge")], "verdict",
+         "Spots 2 and 3 become bad selections (B, 'MIC check'); FIJIDTAcc's numbers stay. Only spot 1 counts "
+         "as an EB."),
+    ]
+    frames = []
+    for title, panels, extra, foot in steps:
+        for k in range(2 if extra != "verdict" else 3):
+            fig = plt.figure(figsize=(7.2, 3.6))
+            for i, (img, name) in enumerate(panels):
+                ax = fig.add_axes([0.04 + i * 0.33, 0.19, 0.3, 0.6])
+                ax.imshow(img)
+                ax.set_title(name, fontsize=9)
+                ax.axis("off")
+                for n, (x, y, kind) in enumerate(spots, 1):
+                    col = FG if extra != "verdict" else (GOOD if kind == "EB" else BAD_C)
+                    ax.add_patch(Circle((x, y), 5, fill=False, ec=col, lw=1.4))
+                    ax.text(x + 8, y, str(n), color=col, fontsize=10, ha="left", va="center")
+                    if extra == "ratio" and name == "pH3S10":
+                        ax.add_patch(Rectangle((x - 9, y - 9), 18, 18, fill=False, ec=ACCENT, lw=1, ls="--"))
+            t = fig.add_axes([0.70, 0.17, 0.29, 0.64])
+            t.axis("off")
+            if extra == "ratio":
+                rows = (("spot 1  ×1.0", GOOD), ("no signal", GOOD), ("", FG),
+                        ("spot 2  ×5.6", BAD_C), ("spot 3  ×5.9", BAD_C), ("signal ≥ ×1.5", BAD_C))
+            elif extra == "verdict":
+                rows = (("1    G  EB", GOOD), ("     measured, counted", FG), ("", FG),
+                        ("2+3  B  dividing MIC", BAD_C), ("     left out of counts,", FG),
+                        ("     stats and training", FG))
+            else:
+                rows = ()
+            for n, (txt, col) in enumerate(rows):
+                t.text(0, 0.95 - n * 0.14, txt, color=col, fontsize=10, va="top")
+            fig.text(0.5, 0.03, foot, ha="center", fontsize=8, wrap=True)
+            fig.suptitle(f"Mitotic micronucleus check: {title}", fontsize=11)
+            frames.append(_frame(fig))
+    _save(frames, "mic_check.gif", ms=900, hold_last=3, colors=128)
+
+
 # ------------------------------------------------------------------------------- comparing strains
 def sample_size():
     """Two strains whose EBs differ a little, measured with more and more EBs: box-and-whisker plots
@@ -1523,6 +1603,6 @@ def _style3d_simple(ax):
 
 if __name__ == "__main__":
     which = sys.argv[1:] or ["fluorescence", "magnification", "pixel_size", "numerical_aperture", "circularity", "filters", "pipeline", "cnn", "slices",
-                             "psf", "training", "unet", "threshold_3d", "dta", "zstack_3d", "watershed_3d", "sample_size"]
+                             "psf", "training", "unet", "threshold_3d", "dta", "zstack_3d", "watershed_3d", "sample_size", "mic_check"]
     for name in which:
         globals()[name]()

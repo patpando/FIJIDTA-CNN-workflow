@@ -499,6 +499,11 @@ class EBMNWidget(QWidget):
         row.addWidget(self.check_ratio)
         row.addWidget(self._info("eb_channels", "EBs in all channels"))
         lay.addLayout(row)
+        self.mic_check = QCheckBox("Mitotic MIC check when measuring: a signal in this channel = bad EB")
+        self.mic_check.setToolTip(tooltip("mic_check"))
+        self.mic_check.setChecked(True)
+        self.mic_check.toggled.connect(self._mic_check_toggled)
+        lay.addWidget(self.mic_check)
         self.table.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         lay.addWidget(self.table, 1)
 
@@ -1296,14 +1301,18 @@ class EBMNWidget(QWidget):
         cfg = {**self.cfg, "image": {**self.cfg["image"], "dapi_channel": self.channel.value()},
                "fijidtacc": {**self.cfg.get("fijidtacc", {}), "engine": engine}}
 
+        cals = {p: self._calibration(stack.stack_info(p), p) for p in paths}  # main thread
+        mic = self._mic_for_measure(cals=cals)
+
         def calibration(p):
-            c = self._calibration(stack.stack_info(p), p)
+            c = cals[p]
             if c["pixel_um"][0] is None:
                 raise ValueError("pixel size unknown")
             return {k: v for k, (v, src) in c.items() if v is not None and src != "from the file"}
 
         self._start_job(f"Measuring {len(paths)} images with FIJIDTAcc",
-                        lambda progress: measure_images(ws, paths, cfg, fiji, calibration, keep, progress=progress),
+                        lambda progress: measure_images(ws, paths, cfg, fiji, calibration, keep, progress=progress,
+                                                        after=mic),
                         lambda r: self._batch_done(r, "Measured"),
                         cancelled_note="Chunks of images finished before the cancel are saved.")
 
@@ -1486,6 +1495,9 @@ class EBMNWidget(QWidget):
         ws, src, ch, decon = self.ws, self.path, self.channel.value(), self.decon
         keep_images = self.keep_fiji_images.isChecked()
         calib = self._calibration_overrides()  # a pixel size the user set goes into the measured copy
+        self._ensure_workspace()
+        ws = self.ws
+        mic = self._mic_for_measure(decon if variant == "deconvolved" else None)
 
         def run(progress):
             work = Path(tempfile.mkdtemp(prefix="ebmn_"))  # local temp: Fiji never writes to the network drive
@@ -1510,6 +1522,8 @@ class EBMNWidget(QWidget):
                     if d.is_dir() and not any(d.iterdir()):
                         d.rmdir()
                 (dst / "fiji_log.txt").write_text(r.stdout + "\n" + r.stderr)
+                if mic is not None:  # mitotic micronuclei: a signal in the check channel = bad EB
+                    table = mic(src, table)
                 return table
             finally:
                 shutil.rmtree(work, ignore_errors=True)  # also after an error or Cancel
@@ -1551,7 +1565,7 @@ class EBMNWidget(QWidget):
             for j, v in enumerate(vals):
                 self.table.setItem(i, j, QTableWidgetItem(str(v)))
         check = self.ws.image_dir(self.path) / "channel_check.csv" if self.ws is not None and self.path is not None else None
-        if save:
+        if save and "MIC check" not in table:
             self._channel_check = None  # new measurement: the old check no longer matches
             if check is not None and check.exists():
                 check.unlink()
@@ -1580,6 +1594,15 @@ class EBMNWidget(QWidget):
                Path(tempfile.mkdtemp(prefix="ebmn_explain_"))) / "explain"
         return dapi, float(px), self.calib.get("z_um", (None,))[0], out
 
+    def _mic_gif_args(self) -> dict:
+        """explain_gif's extra step for the mitotic-MIC channel, when the check is on and the image has it."""
+        mic = self.mic_settings()
+        if mic is None or self.path is None or mic[0] > int(self.info.get("n_channels", 1) or 1):
+            return {}
+        c, ratio = mic
+        return {"check_stack": stack.lazy_dapi(self.path, c), "check_channel": c,
+                "check_name": self.channel_names().get(c, ""), "ratio": ratio}
+
     def _explain_cfg(self):
         return {"fijidtacc": {**explain_defaults(), **self.cfg.get("fijidtacc", {})}}
 
@@ -1597,15 +1620,16 @@ class EBMNWidget(QWidget):
         r = self.results.iloc[row]
         suffix = "_deconvolved" if self.result_variant == "deconvolved" else ""
         dst = out / f"EB{int(r['Mark'])}{suffix}.gif"
-        cfg = self._explain_cfg()
+        cfg, mic = self._explain_cfg(), self._mic_gif_args()
 
         def run(progress):
-            return explain.explain_gif(dapi, r, px, dst, cfg, z_um, stack_3d=True)
+            return explain.explain_gif(dapi, r, px, dst, cfg, z_um, stack_3d=True, **mic)
 
         def done(path):
             self._say(f"How EB #{int(r['Mark'])} was measured: {path}")
             self._media(path, f"EB #{int(r['Mark'])}: how FIJIDTAcc measured it",
-                        "Slices searched, the z-stack in 3D, the 8 derivative lines, the threshold as a plane, and the result. "
+                        "Slices searched, the z-stack in 3D, the 8 derivative lines, the threshold as a plane, the quality "
+                        "check" + (", the mitotic micronucleus check" if mic else "") + " and the result. "
                         "Numbers are FIJIDTAcc's own.")
 
         self._start_job(f"Drawing EB #{int(r['Mark'])}", run, done, indeterminate=True)
@@ -1705,14 +1729,14 @@ class EBMNWidget(QWidget):
         suffix = "_deconvolved" if self.result_variant == "deconvolved" else ""
         dst = out / f"eb_gallery{suffix}.png"
         title = self.path.stem
-        ctx = self.context_um()
+        ctx, mic = self.context_um(), self._mic_gif_args()
 
         def run(progress):
             explain.gallery({None: dapi}, table, px, dst, cfg, title=title, z_um=z_um, context_um=ctx)
             if every_eb:
                 for i, (_, r) in enumerate(table.iterrows()):
                     progress(i, len(table))
-                    explain.explain_gif(dapi, r, px, out / f"EB{int(r['Mark'])}{suffix}.gif", cfg, z_um)
+                    explain.explain_gif(dapi, r, px, out / f"EB{int(r['Mark'])}{suffix}.gif", cfg, z_um, **mic)
             return dst
 
         def done(path):
@@ -1759,6 +1783,9 @@ class EBMNWidget(QWidget):
             self.check_ratio.blockSignals(True)
             self.check_ratio.setValue(float(self.ws.settings.get("check_ratio", 1.5)))
             self.check_ratio.blockSignals(False)
+            self.mic_check.blockSignals(True)
+            self.mic_check.setChecked(bool(self.ws.settings.get("mic_check", True)))
+            self.mic_check.blockSignals(False)
         self.check_channel.blockSignals(False)
         self._mark_flagged_rows()
 
@@ -1766,7 +1793,62 @@ class EBMNWidget(QWidget):
         if self.ws is not None and self.check_channel.count():
             self.ws.save_settings(check_channel=int(self.check_channel.currentData() or 0),
                                   check_ratio=float(self.check_ratio.value()))
+            self._reapply_mic_check()
         self._mark_flagged_rows()
+
+    def mic_settings(self) -> tuple[int, float] | None:
+        """(channel, ratio) when the mitotic-MIC check is used when measuring, else None."""
+        c = int(self.check_channel.currentData() or 0) if self.check_channel.count() else 0
+        if not self.mic_check.isChecked() or not c or c == self.channel.value():
+            return None
+        return c, float(self.check_ratio.value())
+
+    def _mic_check_toggled(self, on: bool):
+        if self.ws is not None:
+            self.ws.save_settings(mic_check=bool(on))
+        self._reapply_mic_check()
+
+    def _reapply_mic_check(self):
+        """Channel, ratio or the option changed: redo (or undo) the MIC check on the shown results from the saved
+        channel check, starting from FIJIDTAcc's own verdicts. Without a channel check the table stays as it is."""
+        from .. import explain
+
+        if self.results is None or self.results.empty:
+            return self._mark_flagged_rows()
+        mic = self.mic_settings()
+        had = "MIC check" in self.results
+        if mic is not None and self._channel_check is not None and not self._channel_check.empty:
+            t = explain.apply_mic_check(self.results, self._channel_check, *mic)
+        elif had:
+            t = explain.undo_mic_check(self.results)
+        else:
+            return self._mark_flagged_rows()
+        if self.ws is not None and self.path is not None:
+            self.ws.save_results(self.path, t, self.result_variant)
+        self.show_results(t, save=False, variant=self.result_variant)
+
+    def _mic_for_measure(self, dapi=None, cals: dict | None = None):
+        """A function (path, table) -> table that runs the mitotic-MIC check after FIJIDTAcc, or None."""
+        mic = self.mic_settings()
+        if mic is None or int(self.info.get("n_channels", 1) or 1) < 2:
+            return None
+        from ..batch import mic_check_image
+
+        ws, cfg, d, here = self.ws, self._explain_cfg(), self.channel.value(), self.path
+        cal = dict(cals or {})
+
+        def run(path, table):
+            c = cal.get(path) or self._calibration(stack.stack_info(path), path)
+            px, z = c["pixel_um"][0], c["z_um"][0]
+            if px is None:
+                return table
+            save = ws.image_dir(path) / "channel_check.csv" if ws is not None else None
+            return mic_check_image(path, table, mic[0], mic[1], float(px), z, d, cfg,
+                                   dapi=dapi if path == here else None, save_to=save)
+
+        if here is not None and here not in cal:  # read on the main thread; the job runs elsewhere
+            cal[here] = self._calibration(stack.stack_info(here), here)
+        return run
 
     def _mark_flagged_rows(self):
         """EBs with a signal in the checked channel get red text in the table."""
@@ -1779,7 +1861,10 @@ class EBMNWidget(QWidget):
                 it = self.table.item(i, j)
                 if it is not None:
                     it.setForeground(QColor("#ff6b6b") if mark in flags else QColor(Qt.white))
-                    it.setToolTip(f"Signal in channel {self.check_channel.currentData()}: check it"
+                    it.setToolTip((f"Signal in channel {self.check_channel.currentData()}: a mitotic micronucleus, "
+                                   "counted as a bad EB (FIJIDTAcc's own verdict is in 'FIJIDTAcc Quality')"
+                                   if self.mic_settings() is not None else
+                                   f"Signal in channel {self.check_channel.currentData()}: check it")
                                   if mark in flags else "")
 
     def flagged_marks(self) -> set[str]:
@@ -1824,10 +1909,12 @@ class EBMNWidget(QWidget):
 
         def done(check):
             self._channel_check = check
-            self._mark_flagged_rows()
+            self._reapply_mic_check()
             flags = sorted(self.flagged_marks(), key=int)
-            msg = (f"Signal in channel {chk} at EB {', '.join(flags)}: check these (not an EB if it is a mitotic "
-                   "micronucleus)." if flags else (f"No EB shows a signal in channel {chk}." if chk else ""))
+            used = self.mic_settings() is not None
+            msg = (f"Signal in channel {chk} at EB {', '.join(flags)}: " + (
+                   "counted as bad EBs (mitotic micronuclei)." if used else
+                   "check these (not an EB if it is a mitotic micronucleus).") if flags else (f"No EB shows a signal in channel {chk}." if chk else ""))
             self._say(f"{msg} Per-channel numbers: {csv}".strip())
             if show:
                 self._media(dst, f"EBs in all channels: {title}", "Each EB on its own slice in every channel, "
