@@ -291,9 +291,9 @@ LEARN: list[tuple[str, str, str]] = [
      "two-sided, can tell them apart; with many EBs from several replicates they can. Then the same EBs as "
      "histograms, flat and in 3D."),
     ("Mitotic micronucleus check", "mic_check.gif",
-     "Two DAPI spots outside the macronucleus look alike. α-pH3S10 lights up only the micronucleus in mitosis: "
-     "inside FIJIDTAcc's outline it is many times brighter than around it, so that spot becomes a bad selection "
-     "(B) and only the other counts as an EB. FIJIDTAcc's own numbers stay."),
+     "Three DAPI spots outside the macronucleus look alike: one EB and a micronucleus dividing in two. α-pH3S10 "
+     "lights up both halves of the dividing micronucleus: inside FIJIDTAcc's outline they are many times brighter "
+     "than around it, so both become bad selections (B) and only the EB counts. FIJIDTAcc's own numbers stay."),
 ]
 
 

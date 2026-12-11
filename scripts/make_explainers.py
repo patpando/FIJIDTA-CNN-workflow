@@ -1406,55 +1406,60 @@ def _style3d(ax, zlabel, azim, zmax=3200):
 
 # ------------------------------------------------------------------------------- mitotic micronucleus check
 def mic_check():
-    """Two DAPI bodies outside the macronucleus look alike; the α-pH3S10 channel lights up only the dividing
-    micronucleus, so that one is a bad selection and only the other is measured as an EB."""
+    """Three DAPI spots outside the macronucleus look alike: one EB and a micronucleus dividing in two. The
+    α-pH3S10 channel lights up both halves of the dividing micronucleus, so those are bad selections and only
+    the EB is measured."""
     yy, xx = np.mgrid[:80, :80].astype(float)
-    mac = 0.85 * np.exp(-(((xx - 34) / 14) ** 2 + ((yy - 36) / 11) ** 2) ** 1.5)
-    eb = 0.8 * np.exp(-((xx - 62) ** 2 + (yy - 16) ** 2) / 6)
-    mic = 0.8 * np.exp(-((xx - 64) ** 2 + (yy - 60) ** 2) / 6)
-    dapi = np.clip(mac + eb + mic + 0.03, 0, 1)
-    ph3 = np.clip(0.9 * np.exp(-((xx - 64) ** 2 + (yy - 60) ** 2) / 7) + 0.04, 0, 1)
+    g = lambda x, y, w=6: np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / w)  # noqa: E731
+    spots = [(62, 14, "EB"), (56, 58, "MIC"), (69, 68, "MIC")]  # the MIC halves pull apart in anaphase
+    mac = 0.85 * np.exp(-(((xx - 30) / 14) ** 2 + ((yy - 36) / 11) ** 2) ** 1.5)
+    dapi = np.clip(mac + sum(0.8 * g(x, y) for x, y, _ in spots) + 0.03, 0, 1)
+    ph3 = np.clip(sum(0.9 * g(x, y, 7) for x, y, k in spots if k == "MIC") + 0.04, 0, 1)
     cyan = np.dstack([0 * dapi, dapi, dapi])
     red = np.dstack([np.clip(ph3 * 1.3, 0, 1), 0.25 * ph3, 0.25 * ph3])
     steps = [
-        ("two DAPI spots outside the macronucleus", [(cyan, "DAPI")], None,
-         "Both look like EBs in DAPI. In Tetrahymena a micronucleus in mitosis can sit outside the macronucleus too."),
+        ("three DAPI spots outside the macronucleus", [(cyan, "DAPI")], None,
+         "All three look like EBs in DAPI. In Tetrahymena a micronucleus dividing in mitosis sits outside the "
+         "macronucleus too, as two spots."),
         ("α-pH3S10 in the other channel marks mitosis", [(cyan, "DAPI"), (red, "pH3S10")], None,
-         "pH3S10 lights up chromosomes in mitosis. FIJIDTAcc's outline from DAPI is laid on the same slice."),
+         "pH3S10 lights up chromosomes in mitosis: both halves of the dividing micronucleus. FIJIDTAcc's outline "
+         "from DAPI is laid on the same slice."),
         ("inside the outline vs the box around it", [(cyan, "DAPI"), (red, "pH3S10")], "ratio",
-         "Spot 1: inside ≈ around (×1.0), no signal. Spot 2: inside ≫ around (×5+), a signal."),
-        ("spot 2 is a mitotic micronucleus, not an EB", [(np.clip(cyan + red, 0, 1), "merge")], "verdict",
-         "Spot 2 becomes a bad selection (B, 'MIC check'); FIJIDTAcc's numbers stay. Only spot 1 counts as an EB."),
+         "Spot 1: inside ≈ around (×1.0), no signal. Spots 2 and 3: inside ≫ around (×5+), a signal."),
+        ("spots 2 and 3 are one dividing micronucleus, not EBs", [(np.clip(cyan + red, 0, 1), "merge")], "verdict",
+         "Spots 2 and 3 become bad selections (B, 'MIC check'); FIJIDTAcc's numbers stay. Only spot 1 counts "
+         "as an EB."),
     ]
     frames = []
     for title, panels, extra, foot in steps:
         for k in range(2 if extra != "verdict" else 3):
             fig = plt.figure(figsize=(7.2, 3.6))
             for i, (img, name) in enumerate(panels):
-                ax = fig.add_axes([0.04 + i * 0.33, 0.17, 0.3, 0.62])
+                ax = fig.add_axes([0.04 + i * 0.33, 0.19, 0.3, 0.6])
                 ax.imshow(img)
                 ax.set_title(name, fontsize=9)
                 ax.axis("off")
-                for n, (x, y) in enumerate(((62, 16), (64, 60)), 1):
-                    col = FG
-                    if extra == "verdict":
-                        col = GOOD if n == 1 else BAD_C
-                    ax.add_patch(Circle((x, y), 5.5, fill=False, ec=col, lw=1.4))
-                    ax.text(x - 9, y + 1, str(n), color=col, fontsize=10, ha="right", va="center")
+                for n, (x, y, kind) in enumerate(spots, 1):
+                    col = FG if extra != "verdict" else (GOOD if kind == "EB" else BAD_C)
+                    ax.add_patch(Circle((x, y), 5, fill=False, ec=col, lw=1.4))
+                    ax.text(x - 8 if n != 3 else x + 8, y, str(n), color=col, fontsize=10,
+                            ha="right" if n != 3 else "left", va="center")
                     if extra == "ratio" and name == "pH3S10":
-                        ax.add_patch(Rectangle((x - 11, y - 11), 22, 22, fill=False, ec=ACCENT, lw=1, ls="--"))
-            t = fig.add_axes([0.70, 0.15, 0.29, 0.66])
+                        ax.add_patch(Rectangle((x - 9, y - 9), 18, 18, fill=False, ec=ACCENT, lw=1, ls="--"))
+            t = fig.add_axes([0.70, 0.17, 0.29, 0.64])
             t.axis("off")
             if extra == "ratio":
-                for n, (txt, col) in enumerate((("spot 1  ×1.0", GOOD), ("no signal", GOOD), ("", FG),
-                                                ("spot 2  ×5.8", BAD_C), ("signal ≥ ×1.5", BAD_C))):
-                    t.text(0, 0.95 - n * 0.15, txt, color=col, fontsize=10, va="top")
+                rows = (("spot 1  ×1.0", GOOD), ("no signal", GOOD), ("", FG),
+                        ("spot 2  ×5.6", BAD_C), ("spot 3  ×5.9", BAD_C), ("signal ≥ ×1.5", BAD_C))
             elif extra == "verdict":
-                for n, (txt, col) in enumerate((("1  G  EB", GOOD), ("   measured, counted", FG), ("", FG),
-                                                ("2  B  mitotic MIC", BAD_C), ("   left out of counts,", FG),
-                                                ("   stats and training", FG))):
-                    t.text(0, 0.95 - n * 0.14, txt, color=col, fontsize=10, va="top")
-            fig.text(0.5, 0.04, foot, ha="center", fontsize=8.2, wrap=True)
+                rows = (("1    G  EB", GOOD), ("     measured, counted", FG), ("", FG),
+                        ("2+3  B  dividing MIC", BAD_C), ("     left out of counts,", FG),
+                        ("     stats and training", FG))
+            else:
+                rows = ()
+            for n, (txt, col) in enumerate(rows):
+                t.text(0, 0.95 - n * 0.14, txt, color=col, fontsize=10, va="top")
+            fig.text(0.5, 0.03, foot, ha="center", fontsize=8, wrap=True)
             fig.suptitle(f"Mitotic micronucleus check: {title}", fontsize=11)
             frames.append(_frame(fig))
     _save(frames, "mic_check.gif", ms=900, hold_last=3, colors=128)

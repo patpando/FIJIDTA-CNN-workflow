@@ -170,7 +170,7 @@ the good count, mean area, gallery, Compare groups (column `mitotic_MIC`) and CN
 out. Changing the channel or ratio, or turning the check off, redoes it from FIJIDTAcc's verdicts. Turn it
 off for stacks without such a stain. Numbers per channel: `images/<image>/channel_check.csv`.
 
-![EBs in all channels: EB 5 lights up in channel 3 (×5.8), so it is a mitotic micronucleus and counted as a bad EB](images/05_ebs_in_all_channels.png)
+![EBs in all channels: marks 5 and 6 light up in channel 3, the two halves of a dividing micronucleus, so both are counted as bad EBs](images/05_ebs_in_all_channels.png)
 
 
 **Channels:** click **Channels…** to name each channel, pick its colour (DAPI cyan by default,
@@ -281,8 +281,9 @@ through), or the ⓘ next to any setting. All eighteen are also in the
 16. **Watershed in 3D:** splits an EB from a touching nucleus.
 17. **Comparing strains: why many EBs:** with few EBs a real difference hides in the spread; with
     many EBs from several images and replicates the test can see it.
-18. **Mitotic micronucleus check:** two DAPI spots outside the macronucleus look alike; α-pH3S10 lights
-    up only the micronucleus in mitosis, so it becomes a bad selection and only the other counts as an EB.
+18. **Mitotic micronucleus check:** three DAPI spots outside the macronucleus look alike: one EB and a
+    micronucleus dividing in two. α-pH3S10 lights up both halves, so they become bad selections and only
+    the EB counts.
 
 ## Tips
 

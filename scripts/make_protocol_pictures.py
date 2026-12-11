@@ -4,7 +4,7 @@ ends up in git.
     xvfb-run -a python scripts/make_protocol_pictures.py [out_dir]
 
 The stack imitates the Lee lab layout: 1 DIC, 2 DAPI, 3 α-pH3S10, 4 autofluorescence, with a
-macronucleus, a few EBs and one DAPI body that also lights up in channel 3 (a mitotic micronucleus).
+macronucleus, a few EBs and a dividing micronucleus (two DAPI bodies that also light up in channel 3).
 """
 from __future__ import annotations
 
@@ -31,9 +31,11 @@ def synthetic_stack(dst: Path, eb_r: float = 4.0, seed: int = 7) -> Path:
     ebs = [(250, 80, 7), (90, 200, 6), (230, 190, 8), (70, 100, 7)]
     for x, y, z in ebs:
         dapi += 2200 * blob(x, y, z, eb_r)
-    mic = (205, 135, 7)  # a mitotic micronucleus: DAPI and α-pH3S10
-    dapi += 2000 * blob(*mic, 4.5)
-    ph3 = 150 + 220 * cell + 2400 * blob(*mic, 4.5)
+    mics = [(196, 128, 7), (218, 148, 7)]  # a micronucleus in mitosis: two halves, DAPI and α-pH3S10
+    ph3 = 150 + 220 * cell
+    for m in mics:
+        dapi += 2000 * blob(*m, 4.5)
+        ph3 = ph3 + 2400 * blob(*m, 4.5)
     auto = 250 + 380 * cell * (0.7 + 0.3 * rng.random((nz, ny, nx)))
     dic = 1800 + 500 * np.gradient(cell * 1.0 + 0.3 * blob(150, 120, 7, 26, 3.5), axis=2) * 40 \
         + rng.normal(0, 25, (nz, ny, nx))
@@ -44,7 +46,7 @@ def synthetic_stack(dst: Path, eb_r: float = 4.0, seed: int = 7) -> Path:
                      metadata={"axes": "ZCYX", "spacing": 1.0, "unit": "micron"})
     from ebmn import overlay
 
-    pts = [(x + 0.5, y + 0.5, z + 1) for x, y, z in ebs + [mic]]
+    pts = [(x + 0.5, y + 0.5, z + 1) for x, y, z in ebs + mics]
     marks = pd.DataFrame({"image": dst.name, "x": [p[0] for p in pts], "y": [p[1] for p in pts],
                           "slice": pd.array([p[2] for p in pts], dtype="Int64"),
                           "channel": pd.array([2] * len(pts), dtype="Int64"), "source": "user", "confidence": 1.0})
