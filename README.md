@@ -244,7 +244,7 @@ captions live in `ebmn/ui/help.py` (`LEARN`).
 <td width="50%" valign="top"><img src="ebmn/ui/explainers/training.gif" width="400" alt="Training on your review"><br><b>14. Training on your review.</b> Kept marks are label 1, deleted suggestions label 0. Each epoch the loss drops and accuracy rises; then the new model scores whole images.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/pipeline.gif" width="400" alt="CNN1 to FIJIDTAcc to CNN2"><br><b>15. CNN1 to FIJIDTAcc to CNN2.</b> CNN1 finds EBs, FIJIDTAcc measures them and saves EB boxes and masks, CNN2 learns to draw the masks.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/pipeline.gif" width="400" alt="CNN1 to FIJIDTAcc to CNN2"><br><b>15. CNN1 to FIJIDTAcc to CNN2.</b> CNN1 finds EBs, FIJIDTAcc measures them, the mitotic MIC check turns dividing micronuclei into bad selections, and the good EBs' boxes and masks teach CNN2 to draw the masks.</td>
 <td width="50%" valign="top"><img src="ebmn/ui/explainers/unet.gif" width="400" alt="CNN2 (U-Net) as dots"><br><b>16. CNN2 (U-Net) as dots.</b> Every dot is a pixel or neuron: weighted sums with ReLU going down and back up, then a sigmoid gives each pixel a probability of being EB.</td>
 </tr>
 <tr>

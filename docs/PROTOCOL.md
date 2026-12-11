@@ -270,7 +270,8 @@ through), or the ⓘ next to any setting. All eighteen are also in the
 9. **Training:** your kept marks (1) and deleted suggestions (0) teach the CNN.
 10. **Circularity:** 4π·area/perimeter²; FIJIDTAcc's default minimum is 0.5, and Watershed splits
     EBs from touching nuclei.
-11. **CNN1 → FIJIDTAcc → CNN2:** FIJIDTAcc's EB boxes and masks become the U-Net's training data.
+11. **CNN1 → FIJIDTAcc → CNN2:** after the mitotic MIC check, the good EBs' boxes and masks become the
+    U-Net's training data.
 12. **CNN2 (U-Net) as dots:** pixels and neurons, ReLU on the way, a sigmoid at the end gives each
     pixel a probability of being EB.
 13. **Threshold in 3D:** one threshold cuts the same EB through every slice of the stack.

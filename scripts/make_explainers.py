@@ -579,8 +579,14 @@ def filters():
 
 # --------------------------------------------------------------------------------------------- pipeline
 def pipeline():
-    """CNN1 finds EBs → you review → FIJIDTAcc measures and makes masks (ground truth) → CNN2 (U-Net) learns to segment."""
+    """CNN1 finds EBs → you review → FIJIDTAcc measures → the mitotic-MIC check removes dividing micronuclei
+    → FIJIDTAcc's masks (ground truth) → CNN2 (U-Net) learns to segment."""
     img, ebs = _synthetic_cell()
+    yy, xx = np.mgrid[:img.shape[0], :img.shape[1]]
+    mics = [(176, 98), (186, 112)]  # a micronucleus dividing in two: looks like two EBs in DAPI
+    for x, y in mics:
+        img = img + 0.5 * np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / 18)
+    img = np.clip(img, 0, 1)
     yy, xx = np.mgrid[:50, :50]
     boxes = []
     for x, y in ebs:
@@ -592,8 +598,9 @@ def pipeline():
         ("1  CNN1 finds candidates", "50 px window scores every position;\nhits become candidate points"),
         ("2  You review", "keep, delete or add marks,\non each EB's sharpest slice"),
         ("3  FIJIDTAcc measures", "per EB: a box around the mark, threshold\n→ mask, area, intensity, circularity, G/B/S"),
-        ("4  Ground truth for CNN2", "the EB boxes (smallStack) and their\nmasks (_BW) become U-Net training data"),
-        ("5  CNN2 (U-Net) segments", "it learns to draw the mask itself;\nchecked against FIJIDTAcc (IoU), then measures"),
+        ("4  Mitotic MIC check", "a pH3S10 signal inside the outline means a\ndividing micronucleus (two spots): B, left out"),
+        ("5  Ground truth for CNN2", "the good EBs' boxes (smallStack) and\nmasks (_BW) become U-Net training data"),
+        ("6  CNN2 (U-Net) segments", "it learns to draw the mask itself;\nchecked against FIJIDTAcc (IoU), then measures"),
     ]
     frames = []
     for k, (title, note) in enumerate(stages):
@@ -602,10 +609,10 @@ def pipeline():
         a.imshow(img, cmap="gray", vmin=0, vmax=1)
         a.axis("off")
         if k == 0:
-            for x, y in ebs + [(128, 70)]:
+            for x, y in ebs + mics + [(128, 70)]:
                 a.add_patch(Circle((x, y), 7, fill=False, ec=WARN, lw=1.5))
         elif k == 1:
-            for x, y in ebs:
+            for x, y in ebs + mics:
                 a.add_patch(Circle((x, y), 7, fill=False, ec="cyan", lw=1.5))
             a.plot([128 - 8, 128 + 8], [70 - 8, 70 + 8], color="red", lw=2)
             a.plot([128 - 8, 128 + 8], [70 + 8, 70 - 8], color="red", lw=2)
@@ -613,20 +620,27 @@ def pipeline():
             for x, y in ebs:
                 a.add_patch(Rectangle((x - 25, y - 25), 50, 50, fill=False, ec=GOOD, lw=1.6))
                 a.add_patch(Circle((x, y), 5, fill=False, ec=GOOD, lw=1.5))
+            for x, y in mics:
+                col = GOOD if k == 2 else BAD_C
+                a.add_patch(Circle((x, y), 5, fill=False, ec=col, lw=1.5))
+                if k == 3:
+                    a.add_patch(Circle((x, y), 9, fill=False, ec=BAD_C, lw=1, ls="--"))
+            if k == 3:
+                a.text(181, 84, "B: dividing MIC", color=BAD_C, fontsize=8, ha="center", va="bottom")
         for j, (t, _) in enumerate(stages):
-            fig.text(0.52, 0.86 - j * 0.07, t, fontsize=9, color=FG if j == k else "#777",
+            fig.text(0.52, 0.88 - j * 0.065, t, fontsize=9, color=FG if j == k else "#777",
                      weight="bold" if j == k else "normal")
         fig.text(0.52, 0.47, note, fontsize=9, color=FG, va="top")
-        if k >= 2:
-            for j, bx in enumerate(boxes[:4]):  # every EB in the picture
+        if k >= 2 and k != 3:
+            for j, bx in enumerate(boxes[:4]):  # every good EB in the picture
                 ax = fig.add_axes([0.52 + j * 0.118, 0.05, 0.105, 0.21])
                 ax.imshow(bx, cmap="gray", vmin=0, vmax=1)
-                if k >= 3:
-                    ax.contour(mask, levels=[0.5], colors=[GOOD if k == 3 else ACCENT], linewidths=1.5)
+                if k >= 4:
+                    ax.contour(mask, levels=[0.5], colors=[GOOD if k == 4 else ACCENT], linewidths=1.5)
                 ax.set_xticks([])
                 ax.set_yticks([])
                 if j == 0:
-                    ax.set_title({2: "EB boxes", 3: "boxes + FIJIDTAcc masks", 4: "U-Net masks"}[k], fontsize=8,
+                    ax.set_title({2: "EB boxes", 4: "boxes + FIJIDTAcc masks", 5: "U-Net masks"}[k], fontsize=8,
                                  loc="left")
         fig.suptitle("From CNN1 to CNN2: how FIJIDTAcc's measurements train the next model", fontsize=11)
         frames.append(_frame(fig))
@@ -840,7 +854,7 @@ def training():
                     sp.set_linewidth(2.5)
                 ax.set_title("EB = 1" if y[j] else "not = 0", fontsize=8, color=col)
         msg = ("Your training set: 50 px patches cut where you clicked, and where the CNN suggested something"
-               if not step else "Label 1 = EB you reviewed (FIJIDTAcc-good).  Label 0 = a suggestion you deleted.")
+               if not step else "Label 1 = EB you reviewed (FIJIDTAcc-good, not a mitotic MIC).  Label 0 = a suggestion you deleted.")
         fig.text(0.5, 0.06, msg, ha="center", fontsize=8.5, color=FG if not step else GOOD)
         fig.suptitle("Training the CNN: it learns from your examples", fontsize=11)
         frames.append(_frame(fig))

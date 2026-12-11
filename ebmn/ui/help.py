@@ -281,7 +281,7 @@ LEARN: list[tuple[str, str, str]] = [
      "Kept marks are label 1, deleted suggestions label 0. Each epoch the loss drops and accuracy rises; "
      "then the new model scores whole images."),
     ("CNN1 to FIJIDTAcc to CNN2", "pipeline.gif",
-     "CNN1 finds EBs, FIJIDTAcc measures them and saves EB boxes and masks, CNN2 learns to draw the masks."),
+     "CNN1 finds EBs, FIJIDTAcc measures them, the mitotic MIC check turns dividing micronuclei into bad selections, and the good EBs' boxes and masks teach CNN2 to draw the masks."),
     ("CNN2 (U-Net) as dots", "unet.gif",
      "Every dot is a pixel or neuron: weighted sums with ReLU going down and back up, then a sigmoid gives "
      "each pixel a probability of being EB."),
