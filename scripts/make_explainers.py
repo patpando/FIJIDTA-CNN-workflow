@@ -78,8 +78,8 @@ def fluorescence():
     yy, xx = np.mgrid[:60, :60]
     rng = np.random.default_rng(3)
     cell = 0.9 * np.exp(-(((xx - 26) / 11) ** 2 + ((yy - 30) / 9) ** 2) ** 1.5)  # macronucleus
-    cell += np.exp(-((xx - 44) ** 2 + (yy - 20) ** 2) / 6)  # EB
-    cell += 0.7 * np.exp(-((xx - 17) ** 2 + (yy - 42) ** 2) / 3)  # micronucleus
+    cell += 0.75 * np.exp(-((xx - 37) ** 2 + (yy - 22) ** 2) / 3)  # micronucleus, in the macronucleus' notch
+    cell += np.exp(-((xx - 47) ** 2 + (yy - 46) ** 2) / 6)  # EB, outside the nucleus
     cell = np.clip(cell + 0.03 * rng.standard_normal(cell.shape), 0, 1)
     real = _example_dapi()
     if real is not None:
@@ -128,12 +128,14 @@ def fluorescence():
         im.set_ylabel("camera image", fontsize=8)
         if stage >= 2 and real is not None:
             fig.text(0.28, 0.24, "your image (DAPI)", fontsize=7.5, color=BLUE)
-            fig.text(0.28, 0.18, "EB (top)", fontsize=7.5, color=BLUE)
-            fig.text(0.28, 0.12, "macronucleus (bottom)", fontsize=7.5, color=BLUE)
+            fig.text(0.28, 0.18, "1 EB (top)", fontsize=7.5, color=BLUE)
+            fig.text(0.28, 0.12, "2 macronucleus (bottom)", fontsize=7.5, color=BLUE)
         elif stage >= 2:
-            fig.text(0.28, 0.24, "macronucleus", fontsize=7.5, color=BLUE)
-            fig.text(0.28, 0.18, "EB (top right)", fontsize=7.5, color=BLUE)
-            fig.text(0.28, 0.12, "micronucleus", fontsize=7.5, color=BLUE)
+            for num, (x, y) in enumerate([(11, 17), (43, 15), (55, 53)], 1):  # numbers next to each object
+                im.text(x, y, str(num), color="white", fontsize=7, ha="center", va="center", weight="bold")
+            fig.text(0.28, 0.24, "1 macronucleus (MAC)", fontsize=7.5, color=BLUE)
+            fig.text(0.28, 0.18, "2 micronucleus (MIC)", fontsize=7.5, color=BLUE)
+            fig.text(0.28, 0.12, "3 EB", fontsize=7.5, color=BLUE)
         # light path
         lp = fig.add_axes([0.5, 0.08, 0.48, 0.8])
         lp.set_xlim(0, 1)
@@ -233,21 +235,21 @@ def magnification():
         c.text(G / 2, G * 1.06, f"each square = one {cam_um} µm camera pixel", ha="center", fontsize=7.5, va="top")
         t = fig.add_axes([0.66, 0.1, 0.33, 0.7])
         t.axis("off")
-        ok = pix <= res / 2.3
+        sharp = "very sharp" if res < 0.25 else "sharp" if res < 0.45 else "blurry"
+        enough = 2 * rad >= 10
         lines = [
-            (f"{M}x objective, NA {na:.2f} {imm}", FG, 11),
-            (f"pixel = {cam_um} µm / {M} = {pix:.3f} µm", ACCENT, 10),
-            (f"resolution ≈ 0.61·λ/NA = {res:.2f} µm", FG, 9.5),
-            (f"Nyquist: pixel ≤ resolution / 2.3 = {res / 2.3:.3f}", FG, 9),
-            ("✓ samples every detail the lens resolves" if ok else "✗ undersampled: finest detail is lost" +
-             ("\n   (enough pixels for EB area)" if 2 * rad >= 10 else "\n   (and too few pixels per EB)"), GOOD if ok else WARN, 9),
-            (f"field of view (2048 px): {2048 * pix:.0f} µm", FG, 9),
+            (f"{M}x objective, NA {na:.2f} ({imm})", FG, 11),
+            ("Magnification → pixel size", ACCENT, 10),
+            (f"   {cam_um} µm ÷ {M} = {pix:.2f} µm per pixel", ACCENT, 9),
+            ("NA (numerical aperture) → sharpness", GOOD, 10),
+            (f"   finest detail ≈ {res:.2f} µm: {sharp}", GOOD, 9),
+            ("✓ enough pixels to measure an EB" if enough else "✗ too few pixels per EB", GOOD if enough else WARN, 9.5),
         ]
         for i, (txt, col, fs) in enumerate(lines):
             t.text(0, 0.95 - i * 0.15, txt, fontsize=fs, color=col, va="top")
-        fig.text(0.5, 0.02, "Higher magnification = smaller pixels = more pixels per EB, but a smaller field of view. "
-                 "Your real NA is printed on the objective.", ha="center", fontsize=8)
-        fig.suptitle("Magnification sets the pixel size", fontsize=11.5)
+        fig.text(0.5, 0.02, "Magnification decides how big each pixel is; NA decides how sharp the picture is. "
+                 "Both are printed on the objective.", ha="center", fontsize=8.5)
+        fig.suptitle("Magnification and NA: pixel size and sharpness", fontsize=11.5)
         frames.append(_frame(fig))
     _save(frames[:-1], "magnification.gif", ms=1800, hold_last=1)
 
@@ -608,15 +610,15 @@ def pipeline():
             a.plot([128 - 8, 128 + 8], [70 + 8, 70 - 8], color="red", lw=2)
         else:
             for x, y in ebs:
-                a.add_patch(Rectangle((x - 25, y - 25), 50, 50, fill=False, ec=GOOD, lw=1))
+                a.add_patch(Rectangle((x - 25, y - 25), 50, 50, fill=False, ec=GOOD, lw=1.6))
                 a.add_patch(Circle((x, y), 5, fill=False, ec=GOOD, lw=1.5))
         for j, (t, _) in enumerate(stages):
             fig.text(0.52, 0.86 - j * 0.07, t, fontsize=9, color=FG if j == k else "#777",
                      weight="bold" if j == k else "normal")
         fig.text(0.52, 0.47, note, fontsize=9, color=FG, va="top")
         if k >= 2:
-            for j, bx in enumerate(boxes[:3]):
-                ax = fig.add_axes([0.52 + j * 0.13, 0.05, 0.11, 0.22])
+            for j, bx in enumerate(boxes[:4]):  # every EB in the picture
+                ax = fig.add_axes([0.52 + j * 0.118, 0.05, 0.105, 0.21])
                 ax.imshow(bx, cmap="gray", vmin=0, vmax=1)
                 if k >= 3:
                     ax.contour(mask, levels=[0.5], colors=[GOOD if k == 3 else ACCENT], linewidths=1.5)
@@ -627,7 +629,7 @@ def pipeline():
                                  loc="left")
         fig.suptitle("From CNN1 to CNN2: how FIJIDTAcc's measurements train the next model", fontsize=11)
         frames.append(_frame(fig))
-    _save(frames, "pipeline.gif", ms=2200, hold_last=1)
+    _save(frames, "pipeline.gif", ms=2200, hold_last=1, colors=256)
 
 
 # ------------------------------------------------------------------------------------------------ CNN
@@ -896,7 +898,7 @@ def training():
 
     # last: the trained model slides over a whole image
     img, ebs = _synthetic_cell()
-    H, S = img.shape[0], 10
+    H, S = img.shape[0], 4
     pad = np.pad(img, 25, mode="constant", constant_values=float(np.median(img)))
     cs = list(range(0, H, S))
     win = np.stack([pad[r:r + 50, c:c + 50] for r in cs for c in cs]).astype(np.float32)
@@ -911,12 +913,19 @@ def training():
         b = fig.add_axes([0.52, 0.12, 0.4, 0.74])
         b.imshow(img, cmap="gray", vmin=0, vmax=1)
         if reveal:
-            b.imshow(np.ma.masked_less(heat, 0.5), cmap="inferno", alpha=0.75, vmin=0, vmax=1, extent=(-S / 2, H - S / 2, H - S / 2, -S / 2))
+            # P(EB) for every window, drawn at the window's centre (smooth, so no squares)
+            b.imshow(np.ma.masked_less(heat, 0.5), cmap="autumn_r", alpha=0.55, vmin=0.5, vmax=1,
+                     extent=(-S / 2, cs[-1] + S / 2, cs[-1] + S / 2, -S / 2), interpolation="bilinear")
+            from scipy import ndimage as ndi
+
+            peaks = (heat == ndi.maximum_filter(heat, size=5)) & (heat >= 0.5)
+            for i, j in zip(*np.nonzero(peaks)):  # the CNN's suggestions: one per bright spot
+                b.add_patch(Circle((cs[j], cs[i]), 6, fill=False, ec=WARN, lw=1.2))
             for x, y_ in ebs:
-                b.add_patch(Circle((x, y_), 9, fill=False, ec=GOOD, lw=1.2))
+                b.add_patch(Circle((x, y_), 10, fill=False, ec=GOOD, lw=1.2, ls="--"))
         b.set_title("P(EB) at every window position" if reveal else "the trained CNN slides over it ...", fontsize=9)
         b.axis("off")
-        fig.text(0.5, 0.02, "bright = likely EB, green circles = real EBs. It misses the EB touching the macronucleus:\n"
+        fig.text(0.5, 0.02, "orange = the CNN's suggestions, dashed green = real EBs. It misses the EB touching the macronucleus:\n"
                  "review its suggestions, add examples like that one, and train again" if reveal else "",
                  ha="center", fontsize=8.5, color=GOOD if reveal else FG)
         fig.suptitle("After training: finding EBs in a new image", fontsize=11)
@@ -1394,9 +1403,126 @@ def _style3d(ax, zlabel, azim, zmax=3200):
     ax.set_zlabel(zlabel, fontsize=8, color=FG)
     ax.view_init(elev=30, azim=azim)
 
+# ------------------------------------------------------------------------------- comparing strains
+def sample_size():
+    """Two strains whose EBs differ a little, measured with more and more EBs: box-and-whisker plots
+    (Tukey whiskers) with every EB, the Mann-Whitney U test on EBs and the Wilcoxon signed-rank test on
+    paired replicates (both two-sided); then the same EBs as histograms, flat and in 3D."""
+    from mpl_toolkits.mplot3d import Axes3D  # noqa: F401
+    from scipy.stats import mannwhitneyu, wilcoxon
+
+    rng = np.random.default_rng(12)
+    per_rep = 10  # EBs per strain per replicate (WT and KO imaged side by side the same day)
+    n_rep_max = 30
+    day = rng.normal(0, 0.12, n_rep_max)  # day-to-day staining/imaging differences, shared by the pair
+    a_all = np.concatenate([rng.lognormal(np.log(2.0) + d, 0.33, per_rep) for d in day])   # WT, µm²
+    b_all = np.concatenate([rng.lognormal(np.log(2.35) + d, 0.33, per_rep) for d in day])  # KO ~17% bigger
+    cols = {"WT": ACCENT, "KO": WARN}
+    frames = []
+
+    def boxplot(ax, vals, k, col):
+        q1, med, q3 = np.percentile(vals, [25, 50, 75])
+        iqr = q3 - q1
+        lo = vals[vals >= q1 - 1.5 * iqr].min()  # Tukey whiskers: furthest EB within 1.5 IQR
+        hi = vals[vals <= q3 + 1.5 * iqr].max()
+        ax.add_patch(Rectangle((k - 0.22, q1), 0.44, q3 - q1, fc=col, alpha=0.25, ec=col, lw=1.4))
+        ax.plot([k - 0.22, k + 0.22], [med, med], color=FG, lw=2)
+        for y0, y1 in ((q1, lo), (q3, hi)):
+            ax.plot([k, k], [y0, y1], color=col, lw=1.3)
+            ax.plot([k - 0.1, k + 0.1], [y1, y1], color=col, lw=1.3)
+        out = vals[(vals < lo) | (vals > hi)]
+        ax.scatter(np.full(len(out), k), out, s=14, facecolors="none", edgecolors=col, lw=1)
+        return med
+
+    for n_rep in (1, 2, 4, 6, 10, 16, 30):
+        n = n_rep * per_rep
+        a, b = a_all[:n], b_all[:n]
+        p_mw = mannwhitneyu(a, b, alternative="two-sided").pvalue
+        ra = a.reshape(n_rep, per_rep).mean(1)
+        rb = b.reshape(n_rep, per_rep).mean(1)
+        p_w = wilcoxon(ra, rb, alternative="two-sided").pvalue if n_rep >= 2 else np.nan
+        fig = plt.figure(figsize=(7.2, 3.6))
+        ax = fig.add_axes([0.08, 0.15, 0.46, 0.68])
+        for k, (vals, name) in enumerate(((a, "WT"), (b, "KO"))):
+            x = k + 0.38 + rng.uniform(-0.08, 0.08, len(vals))
+            ax.scatter(x, vals, s=max(3, 30 / np.sqrt(n)), color=cols[name], alpha=0.5, lw=0)
+            med = boxplot(ax, vals, k, cols[name])
+            ax.text(k - 0.26, med, f"{med:.2f}", fontsize=7.5, va="center", ha="right", color=FG)
+        ax.set_xticks([0, 1])
+        ax.set_xticklabels(["WT", "KO"])
+        ax.set_xlim(-0.6, 1.6)
+        ax.set_ylim(0, 6)
+        ax.set_ylabel("EB area (µm²)")
+        ax.set_title(f"{n} EBs per strain ({n_rep} replicate{'s' if n_rep > 1 else ''})", fontsize=10)
+        t = fig.add_axes([0.58, 0.1, 0.41, 0.75])
+        t.axis("off")
+        lines = [("box = middle half, line = median,", FG, 8),
+                 ("whiskers = furthest EB within 1.5×box,", FG, 8),
+                 ("circles = outliers, dots = every EB", FG, 8),
+                 ("Mann-Whitney U, two-sided (EBs):", FG, 8.5),
+                 (f"   p = {p_mw:.2g}", GOOD if p_mw < 0.05 else WARN, 10.5),
+                 ("Wilcoxon signed-rank, two-sided", FG, 8.5),
+                 ("(paired replicate means, same day):", FG, 8.5),
+                 ("   needs 2+ pairs" if np.isnan(p_w) else f"   p = {p_w:.2g}"
+                  + ("  (6+ pairs to reach 0.05)" if n_rep < 6 else ""), GOOD if p_w < 0.05 else WARN, 10)]
+        for i, (txt, col, fs) in enumerate(lines):
+            t.text(0, 0.97 - i * 0.115, txt, fontsize=fs, color=col, va="top")
+        fig.text(0.5, 0.02, "Same true difference in every frame (KO EBs ~17% bigger); only the number of EBs and "
+                 "replicates grows.", ha="center", fontsize=8.5)
+        fig.suptitle("Comparing strains: why you need many EBs", fontsize=11.5)
+        frames.append(_frame(fig))
+
+    # the same 300 + 300 EBs as histograms: the box plot is a summary of this shape
+    bins = np.linspace(0, 6, 25)
+    ha, _ = np.histogram(a_all, bins)
+    hb, _ = np.histogram(b_all, bins)
+    for grow in (0.35, 0.7, 1.0):
+        fig = plt.figure(figsize=(7.2, 3.6))
+        ax = fig.add_axes([0.08, 0.15, 0.6, 0.68])
+        w = np.diff(bins)
+        for k, (h, name) in enumerate(((ha, "WT"), (hb, "KO"))):
+            ax.barh(bins[:-1], h / h.max() * 0.45 * grow, height=w * 0.9, left=k, align="edge",
+                    color=cols[name], alpha=0.75)
+            boxplot(ax, a_all if k == 0 else b_all, k - 0.12, cols[name])
+        ax.set_xticks([0, 1])
+        ax.set_xticklabels(["WT", "KO"])
+        ax.set_xlim(-0.5, 1.6)
+        ax.set_ylim(0, 6)
+        ax.set_ylabel("EB area (µm²)")
+        ax.set_title("each box plot next to its histogram (300 EBs per strain)", fontsize=10)
+        fig.text(0.71, 0.6, "the histogram shows the\nwhole shape: most EBs\nnear the median, a tail\nof big ones",
+                 fontsize=8.5, color=FG, va="top")
+        fig.suptitle("Comparing strains: box plot → histogram", fontsize=11.5)
+        frames.append(_frame(fig))
+    centers = (bins[:-1] + bins[1:]) / 2
+    for azim in (-70, -55, -40, -25):
+        fig = plt.figure(figsize=(7.2, 3.6))
+        ax = fig.add_axes([0.0, 0.0, 0.75, 0.92], projection="3d")
+        for k, (h, name) in enumerate(((ha, "WT"), (hb, "KO"))):
+            ax.bar3d(centers - 0.1, np.full(len(h), k) - 0.2, np.zeros(len(h)), 0.2, 0.4, h,
+                     color=cols[name], alpha=0.85, shade=True)
+        ax.set_xlabel("EB area (µm²)", fontsize=8)
+        ax.set_yticks([0, 1])
+        ax.set_yticklabels(["WT", "KO"])
+        ax.set_zlabel("EBs", fontsize=8)
+        ax.view_init(elev=24, azim=azim)
+        _style3d_simple(ax)
+        fig.text(0.74, 0.55, "KO's mountain sits a\nlittle to the right:\nbigger EBs on average", fontsize=8.5,
+                 color=FG, va="top")
+        fig.suptitle("Comparing strains: the histograms in 3D", fontsize=11.5)
+        frames.append(_frame(fig))
+    _save(frames, "sample_size.gif", ms=1500, hold_last=3, colors=128)
+
+
+def _style3d_simple(ax):
+    for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
+        axis.set_pane_color((0.15, 0.16, 0.19, 1.0))
+        axis.label.set_color(FG)
+    ax.tick_params(colors=FG, labelsize=7)
+
 
 if __name__ == "__main__":
     which = sys.argv[1:] or ["fluorescence", "magnification", "pixel_size", "numerical_aperture", "circularity", "filters", "pipeline", "cnn", "slices",
-                             "psf", "training", "unet", "threshold_3d", "dta", "zstack_3d", "watershed_3d"]
+                             "psf", "training", "unet", "threshold_3d", "dta", "zstack_3d", "watershed_3d", "sample_size"]
     for name in which:
         globals()[name]()

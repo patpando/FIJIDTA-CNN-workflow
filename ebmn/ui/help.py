@@ -233,9 +233,9 @@ LEARN: list[tuple[str, str, str]] = [
     ("Fluorescence and DAPI", "fluorescence.gif",
      "DAPI sits in AT-rich DNA, absorbs UV (~358 nm) and emits blue (~461 nm); a dichroic mirror and filters "
      "send only that blue light to the camera, so DNA glows on a dark background."),
-    ("Magnification sets the pixel size", "magnification.gif",
-     "pixel size = camera pixel / magnification. More magnification: more pixels per EB, smaller field of view. "
-     "Nyquist: pixels about 2.3x smaller than the resolution keep every detail."),
+    ("Magnification and NA: pixel size and sharpness", "magnification.gif",
+     "Magnification decides how big each pixel is (camera pixel ÷ magnification, e.g. 6.5 µm ÷ 40 = 0.16 µm); "
+     "NA decides how sharp the picture is. Both are printed on the objective."),
     ("Pixel size and area", "pixel_size.gif",
      "Area is counted in pixels and converted with the pixel size squared, so a wrong pixel size scales every area."),
     ("Numerical aperture", "numerical_aperture.gif",
@@ -273,7 +273,11 @@ LEARN: list[tuple[str, str, str]] = [
      "CNN1 finds EBs, FIJIDTAcc measures them and saves EB boxes and masks, CNN2 learns to draw the masks."),
     ("CNN2 (U-Net) as dots", "unet.gif",
      "Every dot is a pixel or neuron: weighted sums with ReLU going down and back up, then a sigmoid gives "
-     "each pixel a probability of being EB."),
+     "each pixel a probability of being EB."),    ("Comparing strains: why many EBs", "sample_size.gif",
+     "Two strains whose EBs differ a little, as box-and-whisker plots (whiskers: furthest EB within 1.5× the box). "
+     "With few EBs neither the Mann-Whitney U test (EBs) nor the Wilcoxon signed-rank test (paired replicates), both "
+     "two-sided, can tell them apart; with many EBs from several replicates they can. Then the same EBs as "
+     "histograms, flat and in 3D."),
 ]
 
 
