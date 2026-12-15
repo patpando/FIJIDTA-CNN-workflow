@@ -244,6 +244,10 @@ LEARN: list[tuple[str, str, str]] = [
     ("Fluorescence and DAPI", "fluorescence.gif",
      "DAPI sits in AT-rich DNA, absorbs UV (~358 nm) and emits blue (~461 nm); a dichroic mirror and filters "
      "send only that blue light to the camera, so DNA glows on a dark background."),
+    ("DAPI vs antibody staining", "dyes_antibodies.gif",
+     "DAPI is a small dye that binds DNA itself, so every bit of DNA glows. An antibody stain finds one target "
+     "(e.g. pH3S10 on mitotic chromosomes): the primary antibody binds it, secondary antibodies carrying "
+     "fluorophores bind the primary and amplify the signal. Both intensities are in a.u.; only DAPI's follows DNA amount."),
     ("Magnification and NA: pixel size and sharpness", "magnification.gif",
      "Magnification decides how big each pixel is (camera pixel ÷ magnification, e.g. 6.5 µm ÷ 40 = 0.16 µm); "
      "NA decides how sharp the picture is. Both are printed on the objective."),

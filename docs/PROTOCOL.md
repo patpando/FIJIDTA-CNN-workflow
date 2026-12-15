@@ -250,9 +250,9 @@ by side, are in [Macro and Python side by side](MACRO_VS_PYTHON.md) and
 
 ## Learn: how it works
 
-Eighteen short animations explain the ideas behind each step. In the app, click
+Nineteen short animations explain the ideas behind each step. In the app, click
 **Learn: how it works (animations)…** at the top of the panel (◀ Previous / Next ▶ to page
-through), or the ⓘ next to any setting. All eighteen are also in the
+through), or the ⓘ next to any setting. All nineteen are also in the
 [README's Learn section](../README.md#learn-how-it-works).
 
 1. **Fluorescence and DAPI:** DAPI sits in AT-rich DNA, absorbs UV (~358 nm) and emits blue
@@ -285,8 +285,20 @@ through), or the ⓘ next to any setting. All eighteen are also in the
 18. **Mitotic micronucleus check:** three DAPI spots outside the macronucleus look alike: one EB and a
     micronucleus dividing in two. α-pH3S10 lights up both halves, so they become bad selections and only
     the EB counts.
+19. **DAPI vs antibody staining:** DAPI binds DNA itself, so every bit of DNA glows. An antibody stain
+    finds one target (for example pH3S10): the primary antibody binds it, and secondary antibodies
+    carrying fluorophores bind the primary and amplify the signal. Only DAPI's intensity follows the
+    amount of DNA.
 
 ## Tips
+
+- **Intensity bars:** every picture the app makes from your images has an intensity bar labelled
+  *Intensity (a.u.)* next to it, and a µm scale bar. The bar shows the display range: its bottom
+  number is drawn black, its top number full brightness, and brighter pixels look the same as the
+  top. The numbers are the camera's raw grey values. Fluorescence intensity is in arbitrary units
+  because it depends on exposure, gain, lamp and staining, so compare it only between images taken
+  and stained the same way. Pictures whose channels are stretched separately have one bar per
+  channel.
 
 - **Small screen:** the panel scrolls; drag its left edge to make it wider. If napari's own slider
   is hidden, use the Slice slider in the *View* box.

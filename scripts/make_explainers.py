@@ -1504,6 +1504,136 @@ def mic_check():
     _save(frames, "mic_check.gif", ms=900, hold_last=3, colors=128)
 
 
+# ------------------------------------------------------------------- DAPI vs antibody staining
+def _antibody(ax, x, y, ang, size, color, fluor=None, lw=2.4):
+    """A Y-shaped antibody whose two arms (the binding ends) point along ``ang`` (degrees) from (x, y), the
+    tip it binds with; ``fluor``: colour of the fluorophores it carries (stars), or None."""
+    a = np.radians(ang)
+    fork = (x - 0.45 * size * np.cos(a), y - 0.45 * size * np.sin(a))  # where the arms meet
+    for d in (-32, 32):
+        b = a + np.radians(d)
+        ax.plot([fork[0], fork[0] + 0.5 * size * np.cos(b)], [fork[1], fork[1] + 0.5 * size * np.sin(b)],
+                color=color, lw=lw, solid_capstyle="round")
+    end = (fork[0] - 0.55 * size * np.cos(a), fork[1] - 0.55 * size * np.sin(a))
+    ax.plot([fork[0], end[0]], [fork[1], end[1]], color=color, lw=lw, solid_capstyle="round")
+    if fluor:
+        for t in (0.35, 0.8):
+            ax.plot(fork[0] - t * 0.55 * size * np.cos(a), fork[1] - t * 0.55 * size * np.sin(a), marker="*",
+                    ms=11, color=fluor, mec="white", mew=0.4)
+    return end
+
+
+def dyes_antibodies():
+    """DAPI is a small dye that binds DNA itself; an antibody stain finds one protein (here the mitosis mark
+    pH3S10) with a primary antibody, and fluorophore-carrying secondary antibodies make it visible. Made-up
+    cell; both channels in intensity (a.u.) with their own bars."""
+    CYAN, RED = "#3fd8ff", "#ff5a4f"
+    # made-up cell: a macronucleus, an EB and a mitotic micronucleus (the only thing pH3S10 marks)
+    rng = np.random.default_rng(4)
+    yy, xx = np.mgrid[:90, :90].astype(float)
+    g = lambda x, y, w: np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / w)  # noqa: E731
+    mac = np.exp(-(((xx - 38) / 20) ** 2 + ((yy - 45) / 15) ** 2) ** 1.5)
+    dapi = 150 + 2200 * mac + 2600 * g(72, 70, 10) + 2400 * (g(70, 22, 9) + g(73, 32, 9))
+    dapi = rng.poisson(dapi).astype(float)
+    ab = 300 + 250 * mac + 3200 * (g(70, 22, 12) + g(73, 32, 12))  # nonspecific background + the dividing MIC
+    ab = rng.poisson(ab).astype(float)
+    dr, ar = (float(np.percentile(dapi, 0.5)), float(np.percentile(dapi, 99.8))), \
+        (float(np.percentile(ab, 0.5)), float(np.percentile(ab, 99.8)))
+
+    def helix(ax, x0, x1, y, amp=0.6, color="#9aa4b5"):
+        t = np.linspace(x0, x1, 300)
+        ax.plot(t, y + amp * np.sin(t * 1.6), color=color, lw=2)
+        ax.plot(t, y + amp * np.sin(t * 1.6 + np.pi), color=color, lw=2)
+        for xt in np.arange(x0 + 0.2, x1, 0.5):
+            ax.plot([xt, xt], [y + amp * np.sin(xt * 1.6), y + amp * np.sin(xt * 1.6 + np.pi)], color="#555c6a", lw=0.8)
+
+    stages = [
+        ("DAPI: a small dye that binds DNA itself",
+         "DAPI (0.35 kDa) slips into the minor groove of AT-rich DNA and only then glows brightly\n"
+         "(UV in, ~358 nm; blue out, ~461 nm). One step, no antibody: every bit of DNA lights up,\n"
+         "so the MAC, MICs and EBs all show, roughly in proportion to how much DNA they hold."),
+        ("Antibodies, step 1: the primary antibody finds one target",
+         "An antibody (IgG, ~150 kDa, ~10 nm) recognises one epitope, e.g. histone H3 phosphorylated on\n"
+         "serine 10 (pH3S10), which is only on condensed mitotic chromosomes. The primary antibody\n"
+         "(e.g. made in rabbit) usually carries no dye. Cells must be fixed and permeabilised first."),
+        ("Antibodies, step 2: secondary antibodies carry the fluorophores",
+         "Secondary antibodies (e.g. goat anti-rabbit) bind the primary's stem; each carries several\n"
+         "fluorophores (e.g. Alexa Fluor 568: ~578 nm in, ~603 nm out). Several secondaries per primary\n"
+         "amplify the signal (indirect immunofluorescence). A dye on the primary itself = direct, dimmer."),
+        ("Two different questions, two different intensities",
+         "DAPI intensity ~ amount of DNA (what FIJIDTAcc measures). Antibody intensity ~ amount of target,\n"
+         "but also antibody dilution, amplification and unspecific background, so it is in a.u. that compare\n"
+         "only between samples stained and imaged together. Bars show each channel's own display range."),
+    ]
+    frames = []
+    for k, (title, note) in enumerate(stages):
+        for step in range(3):
+            fig = plt.figure(figsize=(7.2, 4.1))
+            ax = fig.add_axes([0.02, 0.3, 0.47, 0.58])
+            ax.set_xlim(0, 10)
+            ax.set_ylim(0, 6)
+            ax.set_aspect("equal")
+            ax.axis("off")
+            if k == 0:
+                helix(ax, 0.5, 9.5, 3)
+                ax.text(0.5, 4.3, "DNA", color="#9aa4b5", fontsize=9)
+                for i, x in enumerate(np.arange(1.2, 9.3, 1.3)[:2 + 3 * step]):
+                    ax.plot(x, 3 + 0.25 * np.sin(x * 3), "o", ms=7, color=CYAN, mec="white", mew=0.5)
+                ax.text(5, 0.9, "DAPI in the minor groove (blue dots)", color=CYAN, ha="center", fontsize=9)
+            else:
+                # chromatin: nucleosomes with histone H3 tails; the target is the phospho-mark
+                helix(ax, 0.3, 9.7, 1.0, amp=0.35)
+                for x in (2.0, 5.0, 8.0):
+                    ax.add_patch(Circle((x, 1.0), 0.75, color="#6b7385", zorder=3))
+                    ax.plot([x, x], [1.75, 2.35], color="#cfd5df", lw=1.5, zorder=3)
+                    ax.plot(x, 2.45, "o", ms=6, color="#ffd84a", zorder=4)
+                ax.text(9.9, 2.4, "pH3S10\n(target)", color="#ffd84a", fontsize=7.5, ha="right", va="bottom")
+                ax.text(0.3, 0.0, "nucleosomes (histones + DNA)", color="#aaa", fontsize=7.5)
+                n_prim = 3 if (k > 1 or step >= 1) else 1
+                tops = []
+                for x in (2.0, 5.0, 8.0)[:n_prim]:
+                    tops.append(_antibody(ax, x, 2.55, -90, 1.6, "#d9d9d9"))
+                if k == 1:
+                    ax.text(5, 5.5, "primary antibody (no dye)", color="#d9d9d9", ha="center", fontsize=9)
+                if k >= 2:
+                    n_sec = {0: 1, 1: 2, 2: 3}[step] if k == 2 else 3
+                    for (tx, ty) in tops:  # secondaries bind the primary's stem: top, left, right
+                        my = ty - 0.35
+                        for (sx, sy, ang) in ((tx, ty + 0.05, -90), (tx - 0.08, my, 0), (tx + 0.08, my, 180))[:n_sec]:
+                            _antibody(ax, sx, sy, ang, 1.0, "#b57bff", fluor=RED, lw=1.6)
+                    ax.text(5, 5.6, "secondary antibodies with fluorophores (stars)", color="#b57bff", ha="center",
+                            fontsize=9)
+            # right: what the camera records, each channel with its own intensity bar
+            show_dapi = True
+            show_ab = k >= 2 and (k == 3 or step >= 1)
+            for j, (img, rr, name, col, on) in enumerate(((dapi, dr, "DAPI", "cyan", show_dapi),
+                                                          (ab, ar, "anti-pH3S10 + secondary", (1, 0.35, 0.3),
+                                                           show_ab))):
+                im = fig.add_axes([0.53 + j * 0.235, 0.36, 0.2, 0.5])
+                im.set_xticks([])
+                im.set_yticks([])
+                if not on:
+                    im.set_facecolor("#1d2026")
+                    im.text(0.5, 0.5, "not stained yet", color="#666", ha="center", va="center",
+                            transform=im.transAxes, fontsize=8)
+                    continue
+                cm = tint_cmap(col)
+                im.imshow(img, cmap=cm, vmin=rr[0], vmax=rr[1])
+                im.set_title(name, fontsize=8, color=CYAN if j == 0 else RED)
+                intensity_bar(im, *rr, cm, horizontal=True, fontsize=6)
+                scale_bar(im, 2, 0.17, fontsize=6)
+                if k == 3:
+                    for x, y, lab in ((72, 70, "EB"), (71, 27, "MIC")):
+                        im.add_patch(Circle((x, y), 9, fill=False, ec="white", lw=0.8, ls="--"))
+                        im.text(x - 12, y, lab, color="white", fontsize=6.5, ha="right", va="center")
+            fig.text(0.02, 0.2, note, fontsize=7.6, va="top", color=FG, linespacing=1.45)
+            fig.suptitle(title, fontsize=11)
+            fig.text(0.98, 0.015, "made-up cell", fontsize=6.5, color="#888", ha="right")
+            frames.append(_frame(fig))
+        frames += [frames[-1]] * 3
+    _save(frames, "dyes_antibodies.gif", ms=900, hold_last=4, colors=128)
+
+
 # ------------------------------------------------------------------------------- comparing strains
 def sample_size():
     """Two strains whose EBs differ a little, measured with more and more EBs: box-and-whisker plots
@@ -1624,6 +1754,6 @@ def _style3d_simple(ax):
 
 if __name__ == "__main__":
     which = sys.argv[1:] or ["fluorescence", "magnification", "pixel_size", "numerical_aperture", "circularity", "filters", "pipeline", "cnn", "slices",
-                             "psf", "training", "unet", "threshold_3d", "dta", "zstack_3d", "watershed_3d", "sample_size", "mic_check"]
+                             "psf", "training", "unet", "threshold_3d", "dta", "zstack_3d", "watershed_3d", "sample_size", "mic_check", "dyes_antibodies"]
     for name in which:
         globals()[name]()
