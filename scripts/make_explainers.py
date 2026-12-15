@@ -23,6 +23,9 @@ from matplotlib.patches import Circle, Polygon, Rectangle  # noqa: E402
 from PIL import Image  # noqa: E402
 from scipy.special import j1  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from ebmn.explain import INTENSITY, intensity_bar, scale_bar, tint_cmap  # noqa: E402
+
 # EBMN_EXPLAINERS_OUT: write somewhere else, e.g. when EBMN_EXAMPLE puts a real image in (those GIFs hold
 # microscopy data and must not be committed into ebmn/ui/explainers).
 OUT = Path(os.environ.get("EBMN_EXPLAINERS_OUT") or Path(__file__).resolve().parent.parent / "ebmn" / "ui" / "explainers")
@@ -364,7 +367,7 @@ def numerical_aperture():
         ax.text(0, -0.48, f"NA = n · sin θ = {n_med:.3g} × sin {np.degrees(th_med):.0f}° = {na:.2f}     "
                 f"light caught: {100 * collected:.0f}%", ha="center", fontsize=9, color=FG)
         # --- two points d apart
-        im = fig.add_axes([0.52, 0.42, 0.22, 0.42])
+        im = fig.add_axes([0.52, 0.5, 0.22, 0.36])
         I2 = airy(np.hypot(xx - d / 2, yy), na) + airy(np.hypot(xx + d / 2, yy), na)
         im.imshow(I2 / I2.max(), extent=(-0.8, 0.8, -0.8, 0.8), cmap="Blues_r", vmin=0, vmax=1)
         im.plot([-d / 2, d / 2], [0.62, 0.62], color=WARN, lw=2)
@@ -372,14 +375,16 @@ def numerical_aperture():
         im.set_xticks([])
         im.set_yticks([])
         im.set_title("two points, as imaged", fontsize=8.5)
-        ad = fig.add_axes([0.77, 0.42, 0.22, 0.42])
+        intensity_bar(im, 0, 1, "Blues_r", horizontal=True, fontsize=6, label="relative intensity")
+        ad = fig.add_axes([0.77, 0.5, 0.22, 0.36])
         I1 = airy(np.hypot(xx, yy), na)
         ad.imshow(I1 ** 0.5, extent=(-0.8, 0.8, -0.8, 0.8), cmap="Blues_r", vmin=0, vmax=1)
         ad.add_patch(Circle((0, 0), res, fill=False, ec=WARN, lw=1.2, ls="--"))
         ad.set_xticks([])
         ad.set_yticks([])
         ad.set_title(f"one point: Airy disk r = {res:.2f} µm", fontsize=8.5)
-        pr = fig.add_axes([0.55, 0.12, 0.42, 0.2])
+        intensity_bar(ad, 0, 1, "Blues_r", horizontal=True, fontsize=6, label="relative intensity", gamma=0.5)
+        pr = fig.add_axes([0.55, 0.1, 0.42, 0.17])
         prof = airy(np.abs(xs - d / 2), na) + airy(np.abs(xs + d / 2), na)
         prof /= prof.max()
         dip = 1 - prof[len(xs) // 2] / prof.max()
@@ -562,11 +567,12 @@ def filters():
         a.imshow(im, cmap="gray", vmin=0, vmax=255)
         a.axhline(row, color=ACCENT, lw=0.8, ls="--")
         a.axis("off")
+        intensity_bar(a, 0, 255, horizontal=True, fontsize=6.5, label="Intensity (a.u., 8-bit after filtering)")
         a.set_title(name, fontsize=10)
         b.plot(im[row].astype(float), color=ACCENT)
         b.set_ylim(0, 260)
         b.set_xlabel("x (px) along the dashed line")
-        b.set_ylabel("value")
+        b.set_ylabel(INTENSITY)
         b.axvline(104, color=GOOD, lw=0.8, ls=":")
         b.text(106, 240, "EB", color=GOOD, fontsize=8)
         b.text(35, 240, "macronucleus", color=FG, fontsize=8)
@@ -744,6 +750,8 @@ def slices():
         a.set_title("side view (x-z) of two EBs", fontsize=9)
         b.imshow(vol[k], cmap="gray", vmin=0, vmax=1.1)
         b.axis("off")
+        intensity_bar(b, 0, 1.1, fontsize=7)
+        scale_bar(b, 2, 0.17, fontsize=7)
         sharp = {6: "left EB sharpest: mark it on this slice", 9: "right EB sharpest: mark it on this slice"}
         b.set_title(f"slice {k + 1} of {vol.shape[0]}  (z = {k * dz:.1f} µm)", fontsize=9)
         if k in sharp:
@@ -757,7 +765,6 @@ def slices():
 # -------------------------------------------------------------------------------------------------- PSF
 def psf():
     """The point spread function (calculated with ebmn.psf, NA 1.3 oil, DAPI), and what deconvolution does."""
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     from ebmn.psf import richardson_lucy, widefield_psf
 
     px, dz = 0.1, 0.2
@@ -774,6 +781,8 @@ def psf():
         a.set_title("one point, side view (x-z): an hourglass", fontsize=9)
         b.imshow((hz[k] / hz[k].max()) ** 0.6, cmap="inferno", vmin=0, vmax=1)
         b.axis("off")
+        intensity_bar(b, 0, 1, "inferno", fontsize=7, label="relative intensity (this plane)", gamma=0.6)
+        scale_bar(b, 1, px, fontsize=7)
         b.set_title(f"x-y at {(k - c) * dz:+.1f} µm from focus ({100 * hz[k].max():.0f}% as bright)", fontsize=9)
         fig.suptitle("PSF: how the microscope spreads one point of light (widefield, NA 1.3)", fontsize=11)
         fig.tight_layout()
@@ -790,12 +799,15 @@ def psf():
     for title, vol in (("true EBs (sharp)", truth), ("recorded = true blurred by the PSF", blurred),
                        ("deconvolved (Richardson-Lucy, 30 iterations)", decon)):
         fig, (a, b) = plt.subplots(1, 2, figsize=(7.2, 3.6))
-        a.imshow(vol[:, 24, :], cmap="inferno", aspect=dz / px, origin="lower")
+        top = float(vol.max())  # one range for both views, so the bar reads for both
+        a.imshow(vol[:, 24, :], cmap="inferno", aspect=dz / px, origin="lower", vmin=0, vmax=top)
         a.set_title("side view (x-z)", fontsize=9)
         a.axis("off")
-        b.imshow(vol[15], cmap="inferno")
+        b.imshow(vol[15], cmap="inferno", vmin=0, vmax=top)
         b.set_title("x-y at focus", fontsize=9)
         b.axis("off")
+        intensity_bar(b, 0, top, "inferno", fontsize=7)
+        scale_bar(b, 1, px, fontsize=7)
         fig.suptitle(title, fontsize=11)
         fig.tight_layout()
         frames += [_frame(fig)] * 4
@@ -1148,10 +1160,11 @@ def threshold_3d():
         ax.tick_params(colors=FG, labelsize=7)
         for a_ in (ax.xaxis, ax.yaxis, ax.zaxis):
             a_.set_pane_color((0.15, 0.16, 0.19, 1))
-        ax.set_zlabel("intensity", fontsize=8, color=FG)
+        ax.set_zlabel(INTENSITY, fontsize=8, color=FG)
         ax.view_init(elev=28, azim=-75 + 1.6 * k)
-        b = fig.add_axes([0.6, 0.2, 0.36, 0.64])
+        b = fig.add_axes([0.57, 0.2, 0.34, 0.64])
         b.imshow(img, cmap=FIRE, vmin=0, vmax=3000)
+        intensity_bar(b, 0, 3000, FIRE, fontsize=7)
         b.contour(m, levels=[0.5], colors=["white"], linewidths=1.3)
         b.add_patch(Rectangle((n - 13, n - 4), 1 / PX, 1.2, color="white"))
         b.text(n - 13 + 0.5 / PX, n - 5, "1 µm", color="white", fontsize=7, ha="center")
@@ -1182,6 +1195,8 @@ def dta():
         a = fig.add_axes([0.02, 0.1, 0.4, 0.75])
         a.imshow(img, cmap="gray", vmin=0, vmax=3000)
         a.axis("off")
+        intensity_bar(a, 0, 3000, fontsize=7)
+        scale_bar(a, 1, PX, fontsize=7)
         done = lines[:min(k + 1, len(lines))]
         for j, ln in enumerate(done):
             cur = j == k
@@ -1194,8 +1209,8 @@ def dta():
                        mec="white", mew=0.6)
         a.plot(c - 0.5, c - 0.5, "+", color="white", ms=10, mew=1.5)
         a.set_title("EB box (8.5 µm), lines 0.85 µm wide", fontsize=9)
-        p = fig.add_axes([0.5, 0.2, 0.3, 0.6])
-        t = fig.add_axes([0.83, 0.2, 0.16, 0.6])
+        p = fig.add_axes([0.62, 0.2, 0.205, 0.6])
+        t = fig.add_axes([0.84, 0.2, 0.15, 0.6])
         t.axis("off")
         if k < len(lines):
             ln = lines[k]
@@ -1222,7 +1237,7 @@ def dta():
         p.set_xlim(0, 4.3)
         p.set_ylim(0, 3200)
         p.set_xlabel("distance from centre (µm)", fontsize=8)
-        p.set_ylabel("intensity", fontsize=8)
+        p.set_ylabel(INTENSITY, fontsize=8)
         p.tick_params(labelsize=7)
         rows = [f"{j + 1}   {ln['intensity']:5.0f}" for j, ln in enumerate(done)]
         t.text(0, 1, "line  intensity\n" + "\n".join(rows) + (f"\n\nmean  {t_dta:5.0f}" if k >= len(lines) else ""),
@@ -1267,7 +1282,7 @@ def zstack_3d():
             tr = (matplotlib.transforms.Affine2D().scale(1.0, 0.4).skew_deg(40, 0).translate(z * 1.2, z * 8)
                   + ax.transData)
             on = z == hz
-            ax.imshow(vol[z][cs, cs][::-1], cmap=FIRE, vmin=0, vmax=2400, origin="lower", transform=tr,
+            ax.imshow(vol[z][cs, cs][::-1], cmap=FIRE, vmin=0, vmax=3000, origin="lower", transform=tr,
                       extent=(0, 30, 0, 30), alpha=1.0 if on or z <= hz else 0.85)
             ax.add_patch(Rectangle((0, 0), 30, 30, transform=tr, fill=False, lw=2 if on else 0.6,
                                    ec=(GOOD if k == Z else "white") if on else "#666"))
@@ -1278,6 +1293,8 @@ def zstack_3d():
         b.imshow(vol[z], cmap=FIRE, vmin=0, vmax=3000)
         b.contour(stats[z][2], levels=[0.5], colors=["white"], linewidths=1.2)
         b.axis("off")
+        intensity_bar(b, 0, 3000, FIRE, horizontal=True, fontsize=6.5)
+        scale_bar(b, 2, PX, fontsize=6.5)
         b.set_title(f"slice {z + 1}", fontsize=9, color=GOOD if k == Z else FG)
         t = fig.add_axes([0.77, 0.12, 0.22, 0.75])
         t.axis("off")
@@ -1364,8 +1381,9 @@ def watershed_3d():
         ax.plot_surface(xx, yy, img, cmap=FIRE, vmin=0, vmax=3000, linewidth=0, antialiased=False)
         ax.plot_surface(xx, yy, np.full_like(img, T), color=ACCENT, alpha=0.25, linewidth=0)
         _style3d(ax, "intensity", azim=-70 + 6 * k)
-        b = fig.add_axes([0.6, 0.2, 0.36, 0.64])
+        b = fig.add_axes([0.57, 0.2, 0.34, 0.64])
         b.imshow(img, cmap=FIRE, vmin=0, vmax=3000)
+        intensity_bar(b, 0, 3000, FIRE, fontsize=7)
         b.contour(mask, levels=[0.5], colors=["white"], linewidths=1.3)
         b.text(40, 20, "EB", color="white", fontsize=9, ha="center")
         b.text(23, 19, "MIC", color="white", fontsize=9, ha="center")
@@ -1454,10 +1472,13 @@ def mic_check():
         for k in range(2 if extra != "verdict" else 3):
             fig = plt.figure(figsize=(7.2, 3.6))
             for i, (img, name) in enumerate(panels):
-                ax = fig.add_axes([0.04 + i * 0.33, 0.19, 0.3, 0.6])
+                ax = fig.add_axes([0.04 + i * 0.33, 0.28, 0.3, 0.52])
                 ax.imshow(img)
                 ax.set_title(name, fontsize=9)
                 ax.axis("off")
+                if name in ("DAPI", "pH3S10"):  # made-up channels, each shown 0 to 1
+                    intensity_bar(ax, 0, 1, tint_cmap("cyan" if name == "DAPI" else (1, 0.25, 0.25)),
+                                  horizontal=True, fontsize=6.5)
                 for n, (x, y, kind) in enumerate(spots, 1):
                     col = FG if extra != "verdict" else (GOOD if kind == "EB" else BAD_C)
                     ax.add_patch(Circle((x, y), 5, fill=False, ec=col, lw=1.4))

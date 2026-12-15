@@ -243,7 +243,7 @@ def _fmt(v: float, span: float) -> str:
 
 
 def intensity_bar(where, vmin: float, vmax: float, cmap="gray", label: str = INTENSITY, fontsize: float = 6.5,
-                  color: str = FG, rect=None, horizontal: bool = False, ticks: int = 3):
+                  color: str = FG, rect=None, horizontal: bool = False, ticks: int = 3, gamma: float = 1.0):
     """An intensity (calibration) bar showing an image's display range: ``vmin`` is drawn black and
     ``vmax`` full brightness; pixels above ``vmax`` are clipped to full brightness. For raw camera images
     the numbers are the camera's grey values (counts); fluorescence intensity is in arbitrary units (a.u.)
@@ -251,7 +251,8 @@ def intensity_bar(where, vmin: float, vmax: float, cmap="gray", label: str = INT
     with the same settings.
 
     ``where``: an image's axes (the bar goes just to its right, or below it with ``horizontal``), or a
-    figure together with ``rect`` (figure fractions). Returns the bar's axes.
+    figure together with ``rect`` (figure fractions). ``gamma``: the image was shown as
+    ((value - vmin) / (vmax - vmin)) ** gamma, so the ticks sit where those values appear. Returns the bar's axes.
     """
     if rect is not None:
         cax = where.add_axes(rect)
@@ -261,20 +262,20 @@ def intensity_bar(where, vmin: float, vmax: float, cmap="gray", label: str = INT
     vmin, vmax = float(vmin), float(vmax)
     if not vmax > vmin:
         vmax = vmin + 1
-    grad = np.linspace(0, 1, 256)
-    vals = np.linspace(vmin, vmax, ticks)
-    labels = [_fmt(v, vmax - vmin) for v in vals]
+    grad = np.linspace(0, 1, 256)  # displayed brightness
+    pos = np.linspace(0, 1, ticks)
+    labels = [_fmt(vmin + (vmax - vmin) * b ** (1 / gamma), vmax - vmin) for b in pos]
     if horizontal:
-        cax.imshow(grad[None, :], cmap=cmap, aspect="auto", extent=(vmin, vmax, 0, 1))
+        cax.imshow(grad[None, :], cmap=cmap, aspect="auto", extent=(0, 1, 0, 1))
         cax.set_yticks([])
-        cax.set_xticks(vals, labels, fontsize=fontsize, color=color)
+        cax.set_xticks(pos, labels, fontsize=fontsize, color=color)
         cax.set_xlabel(label, fontsize=fontsize, color=color, labelpad=1)
     else:
-        cax.imshow(grad[::-1, None], cmap=cmap, aspect="auto", extent=(0, 1, vmin, vmax))
+        cax.imshow(grad[::-1, None], cmap=cmap, aspect="auto", extent=(0, 1, 0, 1))
         cax.set_xticks([])
         cax.yaxis.tick_right()
         cax.yaxis.set_label_position("right")
-        cax.set_yticks(vals, labels, fontsize=fontsize, color=color)
+        cax.set_yticks(pos, labels, fontsize=fontsize, color=color)
         cax.set_ylabel(label, fontsize=fontsize, color=color, labelpad=1)
     tl = cax.get_xticklabels() if horizontal else cax.get_yticklabels()
     if len(tl) > 1:  # keep the end labels inside the bar, so neighbouring bars' labels don't touch
