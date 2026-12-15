@@ -209,7 +209,7 @@ largest, all on one intensity scale. Saved as `results/eb_gallery_groups.png`.
 
 ## Learn: how it works
 
-Nineteen short animations, in reading order. The same ones are in the app: **Learn: how it works**
+Twenty short animations, in reading order. The same ones are in the app: **Learn: how it works**
 at the top of the panel, or the ⓘ next to each setting. They are drawn from formulas, synthetic
 images and the app's own code (PSF, Richardson-Lucy, the CNN) by `scripts/make_explainers.py`;
 captions live in `ebmn/ui/help.py` (`LEARN`).
@@ -232,28 +232,28 @@ captions live in `ebmn/ui/help.py` (`LEARN`).
 <td width="50%" valign="top"><img src="ebmn/ui/explainers/psf.gif" width="400" alt="PSF and deconvolution"><br><b>8. PSF and deconvolution.</b> Each point blurs in an hourglass shape above and below focus. Deconvolution puts light back where it came from; it is an extra copy, raw stays the default.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/threshold_3d.gif" width="400" alt="Thresholding in 3D"><br><b>9. Thresholding in 3D.</b> The EB box as an intensity mountain: everything above the threshold plane is the EB, so a lower threshold gives a bigger area.</td>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/dta.gif" width="400" alt="How FIJIDTAcc picks the threshold"><br><b>10. How FIJIDTAcc picks the threshold.</b> Derivative threshold analysis: 8 lines from the centre, 4.25 µm long and 0.85 µm wide; on each, the intensity where it drops fastest; their mean is the EB's threshold.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/widefield_confocal.gif" width="400" alt="Widefield vs confocal"><br><b>9. Widefield vs confocal.</b> Widefield lights the whole depth and the camera takes all the light, so every slice carries haze from above and below. A confocal focuses a laser to a point and puts a pinhole before the detector: out-of-focus light is blocked, so each slice is an optical section. Same made-up z-stack through both.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/threshold_3d.gif" width="400" alt="Thresholding in 3D"><br><b>10. Thresholding in 3D.</b> The EB box as an intensity mountain: everything above the threshold plane is the EB, so a lower threshold gives a bigger area.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/watershed_3d.gif" width="400" alt="Watershed in 3D"><br><b>11. Watershed in 3D.</b> When an EB touches a MIC or MAC, one threshold merges them. Watershed treats the mask as a landscape and cuts at the narrow neck, so the EB is measured alone.</td>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/circularity.gif" width="400" alt="Circularity"><br><b>12. Circularity.</b> 4π·area/perimeter²: 1 for a circle, lower for elongated, star-shaped, granulated or merged objects. FIJIDTAcc's default minimum is 0.5 and Watershed splits EBs from touching nuclei.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/dta.gif" width="400" alt="How FIJIDTAcc picks the threshold"><br><b>11. How FIJIDTAcc picks the threshold.</b> Derivative threshold analysis: 8 lines from the centre, 4.25 µm long and 0.85 µm wide; on each, the intensity where it drops fastest; their mean is the EB's threshold.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/watershed_3d.gif" width="400" alt="Watershed in 3D"><br><b>12. Watershed in 3D.</b> When an EB touches a MIC or MAC, one threshold merges them. Watershed treats the mask as a landscape and cuts at the narrow neck, so the EB is measured alone.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/filters.gif" width="400" alt="Filters the CNN sees"><br><b>13. Filters the CNN sees.</b> Background subtraction (top-hat or difference of Gaussians), CLAHE and a light blur make EBs stand out before the CNN looks.</td>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/cnn.gif" width="400" alt="CNN1: finding EBs"><br><b>14. CNN1: finding EBs.</b> A 50 px window slides over the image; the CNN scores each position, and the peaks become suggestions.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/circularity.gif" width="400" alt="Circularity"><br><b>13. Circularity.</b> 4π·area/perimeter²: 1 for a circle, lower for elongated, star-shaped, granulated or merged objects. FIJIDTAcc's default minimum is 0.5 and Watershed splits EBs from touching nuclei.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/filters.gif" width="400" alt="Filters the CNN sees"><br><b>14. Filters the CNN sees.</b> Background subtraction (top-hat or difference of Gaussians), CLAHE and a light blur make EBs stand out before the CNN looks.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/training.gif" width="400" alt="Training on your review"><br><b>15. Training on your review.</b> Kept marks are label 1, deleted suggestions label 0. Each epoch the loss drops and accuracy rises; then the new model scores whole images.</td>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/pipeline.gif" width="400" alt="CNN1 to FIJIDTAcc to CNN2"><br><b>16. CNN1 to FIJIDTAcc to CNN2.</b> CNN1 finds EBs, FIJIDTAcc measures them, the mitotic MIC check turns dividing micronuclei into bad selections, and the good EBs' boxes and masks teach CNN2 to draw the masks.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/cnn.gif" width="400" alt="CNN1: finding EBs"><br><b>15. CNN1: finding EBs.</b> A 50 px window slides over the image; the CNN scores each position, and the peaks become suggestions.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/training.gif" width="400" alt="Training on your review"><br><b>16. Training on your review.</b> Kept marks are label 1, deleted suggestions label 0. Each epoch the loss drops and accuracy rises; then the new model scores whole images.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/unet.gif" width="400" alt="CNN2 (U-Net) as dots"><br><b>17. CNN2 (U-Net) as dots.</b> Every dot is a pixel or neuron: weighted sums with ReLU going down and back up, then a sigmoid gives each pixel a probability of being EB.</td>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/sample_size.gif" width="400" alt="Comparing strains: why many EBs"><br><b>18. Comparing strains: why many EBs.</b> Two strains whose EBs differ a little, as box-and-whisker plots. With few EBs neither the Mann-Whitney U test (EBs) nor the Wilcoxon signed-rank test (paired replicates), both two-sided, can tell them apart; with many EBs from several replicates they can. Then the same EBs as histograms, flat and in 3D.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/pipeline.gif" width="400" alt="CNN1 to FIJIDTAcc to CNN2"><br><b>17. CNN1 to FIJIDTAcc to CNN2.</b> CNN1 finds EBs, FIJIDTAcc measures them, the mitotic MIC check turns dividing micronuclei into bad selections, and the good EBs' boxes and masks teach CNN2 to draw the masks.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/unet.gif" width="400" alt="CNN2 (U-Net) as dots"><br><b>18. CNN2 (U-Net) as dots.</b> Every dot is a pixel or neuron: weighted sums with ReLU going down and back up, then a sigmoid gives each pixel a probability of being EB.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/mic_check.gif" width="400" alt="Mitotic micronucleus check"><br><b>19. Mitotic micronucleus check.</b> Three DAPI spots outside the macronucleus look alike: one EB and a micronucleus dividing in two. α-pH3S10 lights up both halves, so they become bad selections and only the EB counts.</td>
-<td width="50%" valign="top"></td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/sample_size.gif" width="400" alt="Comparing strains: why many EBs"><br><b>19. Comparing strains: why many EBs.</b> Two strains whose EBs differ a little, as box-and-whisker plots. With few EBs neither the Mann-Whitney U test (EBs) nor the Wilcoxon signed-rank test (paired replicates), both two-sided, can tell them apart; with many EBs from several replicates they can. Then the same EBs as histograms, flat and in 3D.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/mic_check.gif" width="400" alt="Mitotic micronucleus check"><br><b>20. Mitotic micronucleus check.</b> Three DAPI spots outside the macronucleus look alike: one EB and a micronucleus dividing in two. α-pH3S10 lights up both halves, so they become bad selections and only the EB counts.</td>
 </tr>
 </table>
 

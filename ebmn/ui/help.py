@@ -33,7 +33,8 @@ HELP: dict[str, tuple[str, str, str | None]] = {
         "Widefield or confocal: changes the PSF model used for deconvolution and the detector's saturation value.",
         "<b>Widefield</b>: the whole field is lit and each point blurs above and below focus (emission PSF only). "
         "<b>Confocal</b>: a pinhole removes most out-of-focus light (excitation × emission PSF). It also sets "
-        "the value FIJIDTAcc treats as saturated (4095 for a 12-bit camera, 65535 for 16-bit).", None),
+        "the value FIJIDTAcc treats as saturated (4095 for a 12-bit camera, 65535 for 16-bit).",
+        "widefield_confocal.gif"),
     "channel": (
         "Which channel holds DAPI (1-based, as in Fiji). Only this channel is loaded.",
         "The app reads only the DAPI channel from each stack, which keeps big files fast. Lee lab stacks use "
@@ -264,6 +265,8 @@ LEARN: list[tuple[str, str, str]] = [
     ("PSF and deconvolution", "psf.gif",
      "Each point blurs in an hourglass shape above and below focus. Deconvolution puts light back where it came "
      "from; it is an extra copy, raw stays the default."),
+    ("Widefield vs confocal", "widefield_confocal.gif",
+     "Widefield lights the whole depth and the camera takes all the light, so every slice carries haze from above and below. A confocal focuses a laser to a point and puts a pinhole before the detector: out-of-focus light is blocked, so each slice is an optical section. Same made-up z-stack through both."),
     ("Thresholding in 3D", "threshold_3d.gif",
      "The EB box as an intensity mountain: everything above the threshold plane is the EB, so a lower threshold "
      "gives a bigger area."),
