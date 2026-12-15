@@ -1504,6 +1504,136 @@ def mic_check():
     _save(frames, "mic_check.gif", ms=900, hold_last=3, colors=128)
 
 
+# ------------------------------------------------------------------- widefield vs confocal
+def widefield_confocal():
+    """Widefield lights the whole depth and the camera takes all the light, so every slice also holds the
+    blur of everything above and below it (haze). A point-scanning confocal focuses the laser to a point
+    and puts a pinhole in front of the detector: out-of-focus light misses the pinhole, so each slice is an
+    optical section. Same made-up z-stack through both PSFs (ebmn.psf, NA 1.3 oil), intensity in a.u."""
+    from scipy.signal import fftconvolve
+
+    from ebmn.psf import confocal_psf, widefield_psf
+
+    px, dz, nz, n = 0.1, 0.25, 33, 96
+    zz, yy, xx = np.mgrid[:nz, :n, :n].astype(float)
+    ell = lambda x, y, z, rxy, rz: ((xx - x) ** 2 + (yy - y) ** 2) / rxy ** 2 + (zz - z) ** 2 / rz ** 2 <= 1  # noqa: E731
+    truth = 1.0 * ell(38, 40, 16, 20, 6)  # macronucleus: 4 µm wide, 3 µm deep
+    ebs = [(76, 74, 9, "EB 1"), (82, 42, 16, "EB 2"), (74, 14, 24, "EB 3")]  # three EBs at different depths
+    for x, y, z, _ in ebs:
+        truth = truth + 1.6 * ell(x, y, z, 5, 3)
+    rng = np.random.default_rng(5)
+    recs = {}
+    for name, fn in (("widefield", widefield_psf), ("confocal", confocal_psf)):
+        h = fn(px, dz, 1.3, nz=nz, nxy=61, oversample=1)
+        b = np.clip(fftconvolve(truth, h, mode="same"), 0, None)
+        b = 100 + 2500 * b / b.max()
+        recs[name] = rng.poisson(b).astype(float)
+    rngs = {k: (float(np.percentile(v, 0.5)), float(np.percentile(v, 99.95))) for k, v in recs.items()}
+    hw = widefield_psf(px, dz, 1.3, nz=nz, nxy=121, oversample=1)
+    hc = confocal_psf(px, dz, 1.3, nz=nz, nxy=121, oversample=1)
+    zax = (np.arange(nz) - nz // 2) * dz
+    cw, cc = hw.sum((1, 2)) / hw.sum((1, 2)).max(), hc.sum((1, 2)) / hc.sum((1, 2)).max()
+    BLUE, LASER, RED = "#6ab0ff", "#7b5cff", "#ff6b6b"
+
+    def light_path(ax, confocal: bool, k: int):
+        ax.set_xlim(0, 10)
+        ax.set_ylim(0, 10.4)
+        ax.axis("off")
+        ax.add_patch(Rectangle((1.5, 0.4), 7, 2.2, color="#3a404c"))  # sample
+        ax.plot([1.5, 8.5], [1.5, 1.5], color=FG, ls="--", lw=0.8)
+        ax.text(8.6, 1.5, "focus", fontsize=7, va="center")
+        ax.add_patch(Polygon([(3.2, 3.0), (6.8, 3.0), (7.6, 4.0), (2.4, 4.0)], color="#8a93a6"))
+        ax.text(5, 3.5, "objective", ha="center", va="center", fontsize=7, color="#1d2026")
+        if confocal:  # laser focused to one point: an hourglass of light
+            ax.fill([3.4, 6.6, 5.08, 4.92], [3.0, 3.0, 1.5, 1.5], color=LASER, alpha=0.35, lw=0)
+            ax.fill([4.92, 5.08, 6.2, 3.8], [1.5, 1.5, 0.4, 0.4], color=LASER, alpha=0.2, lw=0)
+            ax.add_patch(Rectangle((1.6, 8.0), 3.25, 0.18, color="#c9ced8"))  # pinhole plate
+            ax.add_patch(Rectangle((5.15, 8.0), 3.25, 0.18, color="#c9ced8"))
+            ax.text(8.5, 8.4, "pinhole", fontsize=7, ha="right")
+            ax.add_patch(Rectangle((4.2, 9.3), 1.6, 0.6, fc="#1d2026", ec=FG, lw=0.8))
+            ax.text(5, 10.15, "detector (one point at a time)", ha="center", fontsize=7)
+        else:  # lamp light fills the whole field and depth
+            ax.add_patch(Rectangle((1.5, 0.4), 7, 2.2, color=LASER, alpha=0.3, lw=0))
+            ax.add_patch(Rectangle((2.5, 9.3), 5, 0.6, fc="#1d2026", ec=FG, lw=0.8))
+            ax.text(5, 10.15, "camera (whole field at once)", ha="center", fontsize=7)
+        if k >= 1:  # light from the in-focus point: focused at the pinhole / camera
+            for xo in (3.3, 6.7):
+                ax.plot([5, xo, 5], [1.5, 4.0, 8.05], color=BLUE, lw=1.3)
+            ax.plot([5, 5], [8.05, 9.3], color=BLUE, lw=1.3)
+            ax.plot(5, 1.5, "o", color=BLUE, ms=5)
+        if k >= 2:  # light from a point below focus: focused too early, then spreads
+            for xo in (3.6, 6.4):
+                end_x = 5 + (5 - xo) * (8.0 - 6.6) / (6.6 - 4.0)
+                if confocal:
+                    ax.plot([5, xo, 5, end_x], [0.8, 4.0, 6.6, 8.0], color=WARN, lw=1.1, ls="--")
+                    ax.plot(end_x, 8.0, "x", color=RED, ms=7, mew=2)
+                else:
+                    end_x = 5 + (5 - xo) * (9.3 - 6.6) / (6.6 - 4.0)
+                    ax.plot([5, xo, 5, end_x], [0.8, 4.0, 6.6, 9.3], color=WARN, lw=1.1, ls="--")
+            ax.plot(5, 0.8, "o", color=WARN, ms=5)
+            ax.text(5.3, 0.65, "out of focus", color=WARN, fontsize=7)
+            ax.text(9.9, 5.6, "blocked" if confocal else "reaches the\ncamera as haze",
+                    color=RED if confocal else WARN, fontsize=7.5, ha="right", va="center")
+        ax.set_title("confocal (laser + pinhole)" if confocal else "widefield (lamp + camera)", fontsize=9.5,
+                     color=BLUE if not confocal else LASER)
+
+    frames = []
+    intro = [("1. How the light gets in", 0), ("2. Light from the focal plane", 1), ("3. Light from above or below focus", 2)]
+    notes = ["Widefield lights the whole sample depth at once; a confocal focuses a laser to one point and scans it.",
+             "In both, light from the focal plane is focused onto the camera or through the pinhole.",
+             "Out-of-focus light still reaches a widefield camera (haze); at the confocal pinhole it is out of focus\n"
+             "and is blocked. Only light from a thin slice gets through: an optical section."]
+    for (title, k), note in zip(intro, notes):
+        fig = plt.figure(figsize=(7.2, 4.0))
+        light_path(fig.add_axes([0.02, 0.17, 0.3, 0.7]), False, k)
+        light_path(fig.add_axes([0.36, 0.17, 0.3, 0.7]), True, k)
+        c = fig.add_axes([0.74, 0.3, 0.23, 0.45])
+        c.plot(zax, cw, color=BLUE, lw=2, label="widefield")
+        if k >= 2:
+            c.plot(zax, cc, color=LASER, lw=2, label="confocal")
+        c.set_xlabel("distance from focus (µm)", fontsize=7.5)
+        c.set_ylabel("light from one point\nthat is detected", fontsize=7.5)
+        c.set_ylim(0, 1.1)
+        c.tick_params(labelsize=7)
+        c.legend(fontsize=7, frameon=False, loc="lower center")
+        fig.text(0.5, 0.06, note, ha="center", fontsize=8, va="center")
+        fig.suptitle(f"Widefield vs confocal: {title}", fontsize=11)
+        frames += [_frame(fig)] * 3
+    # the same made-up z-stack through both microscopes
+    side_y = 42  # through the macronucleus and EB 2
+    for z in list(range(4, nz - 4, 2)) + [16] * 3:
+        fig = plt.figure(figsize=(7.2, 4.0))
+        for j, name in enumerate(("widefield", "confocal")):
+            v = recs[name]
+            lo, hi = rngs[name]
+            a = fig.add_axes([0.03 + j * 0.48, 0.47, 0.3, 0.4])
+            a.imshow(v[z], cmap="gray", vmin=lo, vmax=hi)
+            a.axhline(side_y, color=ACCENT, lw=0.6, ls=":")
+            a.set_xticks([])
+            a.set_yticks([])
+            a.set_title(f"{name}: slice {z + 1} ({(z - 16) * dz:+.2f} µm)", fontsize=8.5,
+                        color=BLUE if j == 0 else LASER)
+            for x, y, ze, lab in ebs:
+                if abs(ze - z) <= 1:
+                    a.text(x, y - 9, lab, color=GOOD, fontsize=6.5, ha="center")
+            scale_bar(a, 2, px, fontsize=6)
+            intensity_bar(a, lo, hi, fontsize=6)
+            b = fig.add_axes([0.03 + j * 0.48, 0.1, 0.3, 0.29])
+            b.imshow(v[:, side_y, :], cmap="gray", vmin=lo, vmax=hi, aspect=dz / px, origin="lower")
+            b.axhline(z, color=WARN, lw=1)
+            b.set_xticks([])
+            b.set_yticks([])
+            b.set_ylabel("z", fontsize=7)
+            b.set_title("side view (x-z) along the dotted line", fontsize=7)
+        fig.text(0.5, 0.012, "Same made-up cell: a macronucleus and 3 EBs at different depths. Widefield: the "
+                 "macronucleus's haze is in every slice\n(an hourglass in the side view). Confocal: each slice "
+                 "shows only its own plane. Each microscope on its own range (bars).",
+                 ha="center", fontsize=6.8, color="#aaa")
+        fig.suptitle("Widefield vs confocal: stepping through the same z-stack", fontsize=11)
+        frames.append(_frame(fig))
+    _save(frames, "widefield_confocal.gif", ms=600, hold_last=4, colors=128)
+
+
 # ------------------------------------------------------------------- DAPI vs antibody staining
 def _antibody(ax, x, y, ang, size, color, fluor=None, lw=2.4):
     """A Y-shaped antibody whose two arms (the binding ends) point along ``ang`` (degrees) from (x, y), the
@@ -1754,6 +1884,6 @@ def _style3d_simple(ax):
 
 if __name__ == "__main__":
     which = sys.argv[1:] or ["fluorescence", "magnification", "pixel_size", "numerical_aperture", "circularity", "filters", "pipeline", "cnn", "slices",
-                             "psf", "training", "unet", "threshold_3d", "dta", "zstack_3d", "watershed_3d", "sample_size", "mic_check", "dyes_antibodies"]
+                             "psf", "training", "unet", "threshold_3d", "dta", "zstack_3d", "watershed_3d", "sample_size", "mic_check", "dyes_antibodies", "widefield_confocal"]
     for name in which:
         globals()[name]()
