@@ -228,6 +228,92 @@ def _outline(ax, mask, color, lw=1.4):
         ax.contour(mask.astype(float), levels=[0.5], colors=[color], linewidths=lw)
 
 
+INTENSITY = "Intensity (a.u.)"
+
+
+def tint_cmap(color) -> matplotlib.colors.Colormap:
+    """Black to ``color`` (a name from the channel colours, a matplotlib colour or an RGB tuple): the
+    look-up table a channel is shown in, so its intensity bar matches it."""
+    rgb = _RGB.get(color, color) if isinstance(color, str) else color
+    return matplotlib.colors.LinearSegmentedColormap.from_list(f"tint_{color}", [(0, 0, 0), rgb])
+
+
+def _fmt(v: float, span: float) -> str:
+    return f"{v:.0f}" if span >= 20 else f"{v:.2g}" if span >= 0.2 else f"{v:.3g}"
+
+
+def intensity_bar(where, vmin: float, vmax: float, cmap="gray", label: str = INTENSITY, fontsize: float = 6.5,
+                  color: str = FG, rect=None, horizontal: bool = False, ticks: int = 3, gamma: float = 1.0):
+    """An intensity (calibration) bar showing an image's display range: ``vmin`` is drawn black and
+    ``vmax`` full brightness; pixels above ``vmax`` are clipped to full brightness. For raw camera images
+    the numbers are the camera's grey values (counts); fluorescence intensity is in arbitrary units (a.u.)
+    because it depends on exposure, gain, lamp and staining, so compare it only between images taken
+    with the same settings.
+
+    ``where``: an image's axes (the bar goes just to its right, or below it with ``horizontal``), or a
+    figure together with ``rect`` (figure fractions). ``gamma``: the image was shown as
+    ((value - vmin) / (vmax - vmin)) ** gamma, so the ticks sit where those values appear. Returns the bar's axes.
+    """
+    if rect is not None:
+        cax = where.add_axes(rect)
+    else:
+        cax = where.inset_axes([0, -0.11, 1, 0.045] if horizontal else [1.03, 0, 0.05, 1])
+    cmap = plt.get_cmap(cmap) if isinstance(cmap, str) else cmap
+    vmin, vmax = float(vmin), float(vmax)
+    if not vmax > vmin:
+        vmax = vmin + 1
+    grad = np.linspace(0, 1, 256)  # displayed brightness
+    pos = np.linspace(0, 1, ticks)
+    labels = [_fmt(vmin + (vmax - vmin) * b ** (1 / gamma), vmax - vmin) for b in pos]
+    if horizontal:
+        cax.imshow(grad[None, :], cmap=cmap, aspect="auto", extent=(0, 1, 0, 1))
+        cax.set_yticks([])
+        cax.set_xticks(pos, labels, fontsize=fontsize, color=color)
+        cax.set_xlabel(label, fontsize=fontsize, color=color, labelpad=1)
+    else:
+        cax.imshow(grad[::-1, None], cmap=cmap, aspect="auto", extent=(0, 1, 0, 1))
+        cax.set_xticks([])
+        cax.yaxis.tick_right()
+        cax.yaxis.set_label_position("right")
+        cax.set_yticks(pos, labels, fontsize=fontsize, color=color)
+        cax.set_ylabel(label, fontsize=fontsize, color=color, labelpad=1)
+    tl = cax.get_xticklabels() if horizontal else cax.get_yticklabels()
+    if len(tl) > 1:  # keep the end labels inside the bar, so neighbouring bars' labels don't touch
+        if horizontal:
+            tl[0].set_ha("left")
+            tl[-1].set_ha("right")
+        else:
+            tl[0].set_va("bottom")
+            tl[-1].set_va("top")
+    cax.tick_params(length=2, pad=1, colors=color)
+    for sp in cax.spines.values():
+        sp.set_color("#777")
+        sp.set_linewidth(0.5)
+    return cax
+
+
+def scale_bar(ax, um: float, pixel_um: float, n: int | None = None, fontsize: float = 6.5, color: str = "white",
+              extent_px: float | None = None):
+    """A ``um`` µm scale bar in the bottom-right corner of an image axes (pixel coordinates)."""
+    if not pixel_um:
+        return
+    x1, x0 = ax.get_xlim()[1], ax.get_xlim()[0]
+    y_bot = max(ax.get_ylim())
+    w = n or extent_px or (x1 - x0)
+    L = um / pixel_um
+    x = x0 + w * 0.95 - L
+    ax.add_patch(Rectangle((x, y_bot - 0.08 * w), L, 0.025 * w, color=color, lw=0))
+    ax.text(x + L / 2, y_bot - 0.095 * w, f"{um:g} µm", color=color, fontsize=fontsize, ha="center", va="bottom")
+
+
+def _nice_um(span_um: float) -> float:
+    """A round scale-bar length about a fifth of ``span_um``."""
+    for L in (0.5, 1, 2, 5, 10, 20, 50, 100):
+        if L >= span_um / 6:
+            return L
+    return 100
+
+
 def _tile(dapi, row: pd.Series, pixel_um: float, cfg, z_um, context_um: float | None):
     """(image, mask or None, box half-size in tile px) for one measured EB, optionally in a bigger context box."""
     v = eb_view(dapi, row, pixel_um, cfg, z_um)
@@ -311,12 +397,8 @@ def _tile_figure(tiles, labels, vmin, vmax, dst, head, note="", per_row=8, scale
             _draw_tile(ax, img, mask, color, vmin, vmax, box, scale_um if i == 0 else None, pixel_um)
             ax.set_title(top, fontsize=8, pad=2)
             ax.text(0.03, 0.97, corner, color="white", fontsize=6.5, ha="left", va="top", transform=ax.transAxes)
-        bar = fig.add_axes([(0.3 + ncol * 1.15) / W, 1 - (0.75 + nrow * 1.35) / H, 0.12 / W, (nrow * 1.35 - 0.3) / H])
-        bar.imshow(np.linspace(1, 0, 100)[:, None], cmap="gray", aspect="auto")
-        bar.set_xticks([])
-        bar.set_yticks([0, 99])
-        bar.set_yticklabels([f"{vmax:.0f}", f"{vmin:.0f}"], fontsize=7)
-        bar.yaxis.tick_right()
+        intensity_bar(fig, vmin, vmax, rect=[(0.25 + ncol * 1.15) / W, 1 - (0.75 + nrow * 1.35) / H, 0.1 / W,
+                                             (nrow * 1.35 - 0.3) / H], fontsize=7)
         fig.text(0.15 / W, 1 - 0.3 / H, head, fontsize=8.5, va="top")
         if note:
             fig.text(0.15 / W, 1 - 0.55 / H, note, fontsize=7, color="#aaa", va="top")
@@ -442,7 +524,7 @@ def channel_gallery(stacks: dict, results: pd.DataFrame, pixel_um: float, dst: s
         rng[c] = (float(np.percentile(pix, 1)), float(np.percentile(pix, 99.8)))
     n, m = len(cols), len(chans)
     with plt.rc_context(_STYLE):
-        fig = plt.figure(figsize=(max(1.0 * n + 1.4, 6.8), 1.05 * m + 1.1))
+        fig = plt.figure(figsize=(max(1.0 * n + 1.95, 6.8), 1.05 * m + 1.1))
         W, H = fig.get_size_inches()
         for j, c in enumerate(chans):
             fig.text(0.1 / W, 1 - (0.85 + j * 1.05 + 0.45) / H, (names.get(c) or ("DAPI" if c == dapi else f"Ch {c}"))[:12],
@@ -450,13 +532,18 @@ def channel_gallery(stacks: dict, results: pd.DataFrame, pixel_um: float, dst: s
             for i, (v, tiles, mask, box, flag, txt) in enumerate(cols):
                 ax = fig.add_axes([(1.2 + i * 1.0) / W, 1 - (0.85 + (j + 1) * 1.05) / H, 0.95 / W, 0.95 / H])
                 q = str(v.row.get("Quality", ""))[:1]
-                _draw_tile(ax, tiles[c], mask, QUALITY_COLOR.get(q, ACCENT), *rng[c], box)
+                _draw_tile(ax, tiles[c], mask, QUALITY_COLOR.get(q, ACCENT), *rng[c], box,
+                           _scale_for(context_um, _settings(cfg)["box_um"]) if (i == 0 and j == m - 1) else None,
+                           pixel_um)
                 if j == 0:
                     ax.set_title(f"#{int(v.row.get('Mark', i + 1))} {q}  z{v.slice}", fontsize=7, pad=2,
                                  color=BAD if flag else "white")
                 if c == check_channel and txt:
                     ax.text(0.03, 0.97, txt, color=BAD if flag else "white", fontsize=6.5, ha="left", va="top",
                             transform=ax.transAxes, fontweight="bold" if flag else "normal")
+            # one display range per channel (row), so one intensity bar per row
+            intensity_bar(fig, *rng[c], rect=[(1.2 + n * 1.0 + 0.02) / W, 1 - (0.85 + (j + 1) * 1.05) / H,
+                                               0.07 / W, 0.95 / H], fontsize=5.5)
         head = (title + "   " if title else "") + f"{n} EBs, each channel on the EB's own slice; outline = FIJIDTAcc's selection"
         fig.text(0.1 / W, 1 - 0.25 / H, head, fontsize=8.5, va="top")
         if check_channel:
@@ -587,12 +674,8 @@ def group_gallery(sections: list[dict], load, dst: str | Path, cfg: dict | None 
                 ax.set_title(top, fontsize=7.5, pad=2)
                 ax.text(0.03, 0.97, corner, color="white", fontsize=6.5, ha="left", va="top", transform=ax.transAxes)
             y += h
-        bar = fig.add_axes([(0.3 + ncol * tile_w) / W, 1 - (0.45 + heights[0] - 0.3) / H, 0.12 / W, (heights[0] - 0.9) / H])
-        bar.imshow(np.linspace(1, 0, 100)[:, None], cmap="gray", aspect="auto")
-        bar.set_xticks([])
-        bar.set_yticks([0, 99])
-        bar.set_yticklabels([f"{vmax:.0f}", f"{vmin:.0f}"], fontsize=7)
-        bar.yaxis.tick_right()
+        intensity_bar(fig, vmin, vmax, rect=[(0.25 + ncol * tile_w) / W, 1 - (0.45 + heights[0] - 0.3) / H, 0.1 / W,
+                                             (heights[0] - 0.9) / H], fontsize=7)
         dst = Path(dst)
         dst.parent.mkdir(parents=True, exist_ok=True)
         fig.savefig(dst, dpi=100, facecolor=BG)
@@ -684,6 +767,8 @@ def first_circle_frames(dapi, v: EBView, cfg: dict | None = None, head: str = "E
             a = fig.add_axes([0.02, 0.08, 0.4, 0.78])
             a.imshow(box, cmap="gray", vmin=0, vmax=vmax)
             a.axis("off")
+            intensity_bar(a, 0, vmax)
+            scale_bar(a, 1, px)
             for j, ln in enumerate(lines[:min(i + 1, 8)]):
                 cur = j == i
                 L = len(ln["prof"]) - 1
@@ -695,7 +780,7 @@ def first_circle_frames(dapi, v: EBView, cfg: dict | None = None, head: str = "E
             if i >= 8:
                 a.add_patch(matplotlib.patches.Circle((sx - 0.5, sy - 0.5), r_um / px, fill=False, ec="white", lw=2))
             a.set_title(f"your slice {user_z}, your mark (+)", fontsize=9)
-            t = fig.add_axes([0.46, 0.1, 0.52, 0.76])
+            t = fig.add_axes([0.52, 0.1, 0.47, 0.76])
             t.axis("off")
             rows_ = [f"line {j + 1}: drop at {ln['k'] * px:.2f} µm" for j, ln in enumerate(lines[:min(i + 1, 8)])]
             t.text(0, 1, "\n".join(rows_), va="top", fontsize=8, family="monospace")
@@ -738,6 +823,8 @@ def recentre_frames(dapi, v: EBView, click: tuple[float, float], r_um: float, cf
             a = fig.add_axes([0.02, 0.06, 0.42, 0.82])
             a.imshow(view, cmap="gray", vmin=0, vmax=vmax)
             a.axis("off")
+            intensity_bar(a, 0, vmax)
+            scale_bar(a, 1, px)
             cxu, cyu = to(ux, uy)
             a.add_patch(matplotlib.patches.Circle((cxu, cyu), r_um / px, fill=False, ec="white", lw=1.5))
             a.plot(cxu, cyu, "+", color=WARN, ms=9, mew=1.5)
@@ -751,7 +838,7 @@ def recentre_frames(dapi, v: EBView, click: tuple[float, float], r_um: float, cf
                     L = len(ln["prof"]) - 1
                     a.plot([hxv, hxv + L * ln["dx"]], [hyv, hyv + L * ln["dy"]], color=ACCENT, lw=1, alpha=0.7)
             a.set_title(f"slice {v.slice}", fontsize=9)
-            t = fig.add_axes([0.48, 0.1, 0.5, 0.76])
+            t = fig.add_axes([0.53, 0.1, 0.46, 0.76])
             t.axis("off")
             txt = [("+  your click", WARN), ("○  first circle (pass 1)", FG), ("■  brightest pixel (HIP) in the circle", BAD)]
             if k >= 1:
@@ -785,7 +872,8 @@ def slices_frames(dapi, v: EBView, cfg: dict | None = None, head: str = "EB") ->
     with plt.rc_context(_STYLE):
         for k in range(n + 1):
             fig = plt.figure(figsize=(7.2, 3.6))
-            x0, w = 0.1, 0.89 / n
+            x0, w = 0.1, 0.81 / n
+            intensity_bar(fig, 0, vmax, rect=[0.92, 0.25, 0.012, 0.63], fontsize=6)
             labels = ("EB box", "1st circle\n+ brightest\npixel", "selection")
             for rr, lab in enumerate(labels):
                 fig.text(0.055, 0.78 - rr * 0.215, lab, ha="center", va="center", fontsize=6.5, color="#aaa")
@@ -808,6 +896,8 @@ def slices_frames(dapi, v: EBView, cfg: dict | None = None, head: str = "EB") ->
                     if rr == 0:
                         ax.imshow(b, cmap="gray", vmin=0, vmax=vmax)
                         ax_top = ax
+                        if c == 0:
+                            scale_bar(ax, 1, v.pixel_um, fontsize=5)
                     elif rr == 1:
                         cx = t["user"][0] - (int(t["hip"][0]) - nb // 2)
                         cy = t["user"][1] - (int(t["hip"][1]) - nb // 2)
@@ -917,6 +1007,8 @@ def stack3d_frames(dapi, v: EBView, cfg: dict | None = None, z_um: float | None 
             a_.set_pane_color((0.15, 0.16, 0.19, 1))
         ax.grid(False)
         ax.view_init(elev=elev, azim=azim)
+        if img_alpha > 0:  # the slices' own intensities (the slabs are coloured by mean, not on this scale)
+            intensity_bar(fig, 0, vmax, FIRE, rect=[0.03, 0.15, 0.012, 0.55], fontsize=6)
         fig.text(0.66, 0.8, title, fontsize=9.5, color=FG, va="top")
         fig.text(0.66, 0.55, note, fontsize=7.5, color="#aaa", va="top")
         fig.suptitle(f"{head}: the z-stack in 3D", fontsize=11)
@@ -994,6 +1086,7 @@ def quality_frame(v: EBView, cfg: dict | None = None):
         fig = plt.figure(figsize=(7.2, 3.6))
         a = fig.add_axes([0.03, 0.08, 0.38, 0.76])
         a.imshow(v.box, cmap="gray", vmin=0, vmax=vmax)
+        intensity_bar(a, 0, vmax)
         _outline(a, v.mask, "white", 1.0)
         if qc:
             a.add_patch(matplotlib.patches.Circle((c - 0.5, c - 0.5), qc["radius_px"], fill=False, ec="white", lw=1.2))
@@ -1007,7 +1100,7 @@ def quality_frame(v: EBView, cfg: dict | None = None):
         a.text(n - 2, 2.5, "Corner", color=GOOD, fontsize=8, ha="right")
         a.text(1.5, 4, f"{v.slice}", color="white", fontsize=11)
         a.axis("off")
-        t = fig.add_axes([0.45, 0.08, 0.53, 0.76])
+        t = fig.add_axes([0.5, 0.08, 0.48, 0.76])
         t.axis("off")
         t.text(0, 1.0, "Quality criteria", fontsize=10.5, va="top")
         cols = [BAD, "#4f8dff", GOOD, FG, FG]
@@ -1048,9 +1141,12 @@ def mic_frame(v: EBView, check_stack, channel: int, name: str = "", ratio: float
     with plt.rc_context(_STYLE):
         fig = plt.figure(figsize=(7.2, 3.6))
         for k, (img, title) in enumerate(((v.box, "DAPI"), (other, label))):
-            a = fig.add_axes([0.02 + k * 0.27, 0.12, 0.25, 0.66])
+            a = fig.add_axes([0.02 + k * 0.27, 0.22, 0.25, 0.58])
             lo, hi = np.percentile(img, [1, 99.8])
             a.imshow(img, cmap="gray", vmin=lo, vmax=max(hi, lo + 1))
+            intensity_bar(a, lo, max(hi, lo + 1), horizontal=True, fontsize=6)
+            if k == 0:
+                scale_bar(a, 1, pixel_um)
             _outline(a, v.mask, BAD if (flag and k) else GOOD, 1.5)
             a.set_title(title, fontsize=9)
             a.axis("off")
@@ -1089,8 +1185,10 @@ def explain_gif(dapi, row: pd.Series, pixel_um: float, dst: str | Path, cfg: dic
         k = len(v.slices)
         fig = plt.figure(figsize=(7.2, 3.6))
         for i, (zs, b) in enumerate(v.slices):
-            ax = fig.add_axes([0.02 + i * 0.96 / max(k, 1), 0.3, 0.96 / max(k, 1) - 0.01, 0.45])
+            ax = fig.add_axes([0.02 + i * 0.88 / max(k, 1), 0.3, 0.88 / max(k, 1) - 0.01, 0.45])
             ax.imshow(b, cmap=FIRE, vmin=0, vmax=vmax)
+            if i == 0:
+                scale_bar(ax, 1, pixel_um, fontsize=5)
             ax.set_xticks([])
             ax.set_yticks([])
             chosen = zs == v.slice
@@ -1098,6 +1196,7 @@ def explain_gif(dapi, row: pd.Series, pixel_um: float, dst: str | Path, cfg: dic
                 sp.set_color(GOOD if chosen else "#555")
                 sp.set_linewidth(2.5 if chosen else 0.6)
             ax.set_title(f"{zs}", fontsize=8, color=GOOD if chosen else FG)
+        intensity_bar(fig, 0, vmax, FIRE, rect=[0.915, 0.3, 0.012, 0.45], fontsize=6)
         fig.text(0.5, 0.15, (f"The brightest of these slices near your mark is slice {v.slice}" if preview else
                              f"FIJIDTAcc searched these slices around your mark and measured on slice {v.slice}\n"
                              "(the brightest good selection)"), ha="center", fontsize=9, color=GOOD)
@@ -1111,6 +1210,8 @@ def explain_gif(dapi, row: pd.Series, pixel_um: float, dst: str | Path, cfg: dic
             a = fig.add_axes([0.02, 0.08, 0.38, 0.76])
             a.imshow(v.box, cmap="gray", vmin=0, vmax=vmax)
             a.axis("off")
+            intensity_bar(a, 0, vmax)
+            scale_bar(a, 1, pixel_um)
             for j, ln in enumerate(lines[:i + 1]):
                 cur = j == i
                 L = len(ln["prof"]) - 1
@@ -1119,7 +1220,7 @@ def explain_gif(dapi, row: pd.Series, pixel_um: float, dst: str | Path, cfg: dic
                 if ln["k"]:
                     a.plot(c - 0.5 + ln["k"] * ln["dx"], c - 0.5 + ln["k"] * ln["dy"], "o", color=GOOD, ms=4)
             a.set_title(f"slice {v.slice}, {s['box_um']:g} µm box", fontsize=9)
-            p = fig.add_axes([0.48, 0.18, 0.33, 0.62])
+            p = fig.add_axes([0.6, 0.18, 0.225, 0.62])
             dist = np.arange(len(lines[0]["prof"])) * pixel_um
             if i < 8:
                 ln = lines[i]
@@ -1160,10 +1261,12 @@ def explain_gif(dapi, row: pd.Series, pixel_um: float, dst: str | Path, cfg: dic
             for a_ in (ax.xaxis, ax.yaxis, ax.zaxis):
                 a_.set_pane_color((0.15, 0.16, 0.19, 1))
             ax.view_init(elev=28, azim=-70 + 4 * i)
-            b = fig.add_axes([0.6, 0.15, 0.36, 0.7])
+            b = fig.add_axes([0.56, 0.15, 0.34, 0.7])
             b.imshow(v.box, cmap=FIRE, vmin=0, vmax=vmax)
             _outline(b, v.mask, "white")
             b.axis("off")
+            intensity_bar(b, 0, vmax, FIRE)
+            scale_bar(b, 1, pixel_um)
             b.set_title(f"everything above {v.threshold:.0f} is the EB", fontsize=9)
             fig.suptitle(f"{head}: the threshold as a plane", fontsize=11)
             frames.append(_frame(fig))
@@ -1177,11 +1280,12 @@ def explain_gif(dapi, row: pd.Series, pixel_um: float, dst: str | Path, cfg: dic
         fig = plt.figure(figsize=(7.2, 3.6))
         a = fig.add_axes([0.04, 0.08, 0.4, 0.8])
         a.imshow(v.box, cmap="gray", vmin=0, vmax=vmax)
+        intensity_bar(a, 0, vmax)
         _outline(a, v.mask, QUALITY_COLOR.get(q, ACCENT), 2)
         a.add_patch(Rectangle((n - 2 - 1 / pixel_um, n - 4), 1 / pixel_um, 1.2, color="white"))
         a.text(n - 2 - 0.5 / pixel_um, n - 5, "1 µm", color="white", fontsize=7, ha="center")
         a.axis("off")
-        t = fig.add_axes([0.5, 0.1, 0.48, 0.78])
+        t = fig.add_axes([0.55, 0.1, 0.44, 0.78])
         t.axis("off")
         lines_txt = [f"quality      {'(FIJIDTAcc decides)' if preview else qname}", f"area         {float(row['Area']):.3f} µm²",
                      f"mean         {float(row.get('Mean', np.nan)):.0f}",
@@ -1213,10 +1317,15 @@ _RGB = {"gray": (1, 1, 1), "green": (0, 1, 0), "red": (1, 0, 0), "blue": (0.25, 
 from .channels import is_transmitted  # noqa: E402,F401  (kept here for callers)
 
 
-def _norm(plane: np.ndarray) -> np.ndarray:
-    p = np.asarray(plane, dtype=float)
-    lo, hi = np.percentile(p, [0.5, 99.8])
-    return np.clip((p - lo) / (hi - lo if hi > lo else 1), 0, 1)
+def _range(plane: np.ndarray) -> tuple[float, float]:
+    """The display range a channel is stretched to: 0.5 to 99.8 percentile of its pixels."""
+    lo, hi = np.percentile(np.asarray(plane, dtype=float), [0.5, 99.8])
+    return float(lo), float(hi if hi > lo else lo + 1)
+
+
+def _norm(plane: np.ndarray, rng: tuple[float, float] | None = None) -> np.ndarray:
+    lo, hi = rng or _range(plane)
+    return np.clip((np.asarray(plane, dtype=float) - lo) / (hi - lo), 0, 1)
 
 
 def channel_panel(planes: list[dict], dst: str | Path, pixel_um: float | None = None, title: str = "",
@@ -1225,7 +1334,8 @@ def channel_panel(planes: list[dict], dst: str | Path, pixel_um: float | None = 
 
     ``planes``: dicts with ``channel`` (1-based), ``name``, ``color`` (gray, green, red, blue, magenta,
     cyan, yellow) and ``plane`` (2D array). Contrast is stretched per channel (0.5 to 99.8 percentile), so
-    the picture is for looking, not for comparing brightness between channels. The merge puts
+    the picture is for looking, not for comparing brightness between channels; each channel's bar shows
+    its range in intensity (a.u.), so a scale bar and an intensity bar are on every panel. The merge puts
     transmitted-light channels (DIC) underneath at half strength and adds the fluorescent ones on top;
     only planes with ``merge`` True (the default) go into it.
     ``marks`` (x, y in ImageJ pixels) are circled on every panel.
@@ -1233,36 +1343,47 @@ def channel_panel(planes: list[dict], dst: str | Path, pixel_um: float | None = 
     n = len(planes)
     h, w = np.asarray(planes[0]["plane"]).shape
     merge = np.zeros((h, w, 3))
-    for p in [p for p in planes if p.get("merge", True)]:
+    ranges = [_range(p["plane"]) for p in planes]
+    for p, r in zip(planes, ranges):
+        if not p.get("merge", True):
+            continue
         rgb = np.array(_RGB.get(p.get("color") or "gray", (1, 1, 1)))
         weight = 0.5 if is_transmitted(p.get("name", "")) else 1.0
-        merge += weight * _norm(p["plane"])[..., None] * rgb
+        merge += weight * _norm(p["plane"], r)[..., None] * rgb
     merge = np.clip(merge, 0, 1)
     cols = per_row or n + 1
     nrows = int(np.ceil((n + 1) / cols))
-    fig, axes = plt.subplots(nrows, cols, figsize=(2.6 * cols, (2.6 * h / w + 0.3) * nrows + 0.2), facecolor=BG,
-                             squeeze=False)
-    for ax in axes.ravel()[n + 1:]:
-        ax.axis("off")
-    shown = [(p, _norm(p["plane"])[..., None] * np.array(_RGB.get(p.get("color") or "gray", (1, 1, 1))))
-             for p in planes] + [({"channel": None, "name": "merge", "title": "Merge: " + ", ".join(
-        str(p["channel"]) for p in planes if p.get("merge", True))}, merge)]
-    for ax, (p, img) in zip(axes.ravel(), shown):
+    pw = 2.6  # panel width, inches
+    ph = pw * h / w
+    gap_x, bar_h, top_h = 0.15, 0.55, 0.55 if title else 0.3
+    W, H = cols * (pw + gap_x) + gap_x, nrows * (ph + 0.25 + bar_h) + top_h
+    fig = plt.figure(figsize=(W, H), facecolor=BG)
+    shown = [(p, _norm(p["plane"], r)[..., None] * np.array(_RGB.get(p.get("color") or "gray", (1, 1, 1))), r)
+             for p, r in zip(planes, ranges)] + [({"channel": None, "name": "merge", "title": "Merge: " + ", ".join(
+        str(p["channel"]) for p in planes if p.get("merge", True))}, merge, None)]
+    L_um = _nice_um(w * pixel_um) if pixel_um else None
+    for k, (p, img, r) in enumerate(shown):
+        i, j = divmod(k, cols)
+        ax = fig.add_axes([(gap_x + j * (pw + gap_x)) / W, 1 - (top_h + 0.25 + i * (ph + 0.25 + bar_h) + ph) / H,
+                           pw / W, ph / H])
         ax.imshow(img)
         head = p.get("title") or (f"Ch {p['channel']}" + (f": {p['name']}" if p.get("name") else ""))
         ax.set_title(head, color=FG, fontsize=9)
         if marks is not None and len(marks):
             ax.scatter(marks["x"].astype(float) - 0.5, marks["y"].astype(float) - 0.5, s=40, facecolors="none",
                        edgecolors="#00e5ff", linewidths=0.7)
-        if pixel_um:
-            L = 10 / pixel_um
-            ax.add_patch(Rectangle((w * 0.95 - L, h * 0.92), L, h * 0.015, color="white"))
-            ax.text(w * 0.95 - L / 2, h * 0.9, "10 µm", color="white", fontsize=6, ha="center")
+        if L_um:
+            scale_bar(ax, L_um, pixel_um, fontsize=6)
         ax.set_xticks([])
         ax.set_yticks([])
+        with plt.rc_context(_STYLE):
+            if r is not None:  # each channel is stretched on its own, so each gets its own bar
+                intensity_bar(ax, *r, tint_cmap(p.get("color") or "gray"), horizontal=True, fontsize=6)
+            else:
+                ax.text(0.5, -0.06, "each channel on its own range (see its bar)", transform=ax.transAxes,
+                        ha="center", va="top", fontsize=6, color="#aaa")
     if title:
-        fig.suptitle(title, color=FG, fontsize=10)
-    fig.tight_layout()
+        fig.suptitle(title, color=FG, fontsize=10, y=1 - 0.08 / H, va="top")
     dst = Path(dst)
     dst.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(dst, dpi=130, facecolor=BG)
@@ -1282,6 +1403,7 @@ def eb_figure(columns: list[dict], channels: list[dict], dst: str | Path, pixel_
     ``channels``: dicts with ``channel``, ``name``, ``color`` (merge color). Each channel has ONE
     display range for every column (from the darkest crop pixels to the brightest pixel around the EBs,
     so big nuclei may saturate), so brightness can be compared across columns, as figure guides recommend.
+    Each channel row ends in an intensity bar (a.u.) showing that range.
     """
     half = int(round(context_um / pixel_um / 2))
     bh = max(int(round(inset_um / pixel_um / 2)), 2)
@@ -1305,10 +1427,15 @@ def eb_figure(columns: list[dict], channels: list[dict], dst: str | Path, pixel_
 
     nr, nc = len(channels) + 1, len(columns)
     size = 2.3
-    fig = plt.figure(figsize=(size * nc + 0.4, size * nr + (0.75 if title else 0.45) + 0.2), facecolor="white")
+    fig = plt.figure(figsize=(size * nc + 1.15, size * nr + (0.75 if title else 0.45) + 0.2), facecolor="white")
     top = 1 - (0.75 if title else 0.45) / fig.get_figheight()
     bottom = 0.2 / fig.get_figheight()
-    cw, rh = (1 - 0.4 / fig.get_figwidth()) / nc, (top - bottom) / nr
+    cw, rh = (1 - 1.15 / fig.get_figwidth()) / nc, (top - bottom) / nr
+    W = fig.get_figwidth()
+    for i, ch in enumerate(channels):  # one display range per channel row, so one intensity bar per row
+        cm = tint_cmap(ch.get("color") or "gray") if colored else "gray"
+        intensity_bar(fig, *rng[ch["channel"]], cm, rect=[0.4 / W + nc * cw + 0.06 / W, top - (i + 1) * rh + 0.02 * rh,
+                                                            0.1 / W, 0.96 * rh], fontsize=7.5, color="#333")
     x0 = 0.4 / fig.get_figwidth()
     n = 2 * half
     ins = int(round(0.42 * n))  # inset size in crop pixels

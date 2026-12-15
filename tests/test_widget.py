@@ -552,7 +552,7 @@ def test_learn_gallery_has_every_animation(widget):
     assert win.topics.count() == len(LEARN) and win.movie is not None and win.movie.isValid()
     assert "Fluorescence" in win.caption.text() and not win.prev_btn.isEnabled()
     win.next_btn.click()
-    assert win.topics.currentRow() == 1 and "pixel size" in win.caption.text()
+    assert win.topics.currentRow() == 1 and "antibody" in win.caption.text()
     win.show_topic(len(LEARN) - 1)
     assert "Mitotic micronucleus" in win.caption.text() and not win.next_btn.isEnabled()
     win.close()

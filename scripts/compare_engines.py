@@ -8,7 +8,8 @@ Fiji run of the macro on the same images: the result columns, and the final sele
     python scripts/compare_engines.py <premarked folder> --run-fiji -o compare/   # runs Fiji ($FIJI_EXE)
 
 Writes ``comparison.csv`` (one row per EB, Fiji and Python values next to each other),
-``side_by_side.png`` (each EB box: Fiji's selection | Python's selection | differing pixels) and
+``side_by_side.png`` (each EB box: Fiji's selection | Python's selection | differing pixels, with an
+intensity bar in a.u. for the EB's display range) and
 prints a summary. The PNG shows image crops, so keep it out of git (CLAUDE.md rule 4).
 """
 
@@ -92,10 +93,12 @@ def figure(panels: list, out: Path) -> None:
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
+    from ebmn.explain import intensity_bar
+
     n = len(panels)
     cols = 3  # EBs per figure row, each EB = 3 panels
     rows = (n + cols - 1) // cols
-    fig, axes = plt.subplots(rows, cols * 3, figsize=(cols * 3 * 1.6, rows * 1.85))
+    fig, axes = plt.subplots(rows, cols * 3, figsize=(cols * 3 * 1.6, rows * 2.2))
     axes = np.atleast_2d(axes)
     for ax in axes.ravel():
         ax.axis("off")
@@ -109,12 +112,14 @@ def figure(panels: list, out: Path) -> None:
             rgb[outline(mask)] = color
             ax.imshow(rgb, interpolation="nearest")
             ax.set_title(f"{title}" + (f"\n{key[0][:16]} EB{key[1]} ({q})" if j == 0 else "\n"), fontsize=6)
+            if j == 1:  # Fiji and Python panels share this EB's display range
+                intensity_bar(ax, lo, max(hi, lo + 1), horizontal=True, fontsize=4.5, color="black")
         ax = axes[r, c * 3 + 2]
         diff = fmask ^ pmask
         ax.imshow(diff, cmap="gray", vmin=0, vmax=1, interpolation="nearest")
         ax.set_title(f"differing pixels\n{int(diff.sum())}", fontsize=6)
     fig.suptitle("FIJIDTAcc final selection per EB: Fiji (yellow) vs Python engine (cyan)", fontsize=9)
-    fig.tight_layout()
+    fig.tight_layout(h_pad=3.0)  # room under each row for the intensity bars
     fig.savefig(out, dpi=170)
     plt.close(fig)
 

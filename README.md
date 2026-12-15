@@ -209,7 +209,7 @@ largest, all on one intensity scale. Saved as `results/eb_gallery_groups.png`.
 
 ## Learn: how it works
 
-Eighteen short animations, in reading order. The same ones are in the app: **Learn: how it works**
+Nineteen short animations, in reading order. The same ones are in the app: **Learn: how it works**
 at the top of the panel, or the ⓘ next to each setting. They are drawn from formulas, synthetic
 images and the app's own code (PSF, Richardson-Lucy, the CNN) by `scripts/make_explainers.py`;
 captions live in `ebmn/ui/help.py` (`LEARN`).
@@ -217,39 +217,43 @@ captions live in `ebmn/ui/help.py` (`LEARN`).
 <table>
 <tr>
 <td width="50%" valign="top"><img src="ebmn/ui/explainers/fluorescence.gif" width="400" alt="Fluorescence and DAPI"><br><b>1. Fluorescence and DAPI.</b> DAPI sits in AT-rich DNA, absorbs UV (~358 nm) and emits blue (~461 nm); a dichroic mirror and filters send only that blue light to the camera, so DNA glows on a dark background.</td>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/magnification.gif" width="400" alt="Magnification and NA"><br><b>2. Magnification and NA: pixel size and sharpness.</b> Magnification decides how big each pixel is (camera pixel ÷ magnification, e.g. 6.5 µm ÷ 40 = 0.16 µm); NA decides how sharp the picture is. Both are printed on the objective.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/dyes_antibodies.gif" width="400" alt="DAPI vs antibody staining"><br><b>2. DAPI vs antibody staining.</b> DAPI is a small dye that binds DNA itself, so every bit of DNA glows. An antibody stain finds one target (e.g. pH3S10 on mitotic chromosomes): the primary antibody binds it, and secondary antibodies carrying fluorophores bind the primary and amplify the signal. Both intensities are in a.u.; only DAPI's follows the amount of DNA.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/pixel_size.gif" width="400" alt="Pixel size and area"><br><b>3. Pixel size and area.</b> Area is counted in pixels and converted with the pixel size squared, so a wrong pixel size scales every area.</td>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/numerical_aperture.gif" width="400" alt="Numerical aperture"><br><b>4. Numerical aperture.</b> A wider front lens collects light at steeper angles (higher NA), so the blur spot is smaller (0.61·λ/NA). Oil lets NA go above 1.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/magnification.gif" width="400" alt="Magnification and NA"><br><b>3. Magnification and NA: pixel size and sharpness.</b> Magnification decides how big each pixel is (camera pixel ÷ magnification, e.g. 6.5 µm ÷ 40 = 0.16 µm); NA decides how sharp the picture is. Both are printed on the objective.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/pixel_size.gif" width="400" alt="Pixel size and area"><br><b>4. Pixel size and area.</b> Area is counted in pixels and converted with the pixel size squared, so a wrong pixel size scales every area.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/slices.gif" width="400" alt="Slices (z-stack)"><br><b>5. Slices (z-stack).</b> A stack is many focal planes. FIJIDTAcc finds each EB's brightest slice and measures there.</td>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/zstack_3d.gif" width="400" alt="Z-stack in 3D"><br><b>6. Z-stack in 3D.</b> FIJIDTAcc measures every slice within 9 µm of your mark and keeps the one with the highest mean intensity of a good selection. In 3D the EB looks ~3x taller than wide: that is the PSF.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/numerical_aperture.gif" width="400" alt="Numerical aperture"><br><b>5. Numerical aperture.</b> A wider front lens collects light at steeper angles (higher NA), so the blur spot is smaller (0.61·λ/NA). Oil lets NA go above 1.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/slices.gif" width="400" alt="Slices (z-stack)"><br><b>6. Slices (z-stack).</b> A stack is many focal planes. FIJIDTAcc finds each EB's brightest slice and measures there.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/psf.gif" width="400" alt="PSF and deconvolution"><br><b>7. PSF and deconvolution.</b> Each point blurs in an hourglass shape above and below focus. Deconvolution puts light back where it came from; it is an extra copy, raw stays the default.</td>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/threshold_3d.gif" width="400" alt="Thresholding in 3D"><br><b>8. Thresholding in 3D.</b> The EB box as an intensity mountain: everything above the threshold plane is the EB, so a lower threshold gives a bigger area.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/zstack_3d.gif" width="400" alt="Z-stack in 3D"><br><b>7. Z-stack in 3D.</b> FIJIDTAcc measures every slice within 9 µm of your mark and keeps the one with the highest mean intensity of a good selection. In 3D the EB looks ~3x taller than wide: that is the PSF.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/psf.gif" width="400" alt="PSF and deconvolution"><br><b>8. PSF and deconvolution.</b> Each point blurs in an hourglass shape above and below focus. Deconvolution puts light back where it came from; it is an extra copy, raw stays the default.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/dta.gif" width="400" alt="How FIJIDTAcc picks the threshold"><br><b>9. How FIJIDTAcc picks the threshold.</b> Derivative threshold analysis: 8 lines from the centre, 4.25 µm long and 0.85 µm wide; on each, the intensity where it drops fastest; their mean is the EB's threshold.</td>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/watershed_3d.gif" width="400" alt="Watershed in 3D"><br><b>10. Watershed in 3D.</b> When an EB touches a MIC or MAC, one threshold merges them. Watershed treats the mask as a landscape and cuts at the narrow neck, so the EB is measured alone.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/threshold_3d.gif" width="400" alt="Thresholding in 3D"><br><b>9. Thresholding in 3D.</b> The EB box as an intensity mountain: everything above the threshold plane is the EB, so a lower threshold gives a bigger area.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/dta.gif" width="400" alt="How FIJIDTAcc picks the threshold"><br><b>10. How FIJIDTAcc picks the threshold.</b> Derivative threshold analysis: 8 lines from the centre, 4.25 µm long and 0.85 µm wide; on each, the intensity where it drops fastest; their mean is the EB's threshold.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/circularity.gif" width="400" alt="Circularity"><br><b>11. Circularity.</b> 4π·area/perimeter²: 1 for a circle, lower for elongated, star-shaped, granulated or merged objects. FIJIDTAcc's default minimum is 0.5 and Watershed splits EBs from touching nuclei.</td>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/filters.gif" width="400" alt="Filters the CNN sees"><br><b>12. Filters the CNN sees.</b> Background subtraction (top-hat or difference of Gaussians), CLAHE and a light blur make EBs stand out before the CNN looks.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/watershed_3d.gif" width="400" alt="Watershed in 3D"><br><b>11. Watershed in 3D.</b> When an EB touches a MIC or MAC, one threshold merges them. Watershed treats the mask as a landscape and cuts at the narrow neck, so the EB is measured alone.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/circularity.gif" width="400" alt="Circularity"><br><b>12. Circularity.</b> 4π·area/perimeter²: 1 for a circle, lower for elongated, star-shaped, granulated or merged objects. FIJIDTAcc's default minimum is 0.5 and Watershed splits EBs from touching nuclei.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/cnn.gif" width="400" alt="CNN1: finding EBs"><br><b>13. CNN1: finding EBs.</b> A 50 px window slides over the image; the CNN scores each position, and the peaks become suggestions.</td>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/training.gif" width="400" alt="Training on your review"><br><b>14. Training on your review.</b> Kept marks are label 1, deleted suggestions label 0. Each epoch the loss drops and accuracy rises; then the new model scores whole images.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/filters.gif" width="400" alt="Filters the CNN sees"><br><b>13. Filters the CNN sees.</b> Background subtraction (top-hat or difference of Gaussians), CLAHE and a light blur make EBs stand out before the CNN looks.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/cnn.gif" width="400" alt="CNN1: finding EBs"><br><b>14. CNN1: finding EBs.</b> A 50 px window slides over the image; the CNN scores each position, and the peaks become suggestions.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/pipeline.gif" width="400" alt="CNN1 to FIJIDTAcc to CNN2"><br><b>15. CNN1 to FIJIDTAcc to CNN2.</b> CNN1 finds EBs, FIJIDTAcc measures them, the mitotic MIC check turns dividing micronuclei into bad selections, and the good EBs' boxes and masks teach CNN2 to draw the masks.</td>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/unet.gif" width="400" alt="CNN2 (U-Net) as dots"><br><b>16. CNN2 (U-Net) as dots.</b> Every dot is a pixel or neuron: weighted sums with ReLU going down and back up, then a sigmoid gives each pixel a probability of being EB.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/training.gif" width="400" alt="Training on your review"><br><b>15. Training on your review.</b> Kept marks are label 1, deleted suggestions label 0. Each epoch the loss drops and accuracy rises; then the new model scores whole images.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/pipeline.gif" width="400" alt="CNN1 to FIJIDTAcc to CNN2"><br><b>16. CNN1 to FIJIDTAcc to CNN2.</b> CNN1 finds EBs, FIJIDTAcc measures them, the mitotic MIC check turns dividing micronuclei into bad selections, and the good EBs' boxes and masks teach CNN2 to draw the masks.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/sample_size.gif" width="400" alt="Comparing strains: why many EBs"><br><b>17. Comparing strains: why many EBs.</b> Two strains whose EBs differ a little, as box-and-whisker plots. With few EBs neither the Mann-Whitney U test (EBs) nor the Wilcoxon signed-rank test (paired replicates), both two-sided, can tell them apart; with many EBs from several replicates they can. Then the same EBs as histograms, flat and in 3D.</td>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/mic_check.gif" width="400" alt="Mitotic micronucleus check"><br><b>18. Mitotic micronucleus check.</b> Three DAPI spots outside the macronucleus look alike: one EB and a micronucleus dividing in two. α-pH3S10 lights up both halves, so they become bad selections and only the EB counts.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/unet.gif" width="400" alt="CNN2 (U-Net) as dots"><br><b>17. CNN2 (U-Net) as dots.</b> Every dot is a pixel or neuron: weighted sums with ReLU going down and back up, then a sigmoid gives each pixel a probability of being EB.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/sample_size.gif" width="400" alt="Comparing strains: why many EBs"><br><b>18. Comparing strains: why many EBs.</b> Two strains whose EBs differ a little, as box-and-whisker plots. With few EBs neither the Mann-Whitney U test (EBs) nor the Wilcoxon signed-rank test (paired replicates), both two-sided, can tell them apart; with many EBs from several replicates they can. Then the same EBs as histograms, flat and in 3D.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/mic_check.gif" width="400" alt="Mitotic micronucleus check"><br><b>19. Mitotic micronucleus check.</b> Three DAPI spots outside the macronucleus look alike: one EB and a micronucleus dividing in two. α-pH3S10 lights up both halves, so they become bad selections and only the EB counts.</td>
+<td width="50%" valign="top"></td>
 </tr>
 </table>
 
