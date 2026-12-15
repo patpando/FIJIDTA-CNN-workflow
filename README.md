@@ -356,6 +356,12 @@ thesis archive: no raw stacks, and no `.pth` unless you add `--weights`.
 
 ## Tips
 
+- **File structure:** one data folder per project, one subfolder per strain, files named
+  `date_strain_set_pos` (`20210424_Twi8KO_set1_pos_5.tif`, `_` only between parts) so *Compare
+  groups* can sort them. Keep only stacks in the data folder (every TIFF there is listed; keep the
+  original or its premarked copy, not both), don't rename or move images once started (outputs are
+  filed by path), and keep one output folder per project. The full list is in the
+  [lab protocol](docs/PROTOCOL.md#file-structure).
 - **Small screen:** the panel scrolls; drag its left edge to widen it. Use the Slice slider in
   *View* if napari's own slider is hidden.
 - **Mark each EB on its sharpest slice.** FIJIDTAcc searches around the mark, but the right slice
