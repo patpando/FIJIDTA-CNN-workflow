@@ -1,6 +1,6 @@
 # FIJIDTA-CNN workflow: lab protocol
 
-Patrick Pando, Lee lab (WWU). Updated 2026-12-10. This is the repository copy of the lab protocol;
+Patrick Pando, Lee lab (WWU). Updated 2026-12-15. This is the repository copy of the lab protocol;
 it is updated together with the app.
 
 ## What this is and what you need
@@ -295,6 +295,49 @@ through), or the ⓘ next to any setting. All twenty are also in the
     (widefield or confocal), so deconvolution uses the right PSF.
 
 ## Tips
+
+### File structure
+
+A layout that works well, with one data folder per project and one subfolder per strain:
+
+```
+EB_project\                          <- pick this as the Data folder
+  WT\
+    20210424_WT_set1_pos_1.tif
+    20210424_WT_set1_pos_2.tif
+  Twi8KO\
+    20210424_Twi8KO_set1_pos_5.tif
+  ebmn_output\                       <- made by the app; don't edit by hand
+    images\Twi8KO__20210424_Twi8KO_set1_pos_5\marks.csv
+    results\  training\  models\  exports\  manifest.csv
+```
+
+- **Name files `date_strain_set_pos`,** for example `20210424_Twi8KO_set1_pos_5.tif`. Use `_` only
+  between the parts (`Twi8KO`, not `Twi8_KO`) and no spaces. Then the ready-made rules in
+  **Compare groups…** sort images by strain, strain and set, or date with one click. Strain
+  subfolders work too: use the *Subfolder* rule.
+- **Only stacks in the data folder.** Every TIFF in the data folder and its subfolders shows up in
+  the image list. Keep Fiji results, screenshots and deconvolved copies (`ebmn deconvolve`) in
+  another folder, and keep either the original stack or its premarked copy there, not both, or the
+  image is counted twice. Output folders (`ebmn_output`) are skipped automatically.
+- **Raw images stay untouched.** The app only reads them; everything it makes goes into the output
+  folder. Keep the originals on the lab drive or SharePoint as the master copy.
+- **Don't rename or move images once you have started.** Outputs are filed by the image's path
+  inside the data folder (`images\<subfolder>__<name>\`), so a renamed or moved stack looks like
+  a new image and its marks and results don't follow it. The same file name in two subfolders is
+  fine.
+- **One output folder per project.** Keep using the same *Save outputs in* folder, so marks,
+  training set, models and groups build up together. For images in more than one place, use
+  **Add another folder…** instead of starting a second output folder.
+- **Shared folders:** if several people work on the same SharePoint data, let each person pick an
+  output folder of their own (for example in Documents), so two people never edit the same marks
+  at the same time. Share results with **Package outputs (.zip)**.
+- **Weights:** keep `.pth` files you are given in the app's `weights` folder; models you train are
+  saved in the output folder's `models\` with a `.json` note on what they were trained on. `.pth`
+  files are big, so **Package outputs** leaves them out: share them directly or through a GitHub
+  Release.
+
+### Working in the app
 
 - **Intensity bars:** every picture the app makes from your images has an intensity bar labelled
   *Intensity (a.u.)* next to it, and a µm scale bar. The bar shows the display range: its bottom
