@@ -465,7 +465,7 @@ function DerivativeThresh(EBbox) {
 	for (i = 0; i < 8; i++) { // for 8 lines
 		point2x = (x - lineLengthpixel);
 		point2y = y;
-		angle = 0.785 * i; // 45 degree rotation times i
+		angle = PI / 4 * i; // 45 degree rotation times i. FIX: exactly PI / 4 (was 0.785; changes the golden numbers, see HEADLESS_FIXES.md)
 		newX = x + ((point2x - x) * (Math.cos(angle)) - ((point2y - y)) * (Math.sin(angle)));
 		newY = y + ((point2x - x) * (Math.sin(angle)) + ((point2y - y)) * (Math.cos(angle))); // makes lines in a circle
 		makeLine(midWidth, midHeight, newX, newY, lineWidthpixel);
@@ -753,7 +753,7 @@ function makeDerivativeCircle(x, y, img2) {
 	for (i = 0; i < 8; i++) { // For loop makes 8 lines
 		point2x = (x - lineLengthpixel);
 		point2y = y;
-		angle = 0.785 * i;
+		angle = PI / 4 * i; // FIX: exactly PI / 4 (was 0.785)
 		newX = x + ((point2x - x) * (Math.cos(angle)) - ((point2y - y)) * (Math.sin(angle)));
 		newY = y + ((point2x - x) * (Math.sin(angle)) + ((point2y - y)) * (Math.cos(angle))); // Makes 8 lines in a circle from center x, y
 		makeLine(x, y, newX, newY, lineWidthpixel);

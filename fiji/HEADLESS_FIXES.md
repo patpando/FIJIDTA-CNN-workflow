@@ -5,8 +5,9 @@
 December 2026. Each changed line carries a `// FIX:` comment, and `tests/test_fiji_bridge.py`
 lists every original code line that was changed (`CHANGED_LINES`).
 
-**None of these fixes changes the golden-test numbers.** The three golden stacks give the same
-table as before: 21 of 23 Good, mean good area 5.0431 µm².
+**Only one fix changes the golden-test numbers: the DTA angle (last row).** All the others give the
+same table as the published macro. With the angle fix the three golden stacks give 21 of 23 Good,
+mean good area 5.0126 µm² (published macro: 5.0431 µm²).
 
 | Fix | Why |
 | --- | --- |
@@ -24,6 +25,19 @@ table as before: 21 of 23 Good, mean good area 5.0431 µm².
 | Parentheses in `A && (B || C)` conditions | ImageJ already evaluates them this way; now they also read that way. |
 | Dialog and comment typos | Text only. |
 
-Not changed, because it would change the golden numbers: the DTA line angle stays `0.785 * i`
-(exact `PI / 4` changes 29 values and the mean good area to 5.0126 µm²). EBs whose box is cut by
-the image edge are still analysed from the cut box's middle.
+## The DTA angle: 0.785 → PI / 4 (changes the golden numbers)
+
+The 8 DTA lines were `0.785 * i` rad apart, which approximates 45° (π/4 = 0.785398...). The last line
+(i = 7) was 0.16° off, and because DTA takes the first drop along each line, that shift moves the
+threshold slightly. Patrick decided on 2026-12-17 to use exactly `PI / 4`, in the headless macro and
+the Python engine (the published macro is unchanged). On the golden stacks this changes 29 values:
+every `EB Threshold` moves slightly; `20230627_N2KO_11` EB 13 (Good) goes from 8.135 to 7.496 µm²
+(threshold 752.8 → 800.9, circularity 0.863 → 0.885); `N2KO_set1_pos_1-1` EB 4 (Bad) from 30.304 to
+30.014 µm². Quality calls are the same (21 of 23 Good); mean good area 5.0431 → 5.0126 µm² (−0.6%),
+mean good intensity 1140.494 → 1141.337.
+
+`tests/golden/cases/lee_lab_40x/expected.csv` was re-baselined from the headless macro in plain
+ImageJ 1.54f (ij.jar), and the Python engine gives the identical table. Patrick's dialog run of the
+published macro is kept as `expected_original_macro.csv`.
+
+EBs whose box is cut by the image edge are still analysed from the cut box's middle.

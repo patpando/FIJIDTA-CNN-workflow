@@ -47,7 +47,7 @@ HELP: dict[str, tuple[str, str, str | None]] = {
         "Run FIJIDTAcc in Python (fast, no Fiji needed) or in Fiji. Both give the same table.",
         "<b>Python</b> is FIJIDTAcc rewritten step by step in Python, down to ImageJ's line profiles, "
         "threshold outlines, perimeters and Watershed. On Patrick's golden images it gives the same table as "
-        "the macro in Fiji (21 of 23 good, mean area 5.0431 µm²) in a few seconds instead of starting Fiji. "
+        "the macro in Fiji (21 of 23 good, mean area 5.0126 µm²) in a few seconds instead of starting Fiji. "
         "<b>Fiji</b> runs the macro itself; use it to double-check, or to keep FIJIDTAcc's EB image stacks "
         "and masks for U-Net training (these come only from Fiji).", "dta.gif"),
     "fiji": (

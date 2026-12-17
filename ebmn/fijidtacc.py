@@ -7,7 +7,7 @@ ImageJ routines ported in :mod:`ebmn.ijport`, and must give the golden test's ta
 Method (Pando thesis, "Developing FIJIDTAcc"):
 
 1. **First circle** (``firstCircle`` / ``makeDerivativeCircle``): from the user's mark, 8 lines of
-   half the EB box (``0.785 * i`` rad apart, ``line_width_um`` wide). On each line's profile the
+   half the EB box (``PI / 4 * i`` rad apart, ``line_width_um`` wide). On each line's profile the
    steepest drop (central difference) before the slope turns flat or up; the mean distance is the
    radius, at least ``min_circle_radius_um``.
 2. **HIP per slice** (``checkSlices`` / ``findHIP``): on each of the ``z_search_um`` slices around the
@@ -50,7 +50,7 @@ DEFAULTS = {
     "post_process": True,
 }
 WATERSHED_BIAS = 0.25  # Wbias
-ANGLE_STEP = 0.785  # 45 degrees as in the macro (Patrick: keep 0.785, not pi/4)
+ANGLE_STEP = math.pi / 4  # 45 degrees exactly, as PI / 4 in the headless macro (the published macro has 0.785)
 DIRECTIONS = ["leftIntensity", "topLeftIntensity", "topIntensity", "topRightIntensity", "rightIntensity",
               "botRightIntensity", "botIntensity", "botLeftIntensity"]  # line i = 0..7
 

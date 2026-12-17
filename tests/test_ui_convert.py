@@ -27,5 +27,5 @@ def test_results_layer_from_real_table():
 def test_summary_matches_fijidtacc_log():
     s = convert.summary(read_fijidtacc_table(EXPECTED))
     assert s.startswith("21 / 23 good")
-    assert "mean area 5.0430" in s or "mean area 5.0431" in s
-    assert "mean intensity 1140.494" in s
+    assert "mean area 5.0126" in s  # DTA angle exactly PI / 4 (5.0431 with the published macro's 0.785)
+    assert "mean intensity 1141.337" in s
