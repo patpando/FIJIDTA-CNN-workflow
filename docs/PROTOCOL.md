@@ -196,6 +196,16 @@ TIFF. You can still open any image and add or delete marks first.
 area and more per group, with a Mann-Whitney p against the reference (WT if there is one).
 **Export CSV…** saves the numbers; **EB gallery by group** shows each strain's images with their EBs.
 
+**EBs per cell:** in the *Cells (EBs per cell)* box, click **Find cells**. The cells are outlined on
+the DAPI channel, stretched until the faint cytoplasm shows, and touching cells are split at their
+macronuclei (each cell of a mating pair is its own cell). Check the yellow outlines: to fix one,
+select the *Cells* layer, then paint with the brush (the selected cell number), recolour a whole cell
+with the bucket (to merge two), or paint 0 to erase; a new number makes a new cell. Click **Save cells
++ count EBs**: each cell shows how many EBs it holds, also cells with none. Cells cut by the image edge,
+merged or oddly sized are flagged (⚑) and left out of the statistics. **Find cells in batch** does a
+whole folder (cells you already fixed are kept). *Compare groups* then shows EBs per cell and % of
+cells with an EB for each strain, and **Export CSV…** adds every cell with its group.
+
 ![Compare groups: groups made from the file names, mean EB area per strain and p against WT](images/08_compare_groups.png)
 
 ![EB gallery by group: each strain's images (lettered) and EB tiles tagged with image and mark](images/09_eb_gallery_by_group.png)
@@ -404,6 +414,7 @@ panel.
 | Find EBs in a whole folder, no review | `ebmn detect "<folder>" -o points.csv --workspace "<folder>\ebmn_output"` |
 | Measure premarked TIFFs (Python engine) | `ebmn measure "<premarked folder>" out\` |
 | Measure in Fiji instead | `ebmn measure "<premarked folder>" out\ --engine fiji --fiji "<Fiji launcher>"` |
+| Outline cells, EBs per cell | `ebmn cells "<data folder>" -w "<output folder>"` |
 | Train from a training set | `ebmn train "<output folder>\training\training_set.csv" -o my_cnn.pth` |
 | Zip an output folder | `ebmn package "<output folder>"` |
 | Fast copy for big batches | `ebmn to-zarr "<data folder>" "<new folder>"` |

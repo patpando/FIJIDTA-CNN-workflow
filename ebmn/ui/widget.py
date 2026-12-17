@@ -37,6 +37,9 @@ from .help import HelpDialog, LearnWindow, tooltip
 MARKS = "EB marks"
 CANDIDATES = "CNN candidates"
 RESULTS = "FIJIDTAcc results"
+CELLS = "Cells"
+CELL_SIGNAL = "Cells: DAPI stretched"
+CELL_COUNTS = "EBs per cell"
 DECON = "DAPI deconvolved"
 MIRROR = "EB marks (deconvolved side)"
 DEFAULT_TRAINING = CONFIG_DIR.parent / "training" / "training_set.csv"
@@ -437,6 +440,27 @@ class EBMNWidget(QWidget):
         row.addWidget(self._info("eb_boxes", "EB boxes, stacks and masks"))
         lay.addLayout(row)
 
+        # --- cells: which cell each EB is in (EBs per cell, cells with none)
+        box = self._box("Cells (EBs per cell)", "cells")
+        vb = QVBoxLayout(box)
+        row = QHBoxLayout()
+        row.addWidget(self._label("Outline on", "cells"))
+        self.cell_source = QComboBox()
+        self.cell_source.setToolTip("What the cells are outlined on. DAPI (stretched) works without other channels.")
+        self.cell_source.addItem("DAPI (stretched)", ("dapi", None))
+        row.addWidget(self.cell_source, 1)
+        vb.addLayout(row)
+        row = QHBoxLayout()
+        self.find_cells_btn = self._button(row, "Find cells", self.find_cells)
+        self.save_cells_btn = self._button(row, "Save cells + count EBs", self.save_cells)
+        self.batch_cells_btn = self._button(row, "Find cells in batch", self.batch_cells)
+        vb.addLayout(row)
+        self.cells_note = QLabel("Outline the cells, fix them on the 'Cells' layer (paint, erase, fill), then save. "
+                                 "Every cell counts, also cells with no EB.")
+        self.cells_note.setWordWrap(True)
+        vb.addWidget(self.cells_note)
+        lay.addWidget(box)
+
         # --- teach the CNN
         row = QHBoxLayout()
         self.add_train_btn = self._button(row, "5. Add this image to the training set", self.add_to_training)
@@ -509,7 +533,8 @@ class EBMNWidget(QWidget):
 
         for w, key in ((self.detect_btn, "detect"), (self.measure_btn, "measure"), (self.add_train_btn, "train"),
                        (self.train_btn, "train"), (self.min_conf, "min_conf"), (self.batch_detect_btn, "batch"),
-                       (self.batch_measure_btn, "batch"), (self.decon_btn, "psf"), (self.group_pick, "groups")):
+                       (self.batch_measure_btn, "batch"), (self.decon_btn, "psf"), (self.group_pick, "groups"),
+                       (self.find_cells_btn, "cells"), (self.save_cells_btn, "cells"), (self.batch_cells_btn, "batch")):
             w.setToolTip(tooltip(key))
         self._config_changed()
         self._show_info()
@@ -880,6 +905,8 @@ class EBMNWidget(QWidget):
                 self.show_results(prev, save=False, variant=variant)
         self._loaded_marks = pts
         self._fill_check_channels()
+        self._fill_cell_sources()
+        self._show_saved_cells()
         self.ws.update(self.path, n_marks=len(pts), slices=si.shape[0], channels=si.shape[1],
                        size=f"{si.shape[3]}x{si.shape[2]}")
         self._refresh_list()
@@ -1579,6 +1606,155 @@ class EBMNWidget(QWidget):
             text = f"[{variant}] {text}" + (f"\n[{other}] {convert.summary(prev)}" if prev is not None else "")
         self._say(text)
 
+    # ------------------------------------------------------------------ cells: EBs per cell
+    def _fill_cell_sources(self):
+        """DAPI (stretched), then the image's other channels (DIC by its texture, others as fluorescence)."""
+        from ..channels import is_transmitted
+
+        keep = self.cell_source.currentData()
+        self.cell_source.blockSignals(True)
+        self.cell_source.clear()
+        self.cell_source.addItem("DAPI (stretched)", ("dapi", None))
+        names = self.channel_names()
+        for c in range(1, int(self.info.get("n_channels", 1) or 1) + 1):
+            if c == self.channel.value():
+                continue
+            name = names.get(c, "")
+            mode = "dic" if is_transmitted(name) else "fluorescence"
+            self.cell_source.addItem(f"Ch {c}{': ' + name if name else ''} ({'DIC texture' if mode == 'dic' else 'fluorescence'})",
+                                     (mode, c))
+        i = self.cell_source.findData(keep) if keep else 0
+        self.cell_source.setCurrentIndex(max(i, 0))
+        self.cell_source.blockSignals(False)
+
+    def _cells_cfg(self) -> dict:
+        mode, c = self.cell_source.currentData() or ("dapi", None)
+        return {**self.cfg, "cells": {**(self.cfg.get("cells") or {}), "outline": mode, "outline_channel": c}}
+
+    def find_cells(self):
+        """Outline the cells of the open image (a background job); fix them, then Save cells."""
+        if self.path is None:
+            return self._say("Open a stack first.")
+        px = self.info.get("pixel_um")
+        if not px or self.calib.get("pixel_um", (None,))[0] is None:
+            return self._say("Set the pixel size under Image info first (cell sizes are in µm).")
+        from .. import cells
+
+        cfg, dapi, path = self._cells_cfg(), self.dapi, self.path
+        s = cells.settings(cfg)
+
+        def run(progress):
+            other = stack.read_dapi(path, int(s["outline_channel"])) if s["outline"] != "dapi" else None
+            return cells.find_cells(dapi, px, cfg, other, return_signal=True)
+
+        self._start_job("Finding cells", run, self._show_cells, indeterminate=True)
+
+    def _show_cells(self, found, saved: bool = False):
+        labels, signal = found if isinstance(found, tuple) else (found, None)
+        for name in (CELLS, CELL_SIGNAL, CELL_COUNTS):
+            if name in self.viewer.layers:
+                self.viewer.layers.remove(name)
+        sc = self._scale()[1:]
+        if signal is not None:
+            self.viewer.add_image(signal, name=CELL_SIGNAL, scale=sc, colormap="gray", opacity=0.6, visible=False)
+        lay = self.viewer.add_labels(np.asarray(labels).astype(np.int32), name=CELLS, scale=sc, opacity=0.5)
+        lay.contour = 2  # outlines only, so the EBs inside stay visible
+        lay.brush_size = 15
+        self._update_cell_counts()
+        if MARKS in self.viewer.layers:  # keep the marks on top and active
+            self.viewer.layers.move(self.viewer.layers.index(MARKS), len(self.viewer.layers) - 1)
+            self.viewer.layers.selection.active = self.viewer.layers[MARKS]
+        n = int(np.asarray(labels).max())
+        self.cells_note.setText(
+            f"{n} cells{' (saved)' if saved else ''}. To fix: select the 'Cells' layer; paint (brush) adds to the "
+            f"selected cell number, fill (bucket) recolours a cell, 0 erases; a new number makes a new cell. "
+            f"Then Save cells + count EBs.")
+
+    def _update_cell_counts(self, table: pd.DataFrame | None = None):
+        """A text label on each cell: how many marks are in it (flagged cells in orange)."""
+        from .. import cells
+
+        lay = self._layer(CELLS)
+        if lay is None:
+            return None
+        labels = np.asarray(lay.data)
+        if table is None:
+            table = cells.cell_table(labels, self.info.get("pixel_um", 1.0), self.marks())
+        if CELL_COUNTS in self.viewer.layers:
+            self.viewer.layers.remove(CELL_COUNTS)
+        if not len(table):
+            return table
+        pts = np.c_[table["y"].to_numpy(float) - 0.5, table["x"].to_numpy(float) - 0.5]
+        n = table["ebs_good"].where(table["ebs_good"].notna(), table["ebs_marked"]) if "ebs_good" in table else table["ebs_marked"]
+        flag = table["flag"].fillna("").astype(str)
+        text = [f"{int(c)}: {int(k)} EB" + (" ⚑" if f else "") for c, k, f in zip(table["cell"], n, flag)]
+        self.viewer.add_points(pts, name=CELL_COUNTS, scale=self._scale()[1:], size=1, face_color="transparent",
+                               border_width=0, features={"text": text, "flagged": flag != ""},
+                               text={"string": "{text}", "color": "yellow", "size": 10})
+        return table
+
+    def save_cells(self):
+        """Save the (fixed) outlines and count each cell's EBs: marks, and FIJIDTAcc's good EBs if measured."""
+        lay = self._layer(CELLS)
+        if self.path is None or lay is None:
+            return self._say("Find cells first.")
+        if self._ensure_workspace() is None:
+            return self._say("Choose where to save outputs first.")
+        from .. import cells
+
+        self.save_marks()
+        px = self.info.get("pixel_um", 1.0)
+        labels = np.asarray(lay.data)
+        dapi = self.dapi if not hasattr(self.dapi, "compute") else cells.projection(self.dapi, "max")
+        table = self.ws.save_cells(self.path, labels, px, self.marks(), dapi, self._cells_cfg())
+        saved, _ = self.ws.load_cells(self.path)
+        if saved is not None and not np.array_equal(saved, labels):  # renumbered 1..n
+            lay.data = saved.astype(np.int32)
+        self._update_cell_counts(table)
+        sm = cells.summary(table)
+        counted = "good EBs (FIJIDTAcc)" if sm["counted"] == "ebs_good" else "marked EBs"
+        outside = table.attrs.get("ebs_in_no_cell", 0)
+        self.cells_note.setText(
+            f"Saved {len(table)} cells ({sm['cells_flagged']} flagged: edge, merged or odd size; left out of stats). "
+            f"{sm['ebs_per_cell']:.2f} {counted} per cell, {sm['pct_cells_with_eb']:.0f}% of cells have one, "
+            f"at most {sm['max_ebs_in_a_cell']} in a cell." + (f" {outside} marks are in no cell." if outside else ""))
+        self._refresh_list()
+        if self.compare_window is not None and self.compare_window.isVisible():
+            self.compare_window.refresh(recollect=True)
+        return table
+
+    def _show_saved_cells(self):
+        if self.ws is None or self.path is None:
+            return
+        labels, table = self.ws.load_cells(self.path)
+        for name in (CELLS, CELL_SIGNAL, CELL_COUNTS):
+            if labels is None and name in self.viewer.layers:
+                self.viewer.layers.remove(name)
+        if labels is not None and labels.shape == tuple(self.dapi.shape[1:]):
+            self._show_cells(labels, saved=True)
+            if table is not None:
+                self._update_cell_counts(table)
+
+    def batch_cells(self):
+        """Outline cells and count EBs per cell in many images (images with saved cells are kept)."""
+        paths = self.batch_images()
+        if not paths or self._ensure_workspace() is None:
+            return self._say("Select images in the list (or choose 'All images shown') first.")
+        from ..batch import cells_images
+
+        self.save_marks()
+        ws, cfg, ch = self.ws, self._cells_cfg(), self.channel.value()
+        cals = {p: self._calibration(stack.stack_info(p), p) for p in paths}  # main thread
+
+        def done(r):
+            self._batch_done(r, "Outlined cells in")
+            self._show_saved_cells()
+
+        self._start_job(f"Finding cells in {len(paths)} images",
+                        lambda progress: cells_images(ws, paths, cfg, ch, lambda p: cals[p]["pixel_um"][0],
+                                                      progress=progress),
+                        done, cancelled_note="Images finished before the cancel are saved.")
+
     # ------------------------------------------------------------------ pictures from the user's own data
     def _explain_inputs(self):
         """(DAPI stack of the measured variant, pixel µm, z µm, output folder) or None with a message."""
@@ -2124,7 +2300,8 @@ class EBMNWidget(QWidget):
     def _lock(self, busy: bool):
         """While a long step runs, steps that would clash with it are greyed out."""
         for w in (self.detect_btn, self.measure_btn, self.train_btn, self.decon_btn, self.add_train_btn,
-                  self.open_btn, self.image_list, self.batch_detect_btn, self.batch_measure_btn, self.channel, self.explain_btn, self.gallery_btn, self.figure_btn, self.channels_eb_btn, self.gallery_context,
+                  self.open_btn, self.image_list, self.batch_detect_btn, self.batch_measure_btn, self.channel,
+                  self.find_cells_btn, self.save_cells_btn, self.batch_cells_btn, self.explain_btn, self.gallery_btn, self.figure_btn, self.channels_eb_btn, self.gallery_context,
                   *self.part_boxes.values()):
             w.setEnabled(not busy)
 

@@ -136,6 +136,19 @@ HELP: dict[str, tuple[str, str, str | None]] = {
         "measures it: area, mean intensity and circularity (4π · area / perimeter², 1 for a perfect circle). Its "
         "threshold comes from 8 lines out from the centre (animation). Green = good, red = bad, yellow = saturated. "
         "Needs a known pixel size. More in <b>Learn</b>: thresholding and Watershed in 3D, circularity.", "dta.gif"),
+    "cells": (
+        "Which cell each EB is in: outline the cells, fix them if needed, and count EBs per cell (also cells with none).",
+        "Statistics need EBs <i>per cell</i>: one cell can hold several EBs, many hold none. <b>Find cells</b> outlines "
+        "the cells on the DAPI channel stretched until the faint glow of the cytoplasm shows (background removed, "
+        "log scale); the cutoff sits 80% of the way from the background to Otsu's threshold so dim cells are not cut "
+        "short. Touching cells are split at their macronuclei, one per cell, so each cell of a mating pair counts on its "
+        "own. Another channel (autofluorescence, or DIC by its texture) can be picked under <b>Outline on</b>.<br><br>"
+        "<b>Fixing</b>: select the <i>Cells</i> layer. The brush paints the selected cell number, the bucket recolours "
+        "a whole cell (e.g. to merge two), label 0 erases, and a new number makes a new cell. <b>Save cells + count "
+        "EBs</b> saves the outlines and counts each cell's marks and, once measured, the EBs FIJIDTAcc rated good.<br><br>"
+        "Flagged cells (⚑: cut by the image edge, no or 2+ macronuclei, much bigger or smaller than the image's "
+        "median cell) are listed but left out of <b>Compare groups</b>' EBs per cell. Marks closer than 1.5 µm to a "
+        "cell's edge are noted in <i>marks_cells.csv</i>: check which cell they belong to.", None),
     "train": (
         "Steps 5 and 6: teach the CNN from your reviewed images; every round improves the suggestions.",
         "Add at least 3 reviewed images, then train (30 epochs is a good start, a few minutes on a laptop). "
