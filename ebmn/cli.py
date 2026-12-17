@@ -1,4 +1,4 @@
-"""Command line entry point: ``ebmn detect`` / ``measure`` / ``train`` / ``ui`` / ``to-zarr`` / ``package``."""
+"""Command line entry point: ``ebmn detect`` / ``measure`` / ``train`` / ``tune`` / ``ui`` / ``to-zarr`` / ``package``."""
 
 from __future__ import annotations
 
@@ -69,6 +69,27 @@ def main(argv: list[str] | None = None) -> int:
     k.add_argument("-o", "--out")
     k.add_argument("--weights", action="store_true", help="include trained .pth files")
 
+    tu = sub.add_parser("tune", help="parameter tuning: random search + k-fold CV, held-out test images (see ebmn.tune)")
+    tu.add_argument("stage", choices=["fijidtacc", "detect"])
+    src = tu.add_mutually_exclusive_group(required=True)
+    src.add_argument("--labels", help="labels CSV: image_path, x, y, slice, [quality G/B], [group]")
+    src.add_argument("--tables", nargs="+", help="FIJIDTAcc results tables you checked by hand (Quality = your call); "
+                     "needs --images")
+    tu.add_argument("--images", help="folder with the images the tables were made from (searched recursively)")
+    tu.add_argument("-o", "--out", default="tune_out", help="output folder (its split.csv locks the test images)")
+    tu.add_argument("-c", "--config", default="tetrahymena_eb_40x",
+                    help="settings to start from (trial 0): preset name, body/objective/microscope, or YAML")
+    tu.add_argument("--trials", type=int, default=100, help="settings tried, including the starting one")
+    tu.add_argument("--folds", type=int, default=5)
+    tu.add_argument("--test-fraction", type=float, default=0.2)
+    tu.add_argument("--seed", type=int, default=0)
+    tu.add_argument("--space", help="YAML search space (default: ebmn.tune FIJIDTACC_SPACE / DETECT_SPACE)")
+    tu.add_argument("--objective", help="fijidtacc: balanced_accuracy (default), kappa, f1_G...; detect: f1 (default)...")
+    tu.add_argument("-w", "--weights", help="detect: CNN weights (.pth); default from the config")
+    tu.add_argument("--match-px", type=float, default=10.0, help="detect: a detection this close to a mark is a hit")
+    tu.add_argument("--jobs", type=int, default=1, help="images measured in parallel")
+    tu.add_argument("--no-test", action="store_true", help="only cross-validate; leave the test images unopened")
+
     v = sub.add_parser("convert", help="convert any known points/results CSV to ebmn-points v1")
     v.add_argument("src")
     v.add_argument("dst")
@@ -104,6 +125,28 @@ def main(argv: list[str] | None = None) -> int:
 
         train(read_training_set(a.training_csv), load_config(a.config), a.out, epochs=a.epochs,
               val_images=a.val, device=a.device)
+    elif a.cmd == "tune":
+        from . import tune
+
+        if a.tables:
+            if not a.images:
+                ap.error("--tables needs --images")
+            from pathlib import Path
+
+            Path(a.out).mkdir(parents=True, exist_ok=True)
+            labels_csv = Path(a.out) / "labels.csv"
+            tune.labels_from_tables(a.tables, a.images).to_csv(labels_csv, index=False)
+        else:
+            labels_csv = a.labels
+        cfg = load_config(a.config)
+        items = tune.read_labels(labels_csv)
+        r = tune.tune(a.stage, items, cfg, a.out, n_trials=a.trials, folds=a.folds, test_fraction=a.test_fraction,
+                      seed=a.seed, space=tune.read_space(a.space, a.stage) if a.space else None,
+                      objective=a.objective, weights=a.weights or cfg.get("detect", {}).get("weights"),
+                      match_px=a.match_px, jobs=a.jobs, evaluate_test=not a.no_test,
+                      progress=lambda k, n: print(f"image {k}/{n}", file=sys.stderr))
+        print(r.report)
+        print(f"Results in {r.out_dir}")
     elif a.cmd == "ui":
         import napari
 

@@ -32,6 +32,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from . import autothreshold
 from . import ijport as ij
 
 # config key (configs/*.yaml -> fijidtacc:) -> default, as in the macro's dialog
@@ -48,8 +49,13 @@ DEFAULTS = {
     "grayscale": True,
     "double_header": True,
     "post_process": True,
+    # Constants at the top of the macro, settable here so ``ebmn tune`` can vary them. The defaults are
+    # the macro's, so the golden table is unchanged.
+    "watershed_bias": 0.25,   # Wbias: watershed is tried below min_circularity + this
+    "gaussian_sigma": 0.0,    # gaussianSigma (pixels): blur of the EB box before thresholding
+    "threshold_method": "DTA",  # DTA, or an ImageJ auto method as in the macro's threshSweep
 }
-WATERSHED_BIAS = 0.25  # Wbias
+WATERSHED_BIAS = DEFAULTS["watershed_bias"]  # Wbias
 ANGLE_STEP = 0.785  # 45 degrees as in the macro (Patrick: keep 0.785, not pi/4)
 DIRECTIONS = ["leftIntensity", "topLeftIntensity", "topIntensity", "topRightIntensity", "rightIntensity",
               "botRightIntensity", "botIntensity", "botLeftIntensity"]  # line i = 0..7
@@ -149,6 +155,11 @@ class Engine:
         self.circularity = float(s["min_circularity"])
         self.saturated = float(s["saturated_value"])
         self.upper = self.saturated
+        self.w_bias = float(s["watershed_bias"])
+        self.sigma = float(s["gaussian_sigma"])
+        self.method = str(s["threshold_method"])
+        if self.method != "DTA" and self.method not in autothreshold.METHODS:
+            raise ValueError(f"threshold_method {self.method!r}: use DTA or one of {', '.join(autothreshold.METHODS)}")
 
     # makeSquare + Duplicate
     def box(self, plane: np.ndarray, x: float, y: float) -> Box:
@@ -223,15 +234,21 @@ class Engine:
 
     def get_area(self, box: Box, r_um: float) -> None:
         """``getArea`` (DerivativeThresh, Create Selection, the piece holding the box centre)."""
+        if self.sigma > 0:  # gaussianSigma: both box copies are blurred, so the measurements are too
+            box.img = _gaussian_blur(box.img, self.sigma)
         img = box.img
         h, w = img.shape
         mid_w, mid_h = w / 2, h / 2
-        box.lines = dta(img, mid_w, mid_h, self.line_len_px, self.line_w_px, self.pw)
-        vals = [v for _, v, _ in box.lines if v != 0]
-        if vals:
-            avg = _mean(vals)
-        else:
-            avg = float(_getpixel(img, mid_w, mid_h))
+        if self.method == "DTA":
+            box.lines = dta(img, mid_w, mid_h, self.line_len_px, self.line_w_px, self.pw)
+            vals = [v for _, v, _ in box.lines if v != 0]
+            if vals:
+                avg = _mean(vals)
+            else:
+                avg = float(_getpixel(img, mid_w, mid_h))
+        else:  # threshSweep: setAutoThreshold(method + " dark no-reset"), no DTA lines
+            box.lines = []
+            avg = autothreshold.threshold_16bit(img, self.method)
         box.threshold = avg
         sel_mask = self.threshold_mask(img, avg)
         box.threshold_used = ij.jround(max(avg, 0.0))
@@ -319,7 +336,7 @@ class Engine:
         box = self.box(plane, x, y)
         self.get_area(box, r_um)
         s = box.sel
-        if s.circ < self.circularity + WATERSHED_BIAS or s.corner or not s.com_in or not s.centroid_in:
+        if s.circ < self.circularity + self.w_bias or s.corner or not s.com_in or not s.centroid_in:
             self.watershed(box, r_um)
         return box
 
@@ -392,6 +409,16 @@ class Engine:
         row["_box"] = box
         row["_max"] = float(box.img.max()) if box.img.size else 0.0
         return row
+
+
+def _gaussian_blur(img: np.ndarray, sigma: float) -> np.ndarray:
+    """``Gaussian Blur... sigma=<sigma>`` (pixels) on a 16-bit box: edge pixels extended, rounded back to
+    integers. Close to ImageJ's GaussianBlur but not bit-identical (its kernel tails are smoothed);
+    only used when ``gaussian_sigma`` > 0, never in the default (golden) settings."""
+    from scipy.ndimage import gaussian_filter
+
+    out = gaussian_filter(np.asarray(img, dtype=np.float64), float(sigma), mode="nearest", truncate=4.0)
+    return np.clip(np.floor(out + 0.5), 0, 65535).astype(np.asarray(img).dtype)
 
 
 def _xor2_distance(dx: float, dy: float) -> float:

@@ -94,6 +94,43 @@ def nms(boxes: np.ndarray, scores: np.ndarray, iou_threshold: float) -> list[int
 
 
 @torch.no_grad()
+def window_scores(model: nn.Module, image_2d: np.ndarray, cfg: dict[str, Any], device: str = "cpu",
+                  progress=None) -> tuple[np.ndarray, np.ndarray]:
+    """EB score of every sliding window: (top-left corners (n, 2), scores (n,)). Thresholds are not
+    applied, so ``ebmn tune`` can try many thresholds on one pass of the network."""
+    d = cfg["detect"]
+    patch, stride = int(d["patch_size"]), int(d["stride"])
+    patches, coords = sliding_windows(image_2d, patch, stride)
+    if not coords:
+        return np.empty((0, 2), np.float32), np.empty(0, np.float32)
+    # ToTensor + Normalize(0.5, 0.5) from the notebook
+    t = (torch.from_numpy(patches).float().unsqueeze(1) / 255.0 - 0.5) / 0.5
+    scores = []
+    bs = int(d.get("batch_size", 256))
+    for i in range(0, len(t), bs):
+        scores.append(torch.softmax(model(t[i:i + bs].to(device)), dim=1)[:, 1].cpu().numpy())
+        if progress is not None:
+            progress(min(i + bs, len(t)), len(t))
+    return np.array(coords, dtype=np.float32), np.concatenate(scores)
+
+
+def select_detections(coords: np.ndarray, scores: np.ndarray, patch: int, threshold: float,
+                      nms_iou: float) -> pd.DataFrame:
+    """Windows scoring above ``threshold``, then NMS: the detections table of :func:`detect_image`."""
+    cols = ["x", "y", "confidence", "patch_x_start", "patch_y_start"]
+    sel = np.where(scores > float(threshold))[0]
+    if sel.size == 0:
+        return pd.DataFrame(columns=cols)
+    xy = coords[sel]
+    boxes = np.column_stack([xy, xy + patch])
+    keep = nms(boxes, scores[sel], float(nms_iou))
+    xy, sc = xy[keep], scores[sel][keep]
+    return pd.DataFrame(
+        {"x": xy[:, 0] + patch / 2.0, "y": xy[:, 1] + patch / 2.0, "confidence": sc,
+         "patch_x_start": xy[:, 0], "patch_y_start": xy[:, 1]}
+    )
+
+
 def detect_image(model: nn.Module, image_2d: np.ndarray, cfg: dict[str, Any], device: str = "cpu",
                  progress=None) -> pd.DataFrame:
     """Run the classifier over one preprocessed uint8 image. Returns centres and scores.
@@ -101,32 +138,8 @@ def detect_image(model: nn.Module, image_2d: np.ndarray, cfg: dict[str, Any], de
     ``progress(done, total)`` is called after each batch of windows (see :mod:`ebmn.jobs`).
     """
     d = cfg["detect"]
-    patch, stride = int(d["patch_size"]), int(d["stride"])
-    patches, coords = sliding_windows(image_2d, patch, stride)
-    cols = ["x", "y", "confidence", "patch_x_start", "patch_y_start"]
-    if not coords:
-        return pd.DataFrame(columns=cols)
-    # ToTensor + Normalize(0.5, 0.5) from the notebook
-    t = (torch.from_numpy(patches).float().unsqueeze(1) / 255.0 - 0.5) / 0.5
-    scores = []
-    bs = int(d.get("batch_size", 256))
-    with torch.no_grad():
-        for i in range(0, len(t), bs):
-            scores.append(torch.softmax(model(t[i:i + bs].to(device)), dim=1)[:, 1].cpu().numpy())
-            if progress is not None:
-                progress(min(i + bs, len(t)), len(t))
-    scores = np.concatenate(scores)
-    sel = np.where(scores > float(d["threshold"]))[0]
-    if sel.size == 0:
-        return pd.DataFrame(columns=cols)
-    xy = np.array([coords[i] for i in sel], dtype=np.float32)
-    boxes = np.column_stack([xy, xy + patch])
-    keep = nms(boxes, scores[sel], float(d["nms_iou"]))
-    xy, sc = xy[keep], scores[sel][keep]
-    return pd.DataFrame(
-        {"x": xy[:, 0] + patch / 2.0, "y": xy[:, 1] + patch / 2.0, "confidence": sc,
-         "patch_x_start": xy[:, 0], "patch_y_start": xy[:, 1]}
-    )
+    coords, scores = window_scores(model, image_2d, cfg, device, progress)
+    return select_detections(coords, scores, int(d["patch_size"]), float(d["threshold"]), float(d["nms_iou"]))
 
 
 def detect_folder(image_dir: str | Path, cfg: dict[str, Any], weights: str | Path | None = None,

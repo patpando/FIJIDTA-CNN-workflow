@@ -228,6 +228,14 @@ not from lab images.
    in `ebmn_output/exports/`. It leaves out the raw images and model weights, so it stays small
    enough to email or attach to a thesis archive.
 
+## Tuning the settings (optional)
+
+To check whether the default FIJIDTAcc or CNN settings suit your images, or to choose your own,
+use `ebmn tune` (details in [TUNING.md](TUNING.md)). It locks 20% of your images away, tries many
+settings on the rest with 5-fold cross-validation, and reports the best and the defaults on the
+locked images. FIJIDTAcc is scored against your own Good/Bad calls (tables you corrected by hand),
+and the CNN against your marks. Measure with the result using `-c <tune folder>\best_config.yaml`.
+
 ## Python engine or Fiji: same results
 
 FIJIDTAcc runs in Python by default. The Python engine repeats the macro step by step: the first
@@ -405,5 +413,6 @@ panel.
 | Measure premarked TIFFs (Python engine) | `ebmn measure "<premarked folder>" out\` |
 | Measure in Fiji instead | `ebmn measure "<premarked folder>" out\ --engine fiji --fiji "<Fiji launcher>"` |
 | Train from a training set | `ebmn train "<output folder>\training\training_set.csv" -o my_cnn.pth` |
+| Tune settings against your Good/Bad calls | `ebmn tune fijidtacc --tables results\*.csv --images "<data folder>" -o tune_out` |
 | Zip an output folder | `ebmn package "<output folder>"` |
 | Fast copy for big batches | `ebmn to-zarr "<data folder>" "<new folder>"` |

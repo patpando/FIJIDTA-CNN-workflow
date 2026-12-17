@@ -60,6 +60,12 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
 - `ebmn/psf.py`: PSF (calculated widefield model or measured bead) and Richardson-Lucy deconvolution.
   Deconvolved DAPI is always an *extra* variant (`results_deconvolved.csv`); raw stays the default
   and is what the golden test locks.
+- `ebmn/tune.py`: `ebmn tune`, random search + grouped k-fold CV on 80% of images, locked 20% test set
+  (`split.csv`, looks counted in `test_log.csv`). Ground truth is the user's Good/Bad calls (FIJIDTAcc) or
+  marks (CNN), never FIJIDTAcc's own output (circular). `docs/TUNING.md`.
+- `ebmn/autothreshold.py`: ImageJ 1.54f AutoThresholder methods (for `threshold_method`, the macro's
+  commented-out `threshSweep`), checked against ij.jar. `watershed_bias`, `gaussian_sigma`, `threshold_method`
+  are macro constants: Python engine only, defaults = macro, so golden is unchanged.
 - `configs/`: all parameters (see above). Sizes are in **microns** so they carry across
   magnifications; never put a body size in an objective file or vice versa.
 - `tests/golden/`: golden test that locks FIJIDTAcc output.
@@ -92,6 +98,7 @@ ebmn measure images/ results/                         # Python engine
 ebmn measure images/ results/ --engine fiji --fiji /path/to/ImageJ-linux64
 ebmn convert old.csv points.csv
 ebmn train training/training_set.csv -o weights/my_cnn.pth
+ebmn tune fijidtacc --tables results/*.csv --images data/ -o tune_out --jobs 8
 ebmn ui [stack.tif]                     # napari app; tests need a display (xvfb-run on Linux)
 ebmn to-zarr data/ zarr/                # optional one-time OME-Zarr copy (pip install -e ".[bigdata]")
 ebmn package ebmn_output                # zip a workspace (no raw images, no .pth)
