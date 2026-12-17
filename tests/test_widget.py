@@ -401,6 +401,23 @@ def test_groups_and_compare_window(widget, tmp_path, qtbot):
     ebs = pd.read_csv(tmp_path / "out" / "compare_ebs.csv")
     assert set(ebs["group"]) == {"WT", "KO"} and len(ebs) == len(good)
 
+    # mixed model: without cell outlines it says why; with them it fits (when R is installed)
+    res = win.run_mixed(wait=True)
+    assert isinstance(res, Exception) and "cell" in win.mixed_note.text()
+    import tifffile
+
+    from ebmn import mixed
+
+    stripes = np.repeat(np.arange(1, 12), 100)[None, :].repeat(1100, 0).astype("uint16")  # 11 cells, 100 px wide
+    for f in files:
+        tifffile.imwrite(widget.ws.root / "images" / widget.ws.image_id(f) / "cells.tif", stripes)
+    if mixed.find_rscript():
+        res = win.run_mixed(wait=True)
+        if not isinstance(res, mixed.RNotAvailable):
+            assert win.mixed_table.rowCount() == 2, win.mixed_note.text()
+            assert widget._media_dialog.windowTitle() == "Mixed model checks"
+            assert (widget.ws.results_dir / "mixed_model" / "Area_raw" / "report.md").exists()
+
     # strains side by side: overviews and EB tiles tagged by image (needs a pixel size)
     widget.ws.save_settings(image_defaults={"pixel_um": 0.17})
     widget.gallery_context.setCurrentIndex(widget.gallery_context.findData(20.0))

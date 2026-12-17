@@ -23,7 +23,8 @@ dependencies = [
 [project.optional-dependencies]
 ui = ["napari[pyqt6]", "qtpy", "dask", "matplotlib", "scikit-image", "pillow"]  # matplotlib etc.: EB pictures
 bigdata = ["zarr>=3", "dask"]
-dev = ["pytest", "pytest-qt", "napari[pyqt6]", "zarr>=3", "dask", "matplotlib", "scikit-image", "pillow"]
+stats = ["openpyxl"]  # old results spreadsheets (.xlsx); the mixed model itself runs in R
+dev = ["pytest", "pytest-qt", "napari[pyqt6]", "zarr>=3", "dask", "matplotlib", "scikit-image", "pillow", "openpyxl"]
 
 [project.scripts]
 ebmn = "ebmn.cli:main"
@@ -35,7 +36,7 @@ ebmn = "ebmn:napari.yaml"
 packages = ["ebmn", "ebmn.ui"]
 
 [tool.setuptools.package-data]
-ebmn = ["napari.yaml"]
+ebmn = ["napari.yaml", "mixed_model.R"]
 "ebmn.ui" = ["explainers/*.gif"]
 
 [tool.pytest.ini_options]

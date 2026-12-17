@@ -18,6 +18,7 @@ from qtpy.QtWidgets import (
 )
 
 from ..groups import RULE_PRESETS, Groups, compare, compare_cells, leaf
+from ..mixed import RANDOM_LABELS
 
 PATH_ROLE = Qt.UserRole
 KIND_ROLE = Qt.UserRole + 1
@@ -29,6 +30,11 @@ COLUMNS = [("group", "Group"), ("images", "Images"), ("images_measured", "Measur
            ("median_{m}", "Median"), ("p_vs_first", "p vs reference"),
            ("cells", "Cells"), ("EBs_per_cell", "EBs / cell"), ("sem_EBs_per_cell", "SEM / cell"),
            ("pct_cells_with_EB", "% cells with EB"), ("p_cells_vs_first", "p / cell vs reference")]
+
+MIXED_COLUMNS = [("group", "Group"), ("EBs", "EBs"), ("cells", "Cells"), ("images", "Images"),
+                 ("model_mean", "Model mean"), ("ratio", "Ratio to ref."), ("lower", "95% CI low"),
+                 ("upper", "95% CI high"), ("p_dunnett", "p (Dunnett)"), ("EBs_per_cell_model", "EBs / cell (model)"),
+                 ("p_dunnett_per_cell", "p / cell (Dunnett)")]
 
 
 class CompareWindow(QWidget):
@@ -159,6 +165,33 @@ class CompareWindow(QWidget):
                                      "shows the spread, or the largest. Box size: as set next to EB gallery in the panel.")
         row.addWidget(self.gallery_pick)
         rl.addLayout(row)
+
+        # mixed-effects model: EBs of one cell are not independent; Dunnett corrects for many strains
+        mb = QGroupBox("Mixed model (EBs of one cell together; Dunnett vs reference)")
+        ml = QVBoxLayout(mb)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Random effects"))
+        self.random = QComboBox()
+        for key, label in RANDOM_LABELS.items():
+            self.random.addItem(label, key)
+        self.random.setToolTip("<p style='white-space:normal'>What EBs share. Cell: EBs of one cell are alike "
+                               "(Gamma GLMM, measure ~ group + (1 | cell)). Image and date add the image and the "
+                               "imaging day (date = the 8 digits at the start of the file name).</p>")
+        row.addWidget(self.random, 1)
+        self.mixed_btn = self._button(row, "Run mixed model", lambda: self.run_mixed())
+        self.mixed_btn.setToolTip("<p style='white-space:normal'>Runs in R (glmmTMB, emmeans). Needs cells "
+                                  "outlined (Cells box) in the images. Writes a report, tables and model checks "
+                                  "to results/mixed_model/.</p>")
+        ml.addLayout(row)
+        self.mixed_table = QTableWidget(0, len(MIXED_COLUMNS))
+        self.mixed_table.setHorizontalHeaderLabels([c[1] for c in MIXED_COLUMNS])
+        self.mixed_table.setMaximumHeight(170)
+        ml.addWidget(self.mixed_table)
+        self.mixed_note = QLabel("")
+        self.mixed_note.setWordWrap(True)
+        ml.addWidget(self.mixed_note)
+        rl.addWidget(mb)
+        self.mixed = None
         split.addWidget(right)
         split.setSizes([380, 600])
 
@@ -440,6 +473,63 @@ class CompareWindow(QWidget):
             p, "EBs by group", "Each group: its images with EBs circled (letters), then EB tiles tagged with the "
             "image letter and mark. One intensity scale for all groups."), indeterminate=True)
         return dst
+
+    def run_mixed(self, wait: bool = False):
+        """Fit the mixed model on the ticked groups (reference = first) in R, in the background."""
+        g = self.groups
+        if g is None or len(g.held) < 2:
+            self.mixed_note.setText("Tick at least two groups; the first is the reference (control).")
+            return None
+        from .. import mixed
+
+        ws, paths = self.ws, list(g.held)
+        kw = dict(data=self.data.currentText(), good_only=self.which.currentData(),
+                  measure=self.measure.currentData(), random=self.random.currentData())
+
+        def run(progress=None):
+            try:
+                return mixed.from_workspace(ws, g, paths, **kw)
+            except Exception as e:  # noqa: BLE001 - shown in the window
+                return e
+
+        if wait:
+            return self._mixed_done(run())
+        self.mixed_note.setText("Running the mixed model in R…")
+        self.main._start_job("Mixed model", run, self._mixed_done, indeterminate=True)
+        return None
+
+    def _mixed_done(self, res):
+        from ..mixed import RNotAvailable
+
+        self.mixed_table.setRowCount(0)
+        if isinstance(res, RNotAvailable):
+            self.mixed_note.setText(str(res))
+            return res
+        if isinstance(res, Exception):
+            self.mixed_note.setText(f"Mixed model failed: {res}")
+            return res
+        self.mixed = res
+        t = res.table()
+        self.mixed_table.setRowCount(len(t))
+        for i, row in t.iterrows():
+            for j, (key, _) in enumerate(MIXED_COLUMNS):
+                v = row.get(key, "")
+                self.mixed_table.setItem(i, j, QTableWidgetItem(_fmt(v) if not pd.isna(v) else ""))
+        self.mixed_table.resizeColumnsToContents()
+        bad = res.diagnostics[~res.diagnostics["ok"].astype(bool)]["check"].tolist()
+        i = res.info
+        left = i.get("EBs", 0) - i.get("used", 0)
+        self.mixed_note.setText(
+            f"{MEASURES.get(res.measure, res.measure)}: Gamma GLMM, random effect {RANDOM_LABELS[res.random]}; "
+            f"ratio = group mean / {res.control}. {i.get('used', '?')} EBs used"
+            + (f", {left} left out (in no cell or images without cells)" if left else "") + ". "
+            + ("Model checks: all OK." if not bad else f"Model checks to look at: {', '.join(bad)}.")
+            + f" Report and plots: {res.folder}")
+        self.main._media(res.diagnostics_png, "Mixed model checks",
+                         "Top left: residuals on the line = the Gamma model fits. Top right: residuals alike in "
+                         "every group. Bottom left: cell effects on the line. Bottom right: the red line inside "
+                         "the grey = spread as expected. Full report: report.md in the same folder.")
+        return res
 
     def export(self, dst: str | None = None) -> Path | None:
         """Write ``compare_summary.csv`` (one row per group), ``compare_ebs.csv`` (every EB with its group)
