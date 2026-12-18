@@ -549,7 +549,7 @@ class CompareWindow(QWidget):
                 for test, short in (("Welch t-test", "t"), ("Mann-Whitney U", "MWU")):
                     x = c[(c["group"] == g) & (c["unit"] == unit) & (c["test"] == test)]
                     if len(x):
-                        parts.append(f"{short} {name} p={_fmt(x['p_holm'].iloc[0])}")
+                        parts.append(f"{short} {name} p={_fmt_p(x['p_holm'].iloc[0])}")
             lines.append(f"{g}: " + ", ".join(parts))
         head = (self.mixed_note.text() + "\n") if res.mixed is not None else (
             f"Mixed model not run: {res.mixed_error}\n" if res.mixed_error else "")
@@ -602,7 +602,8 @@ class CompareWindow(QWidget):
         for i, row in t.iterrows():
             for j, (key, _) in enumerate(MIXED_COLUMNS):
                 v = row.get(key, "")
-                self.mixed_table.setItem(i, j, QTableWidgetItem(_fmt(v) if not pd.isna(v) else ""))
+                txt = "" if pd.isna(v) else (_fmt_p(v) if key.startswith("p_") else _fmt(v))
+                self.mixed_table.setItem(i, j, QTableWidgetItem(txt))
         self.mixed_table.resizeColumnsToContents()
         bad = res.diagnostics[~res.diagnostics["ok"].astype(bool)]["check"].tolist()
         i = res.info
@@ -643,6 +644,15 @@ class CompareWindow(QWidget):
             written.append(cf.name)
         self.note.setText(f"Wrote {', '.join(written)} in {dst.parent}")
         return dst
+
+
+def _fmt_p(p) -> str:
+    """A p value as the reports print it: a p of 0 from R is "< 0.0001", never "0"."""
+    try:
+        p = float(p)
+    except (TypeError, ValueError):
+        return str(p)
+    return "" if math.isnan(p) else ("< 0.0001" if p < 1e-4 else f"{p:.4f}")
 
 
 def _fmt(v) -> str:

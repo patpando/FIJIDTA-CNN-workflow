@@ -201,6 +201,29 @@ def read_results_table(path: str | Path, sheet=0) -> pd.DataFrame:
 
 
 # ---------------------------------------------------------------------- running the model
+def _unwrap(side: str) -> str:
+    side = side.strip()
+    return side[1:-1] if side.startswith("(") and side.endswith(")") else side
+
+
+def clean_contrast(contrast, groups=(), control: str | None = None) -> str:
+    """``"(Twi2-6,8KO) / SB210"`` -> ``"Twi2-6,8KO / SB210"``. emmeans puts a level in parentheses
+    when its name has "-", ",", spaces or other non-name characters; the known group names are matched
+    first so a name with " / " in it still comes out whole."""
+    c = str(contrast).strip()
+    names = [str(g) for g in groups]
+    ctrls = [str(control)] if control is not None else names
+    for g in names:
+        for k in ctrls:
+            for a in (g, f"({g})"):
+                for b in (k, f"({k})"):
+                    if c == f"{a} / {b}":
+                        return f"{g} / {k}"
+    parts = c.split(" / ")
+    return " / ".join(_unwrap(x) for x in parts) if len(parts) == 2 else c
+
+
+
 @dataclass
 class MixedResult:
     folder: Path
@@ -217,6 +240,15 @@ class MixedResult:
     cells_means: pd.DataFrame | None = None
     cells_models: pd.DataFrame | None = None
     info: dict = field(default_factory=dict)
+
+    def __post_init__(self):
+        groups = [str(g) for g in self.group_means["group"]] if self.group_means is not None else []
+        for name in ("dunnett", "dunnett_all", "cells_dunnett"):
+            d = getattr(self, name)
+            if d is not None and "contrast" in d:
+                d = d.copy()
+                d["contrast"] = [clean_contrast(c, groups, self.control) for c in d["contrast"]]
+                setattr(self, name, d)
 
     @property
     def diagnostics_png(self) -> Path:
