@@ -49,6 +49,8 @@ ImageJ's code, not look-alikes:
   `<mean>W<width>H<height>` per-slice entries.
 - Functions read the caller's variables; assignments stay local.
 
+- A box cut by the image edge keeps its analysis centre on the HIP (`Box.mid`, the macro's `boxCX` / `boxCY`).
+
 ## Checked against ImageJ
 
 Step-by-step code side by side and the per-EB comparison: [docs/MACRO_VS_PYTHON.md](../docs/MACRO_VS_PYTHON.md)

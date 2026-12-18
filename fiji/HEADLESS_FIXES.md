@@ -40,4 +40,18 @@ mean good intensity 1140.494 → 1141.337.
 ImageJ 1.54f (ij.jar), and the Python engine gives the identical table. Patrick's dialog run of the
 published macro is kept as `expected_original_macro.csv`.
 
-EBs whose box is cut by the image edge are still analysed from the cut box's middle.
+## EBs near the image edge: DTA starts on the EB (changes results for edge EBs only)
+
+When the 8.5 µm EB box crosses the image border, `Duplicate` cuts it, so it is no longer square and its
+middle is no longer the EB's brightest pixel (HIP). DTA pass 2, the choice of the piece that holds the
+centre, the watershed's nearest piece and the first-circle checks all started from that wrong middle,
+often measuring a small piece beside the EB. Patrick decided on 2026-12-17 that they start from the HIP,
+as for any other EB. `makeSquare` now records where the box centre falls inside a cut box (`boxCX`,
+`boxCY`: half the box plus how far it ran past the left / top edge), and `DerivativeThresh`, `getArea`
+and `watershed` use it when the box was cut. Boxes that are not cut are untouched, so the golden table
+does not change (no golden EB is within 4.25 µm of the edge). An EB whose selection reaches the image
+border is still rated Bad by the edge check (it is cut).
+
+Checked on 76 extra marks within 4.25 µm of the edges of the golden stacks: the headless macro in ImageJ
+1.54f and the Python engine give the same quality and values for all 99 EBs. Example (before / after):
+`dta_pi4_edge/edge_recentre_example.png` in the project files (real images, not in git).

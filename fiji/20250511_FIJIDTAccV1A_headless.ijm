@@ -21,6 +21,9 @@ For error handling, commented print statements can be uncommented */
 // Keys use the same variable names as below; missing keys fall back to the dialog defaults.
 // Headless runs never ask questions: images must be premarked and quality is decided automatically.
 // The numeric behaviour of the analysis is identical in both modes.
+var boxFull = 0; // FIX: EB box size (px) and where the box centre is inside a box cut by the image edge (set in makeSquare)
+var boxCX = 0;
+var boxCY = 0;
 headlessArgs = getArgument();
 headless = false;
 if (headlessArgs != "") {
@@ -385,6 +388,10 @@ function makeSquare(x, y, image, boxSize) {
 	BoxHeightWidth = round(BoxHeightWidth); // Round to the nearest whole pixel size
 	halfRec = BoxHeightWidth / 2;
 	makeRectangle(x - halfRec, y - halfRec, BoxHeightWidth, BoxHeightWidth);
+	getSelectionBounds(sqX, sqY, sqW, sqH); // FIX: a box past the left/top edge starts at 0 when duplicated, so its centre moves
+	boxFull = BoxHeightWidth;
+	boxCX = BoxHeightWidth / 2 + minOf(sqX, 0);
+	boxCY = BoxHeightWidth / 2 + minOf(sqY, 0);
 	return BoxHeightWidth; // Returns size of box in pixels
 }
 /* Makes a circle with radius in microns centered around x y on image
@@ -458,6 +465,10 @@ function DerivativeThresh(EBbox) {
 	height = getHeight(); // gets height of image2
 	midWidth = width / 2;
 	midHeight = height / 2;
+	if (width != boxFull || height != boxFull) { // FIX: box cut by the image edge: centre on the EB, not the cut box's middle
+		midWidth = boxCX;
+		midHeight = boxCY;
+	}
 	threshArr = newArray(); // array to save Intensity values
 	intResultArr = newArray();
 	x = midWidth;
@@ -506,6 +517,10 @@ function getArea(image, image2) {
 	height = getHeight(); // gets height of image2
 	midWidth = width / 2;
 	midHeight = height / 2;
+	if (width != boxFull || height != boxFull) { // FIX: box cut by the image edge: centre on the EB, not the cut box's middle
+		midWidth = boxCX;
+		midHeight = boxCY;
+	}
 	items = roiManager("count"); // items = 0
 	if (gaussianSigma > 0) {
 		run("Gaussian Blur...", "sigma=" + gaussianSigma);
@@ -1518,6 +1533,10 @@ function watershed(image, image2) {
 	height = getHeight();
 	midWidth = width / 2;
 	midHeight = height / 2;
+	if (width != boxFull || height != boxFull) { // FIX: box cut by the image edge: centre on the EB, not the cut box's middle
+		midWidth = boxCX;
+		midHeight = boxCY;
+	}
 	selectImage(image);
 	getThreshold(lower, upper);
 	if (lower == -1) {

@@ -132,6 +132,15 @@ class Box:
     sel: Selection | None = None
     watershed: bool = False
     threshold_used: int = 0  # the rounded threshold the 16-bit selection used
+    cx: float | None = None  # box centre (None = middle); off the middle when the image edge cut the box
+    cy: float | None = None
+
+    @property
+    def mid(self) -> tuple[float, float]:
+        """Where the analysis starts: the middle of the box, or for a box cut by the image edge where its
+        middle would be (the macro's ``boxCX`` / ``boxCY``), so DTA starts on the EB."""
+        h, w = self.img.shape
+        return (w / 2 if self.cx is None else self.cx), (h / 2 if self.cy is None else self.cy)
 
 
 class Engine:
@@ -158,7 +167,10 @@ class Engine:
         h, w = plane.shape
         xa, ya = max(x0, 0), max(y0, 0)
         xb, yb = min(x0 + b, w), min(y0 + b, h)
-        return Box(plane[ya:yb, xa:xb], xa, ya)
+        box = Box(plane[ya:yb, xa:xb], xa, ya)
+        if xb - xa != b or yb - ya != b:  # cut by the image edge: centre stays on the EB (FIX in the macro)
+            box.cx, box.cy = b / 2 + min(x0, 0), b / 2 + min(y0, 0)
+        return box
 
     # makeSmallCirc -> pixels (getContainedPoints)
     def circle_points(self, cx: float, cy: float, r_um: float) -> set[tuple[int, int]]:
@@ -212,7 +224,7 @@ class Engine:
         ys, xs = np.nonzero(region.mask)
         corner = bool(((xs == 0) | (xs == w - 1) | (ys == 0) | (ys == h - 1)).any())
         r_um = max(r_um, self.min_circ_um) if r_um >= self.min_circ_um else self.min_circ_um
-        pts = self.circle_points(w / 2, h / 2, r_um)
+        pts = self.circle_points(*box.mid, r_um)
 
         def floor_px(v):
             return math.floor(v / self.pw) if math.isfinite(v) else None
@@ -225,7 +237,7 @@ class Engine:
         """``getArea`` (DerivativeThresh, Create Selection, the piece holding the box centre)."""
         img = box.img
         h, w = img.shape
-        mid_w, mid_h = w / 2, h / 2
+        mid_w, mid_h = box.mid
         box.lines = dta(img, mid_w, mid_h, self.line_len_px, self.line_w_px, self.pw)
         vals = [v for _, v, _ in box.lines if v != 0]
         if vals:
@@ -271,7 +283,7 @@ class Engine:
         one nearest to it)."""
         img = box.img
         h, w = img.shape
-        mid_w, mid_h = w / 2, h / 2
+        mid_w, mid_h = box.mid
         fg = getattr(box, "mask", None)
         if fg is None:
             return
@@ -310,7 +322,7 @@ class Engine:
                 return
             img = np.where(mask, 255, 0)
         m = ij.measure(chosen, img, self.pw, self.ph)
-        corner, cin, comin = self.quality_check(Box(img, box.x0, box.y0), chosen, r_um)
+        corner, cin, comin = self.quality_check(Box(img, box.x0, box.y0, cx=box.cx, cy=box.cy), chosen, r_um)
         box.sel = Selection(chosen, m["Area"], m["Mean"], m["Circ."], corner, cin, comin)
         box.watershed = True
 

@@ -118,3 +118,20 @@ def test_engine_choice(monkeypatch):
     assert engine_for(cfg, keep_images=True)[0] == "python"
     with pytest.raises(ValueError):
         engine_for(cfg, "matlab")
+
+
+def test_box_cut_by_image_edge_keeps_its_centre_on_the_eb():
+    """makeSquare + Duplicate past the left/top edge: the box starts at 0, so DTA starts at the HIP
+    (half the box + how far it ran past the edge), not at the cut box's middle. Uncut boxes: middle."""
+    import numpy as np
+
+    from ebmn.fijidtacc import Engine
+
+    eng = Engine(None, 0.1705)  # 8.5 um box -> 50 px
+    plane = np.zeros((200, 300), np.uint16)
+    inside = eng.box(plane, 100.5, 100.5)
+    assert inside.img.shape == (50, 50) and inside.mid == (25, 25)
+    left = eng.box(plane, 10.5, 100.5)  # x0 = -14: box is 36 px wide, the HIP is at 25 - 14 = 11
+    assert left.img.shape == (50, 36) and left.mid == (11, 25)
+    right = eng.box(plane, 290.5, 190.5)  # cut on the right and bottom: centre stays 25 from the left/top
+    assert right.img.shape == (35, 35) and right.mid == (25, 25)
