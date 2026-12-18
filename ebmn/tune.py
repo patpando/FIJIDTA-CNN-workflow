@@ -146,8 +146,30 @@ def read_labels(csv: str | Path, root: str | Path | None = None) -> list[Item]:
     return items
 
 
+def read_table(path: str | Path) -> pd.DataFrame:
+    """A FIJIDTAcc results table as CSV, or an Excel workbook (.xlsx/.xls) holding one: every sheet
+    with ``Label``, ``Quality`` and ``User X/Y/Slice`` columns is used (double header row allowed)."""
+    path = Path(path)
+    if path.suffix.lower() not in (".xlsx", ".xlsm", ".xls"):
+        return io.read_fijidtacc_table(path)
+    need = {"Label", "Quality", "User X", "User Y", "User Slice"}
+    frames = []
+    for name, df in pd.read_excel(path, sheet_name=None).items():
+        df.columns = [str(c).strip() for c in df.columns]
+        if not need <= set(df.columns):
+            continue
+        df = df[df["Label"].astype(str) != "Label"]  # double header
+        df = df.dropna(subset=["Label", "User X", "User Y"])
+        for c in ("User X", "User Y", "User Slice"):
+            df[c] = pd.to_numeric(df[c], errors="coerce")
+        frames.append(df.dropna(subset=["User X", "User Y", "User Slice"]))
+    if not frames:
+        raise ValueError(f"{path}: no sheet has the columns {sorted(need)}")
+    return pd.concat(frames, ignore_index=True)
+
+
 def labels_from_tables(tables: list[str | Path], images: str | Path, groups: dict[str, str] | None = None) -> pd.DataFrame:
-    """A labels CSV from FIJIDTAcc results tables the user checked by hand: each row's user mark
+    """A labels CSV from FIJIDTAcc results tables (CSV or Excel) the user checked by hand: each row's user mark
     (``User X/Y/Slice``) and its ``Quality`` (the user's G/B), matched to the image whose file name
     (without extension) is the table's ``Label``. Saturated (S) rows are left out."""
     from .stack import list_images
@@ -157,7 +179,7 @@ def labels_from_tables(tables: list[str | Path], images: str | Path, groups: dic
         by_stem.setdefault(Path(p).stem.split(".")[0], Path(p).resolve())
     rows, missing = [], set()
     for tpath in tables:
-        t = io.read_fijidtacc_table(tpath)
+        t = read_table(tpath)
         for _, r in t.iterrows():
             label = str(r.get("Label"))
             p = by_stem.get(label) or by_stem.get(label.replace(";", ","))

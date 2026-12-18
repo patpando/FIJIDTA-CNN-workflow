@@ -140,3 +140,18 @@ def test_detect_tuning(tmp_path, marked_stack):
     assert set(pred.columns) >= {"image", "trial", "tp", "n_pred", "n_true"}
     assert (pred["n_true"] == 2).all() and (pred["tp"] <= pred["n_pred"]).all()
     assert r.objective == "f1"
+
+
+def test_labels_from_excel(tmp_path, marked_stack):
+    (tmp_path / "imgs").mkdir()
+    img = tmp_path / "imgs" / "WT_1.tif"
+    img.write_bytes(marked_stack.read_bytes())
+    t = pd.DataFrame({"Label": ["Label", "WT_1", "WT_1", "WT_1"], "Mark": ["Mark", 1, 2, 3],
+                      "Quality": ["Quality", "G", "B", "S"], "User X": ["User X", 20.5, 60.5, 5],
+                      "User Y": ["User Y", 30.5, 15.5, 5], "User Slice": ["User Slice", 2, 4, 1]})
+    with pd.ExcelWriter(tmp_path / "corrected.xlsx") as w:
+        t.to_excel(w, sheet_name="results", index=False)
+        pd.DataFrame({"notes": ["x"]}).to_excel(w, sheet_name="notes", index=False)
+    lab = tune.labels_from_tables([tmp_path / "corrected.xlsx"], tmp_path / "imgs")
+    assert list(lab["quality"]) == ["G", "B"]  # S left out
+    assert lab["slice"].tolist() == [2, 4] and lab["group"].iloc[0] == "imgs"
