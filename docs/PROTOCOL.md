@@ -257,8 +257,8 @@ time the code changes.
 | Check (3 golden stacks, 23 marked EBs) | Fiji (macro) | Python engine |
 | --- | --- | --- |
 | Good EBs | 21 of 23 | 21 of 23 |
-| Mean area of good EBs | 5.0431 µm² | 5.0431 µm² |
-| Mean intensity of good EBs | 1140.494 | 1140.494 |
+| Mean area of good EBs | 5.0126 µm² | 5.0126 µm² |
+| Mean intensity of good EBs | 1141.337 | 1141.337 |
 | Time to measure | about 23 s plus Fiji's start | about 2 s |
 
 To compare them yourself, measure an image with *Measure with: Python*, then again with *Fiji*: the

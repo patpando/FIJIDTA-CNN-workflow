@@ -38,6 +38,10 @@ Rows are matched on (Label, Mark). `Quality` must match exactly. `Area`, `Mean`,
 `EB Threshold`, `watershed`, `circularity`, `Center X`, `Center Y` and `Slice` must match to
 within 0.001 (Fiji tables keep 3 decimals). `expected.csv` may hold just these columns.
 
-`lee_lab_40x/expected.csv` is Patrick's dialog run (Dec 2026): 21 of 23 EBs good, average good
-area 5.0431 um^2, average intensity 1140.494, 9 watersheds, 1 isolated with low circularity.
+`lee_lab_40x/expected.csv` was first Patrick's dialog run of the published macro (Dec 2026): 21 of 23
+EBs good, average good area 5.0431 um^2, average intensity 1140.494, 9 watersheds, 1 isolated with low
+circularity. That run is kept as `expected_original_macro.csv`. Since the DTA lines are exactly
+`PI / 4` apart in the headless macro and the Python engine (Patrick, 2026-12-17; see
+`fiji/HEADLESS_FIXES.md`), `expected.csv` comes from the headless macro in ImageJ 1.54f: same 21 of
+23 good, average good area 5.0126 um^2, average intensity 1141.337; 29 values changed.
 If a change is meant to alter results, regenerate `expected.csv` in the same PR and say why.

@@ -5,8 +5,9 @@
 December 2026. Each changed line carries a `// FIX:` comment, and `tests/test_fiji_bridge.py`
 lists every original code line that was changed (`CHANGED_LINES`).
 
-**None of these fixes changes the golden-test numbers.** The three golden stacks give the same
-table as before: 21 of 23 Good, mean good area 5.0431 µm².
+**Only one fix changes the golden-test numbers: the DTA angle (last row).** All the others give the
+same table as the published macro. With the angle fix the three golden stacks give 21 of 23 Good,
+mean good area 5.0126 µm² (published macro: 5.0431 µm²).
 
 | Fix | Why |
 | --- | --- |
@@ -24,6 +25,33 @@ table as before: 21 of 23 Good, mean good area 5.0431 µm².
 | Parentheses in `A && (B || C)` conditions | ImageJ already evaluates them this way; now they also read that way. |
 | Dialog and comment typos | Text only. |
 
-Not changed, because it would change the golden numbers: the DTA line angle stays `0.785 * i`
-(exact `PI / 4` changes 29 values and the mean good area to 5.0126 µm²). EBs whose box is cut by
-the image edge are still analysed from the cut box's middle.
+## The DTA angle: 0.785 → PI / 4 (changes the golden numbers)
+
+The 8 DTA lines were `0.785 * i` rad apart, which approximates 45° (π/4 = 0.785398...). The last line
+(i = 7) was 0.16° off, and because DTA takes the first drop along each line, that shift moves the
+threshold slightly. Patrick decided on 2026-12-17 to use exactly `PI / 4`, in the headless macro and
+the Python engine (the published macro is unchanged). On the golden stacks this changes 29 values:
+every `EB Threshold` moves slightly; `20230627_N2KO_11` EB 13 (Good) goes from 8.135 to 7.496 µm²
+(threshold 752.8 → 800.9, circularity 0.863 → 0.885); `N2KO_set1_pos_1-1` EB 4 (Bad) from 30.304 to
+30.014 µm². Quality calls are the same (21 of 23 Good); mean good area 5.0431 → 5.0126 µm² (−0.6%),
+mean good intensity 1140.494 → 1141.337.
+
+`tests/golden/cases/lee_lab_40x/expected.csv` was re-baselined from the headless macro in plain
+ImageJ 1.54f (ij.jar), and the Python engine gives the identical table. Patrick's dialog run of the
+published macro is kept as `expected_original_macro.csv`.
+
+## EBs near the image edge: DTA starts on the EB (changes results for edge EBs only)
+
+When the 8.5 µm EB box crosses the image border, `Duplicate` cuts it, so it is no longer square and its
+middle is no longer the EB's brightest pixel (HIP). DTA pass 2, the choice of the piece that holds the
+centre, the watershed's nearest piece and the first-circle checks all started from that wrong middle,
+often measuring a small piece beside the EB. Patrick decided on 2026-12-17 that they start from the HIP,
+as for any other EB. `makeSquare` now records where the box centre falls inside a cut box (`boxCX`,
+`boxCY`: half the box plus how far it ran past the left / top edge), and `DerivativeThresh`, `getArea`
+and `watershed` use it when the box was cut. Boxes that are not cut are untouched, so the golden table
+does not change (no golden EB is within 4.25 µm of the edge). An EB whose selection reaches the image
+border is still rated Bad by the edge check (it is cut).
+
+Checked on 76 extra marks within 4.25 µm of the edges of the golden stacks: the headless macro in ImageJ
+1.54f and the Python engine give the same quality and values for all 99 EBs. Example (before / after):
+`dta_pi4_edge/edge_recentre_example.png` in the project files (real images, not in git).

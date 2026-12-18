@@ -55,6 +55,7 @@ CHANGED_LINES = {
     'height - round(height);': (1, "no-op typo: ="),
     'stringHeight = toString(width);': (1, "W/H swapped in Intensity text"),
     'stringWidth = toString(height);': (1, "W/H swapped in Intensity text"),
+    'angle = 0.785 * i;': (2, "DTA lines exactly PI / 4 apart (changes golden: re-baselined)"),
     'roiManager("select", index);': (2, "watershed outline = measured piece (bIndex)"),
     'if (endsWith(filelist[i], ".tif")) {': (1, "skip stacks left by an earlier run"),
     'filelistBig = getFileList(bigImgDir);': (1, "big stack in the same order as the small stack"),
