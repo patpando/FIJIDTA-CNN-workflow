@@ -55,9 +55,13 @@ GitHub account or any Python knowledge: every command is copy and paste.
    for U-Net training), install **[Fiji](https://fiji.sc)** and note its launcher: `ImageJ-win64.exe` or
    `fiji-windows-x64.exe` on Windows, `Fiji.app/Contents/MacOS/ImageJ-macosx` on Mac. Optional,
    to fill it in automatically: `conda env config vars set FIJI_EXE="C:\Fiji.app\fiji-windows-x64.exe"`.
-7. **CNN weights (optional).** Put the `.pth` file you got from Patrick in the `weights` folder.
+7. **R for the mixed model (optional).** Only for *Run mixed model* / `ebmn stats` (see
+   [Statistics](#statistics-mixed-model-cells-as-random-effect)). In the same prompt (5 to 10 minutes):
+   `conda install -c conda-forge r-base r-glmmtmb r-emmeans`. R installed another way works too, with
+   `install.packages(c("glmmTMB", "emmeans"))` in R.
+8. **CNN weights (optional).** Put the `.pth` file you got from Patrick in the `weights` folder.
    Without one you can still mark by hand, measure, and train your own.
-8. **Check it works:** `ebmn ui` opens napari with the *EB / MN workflow* panel on the right.
+9. **Check it works:** `ebmn ui` opens napari with the *EB / MN workflow* panel on the right.
 
 **Updating:** download the ZIP again and unzip it over the old folder (keep `weights`), then
 `conda activate ebmn`, `cd` into the folder and run `pip install -e ".[ui,bigdata]"` again. Your
@@ -226,6 +230,46 @@ saved with your name and the time. FIJIDTAcc's tables are never changed: the rev
 
 Command line: `ebmn review sample|labels|tables|summary -w "<output folder>"`.
 
+## Statistics: mixed model, cells as random effect
+
+The Mann-Whitney p in *Compare groups* treats every EB as independent and tests each strain on its
+own. Neither holds: EBs from one cell are alike, and testing many strains against one control inflates
+false positives. **Run mixed model** (in *Compare groups*, under the table) fits what a reviewer
+asked for:
+
+- **EB measure** (the chosen one: area, mean intensity, ...): a Gamma GLMM with log link,
+  `measure ~ strain + (1 | cell)` (R: glmmTMB), then **Dunnett's test** of every ticked group against
+  the reference (first) group (R: emmeans `trt.vs.ctrl`). Results are ratios of means
+  (KO / control) with 95% confidence intervals and Dunnett-adjusted p-values.
+- **Random effects:** *cell* (as suggested), *image and cell*, *imaging date and cell*, or
+  *imaging date, image and cell*
+  (date = the 8 digits at the start of the file name). The report also fits the other choices and a
+  lognormal model and shows whether the conclusions hold under each.
+- **EBs per cell** (cells with none count too): a negative binomial (or Poisson, by AIC) GLMM with the
+  image (and the date, when a date choice is picked) as random effects, Dunnett against the reference.
+- **Checks:** simulated quantile residuals (uniformity, dispersion, outliers; the DHARMa idea),
+  normality of the cell effects and convergence, as a table and `diagnostics.png` (opened after
+  the run).
+
+It needs cells outlined in the images (see [Cells](#cells-ebs-per-cell)): each EB's cell is looked up
+at its mark. EBs in no cell are left out and counted in the report. Everything goes to
+`results/mixed_model/<measure>_<data>/`: `report.md` (results, checks, other models and a methods
+paragraph for a paper), `summary.csv`, `dunnett.csv`, `group_means.csv`, `model_comparison.csv`,
+`dunnett_all_models.csv`, `diagnostics.csv/.png`, `cells_dunnett.csv`, and the input tables
+`ebs.csv` / `cells.csv` (rerun by hand with `Rscript ebmn/mixed_model.R <that folder>`).
+
+**Older results** (a FIJIDTAcc table or an Excel summary with notes above the table): the header row
+with *Label, Mark, Quality* is found wherever it is, the strain is read from each Label (2nd part of
+the name, `--group-pattern` to change it), and the cell comes from a *Cell* column, or from a
+workspace whose images have cells outlined (matched by name, with or without `_marked`):
+
+```
+ebmn stats "<output folder>"                                     # ticked groups, reference = control
+ebmn stats "<output folder>" --groups SB210 N2KO Twi8KO --random batch_cell
+ebmn stats old_results.xlsx --control SB210 -w "<output folder>"   # cells from the workspace
+ebmn stats old_results.xlsx --control SB210                       # the sheet has a Cell column
+```
+
 ## Train the CNN
 
 Every reviewed image can teach the CNN. **5. Add this image to the training set**: EBs FIJIDTAcc
@@ -255,7 +299,9 @@ group and click **Add selected images**. **Compare groups…** opens a separate 
   EBs measured, % good, EBs per image, and n / mean / SD / SEM / median of the chosen measure
   (area, mean intensity, integrated density or circularity) for good or all EBs, raw or
   deconvolved, plus a two-sided Mann-Whitney U p-value against the reference group (WT when
-  there is one; **Make selected group the reference** to change it);
+  there is one; **Make selected group the reference** to change it). That p pools EBs and is not
+  corrected for many strains: for a paper use **Run mixed model** (see
+  [Statistics](#statistics-mixed-model-cells-as-random-effect));
 - **Export CSV** writes that table and a second one with every EB and its group, ready for other
   statistics (e.g. per-image means or the MannWhitU-Wilcoxon scripts).
 
@@ -426,6 +472,7 @@ ebmn_output/
   results/all_cells.csv        every image's cells (EBs per cell, cells with none)
   results/reviewed_*.csv       results and cells with your review (Save reviewed tables)
   results/compare_*.csv        group comparisons you exported
+  results/mixed_model/         mixed-model reports (report.md, Dunnett tables, diagnostics.png)
   results/fijidtacc_runs/      FIJIDTAcc's logs (and EB images, if kept) from batch measuring
   training/training_set.csv    what "Add to training set" collected
   models/ebmn_cnn_<date>.pth   CNNs trained here, each with a .json card (images, epochs, checks)
@@ -473,6 +520,7 @@ are included: they are small and may hold your fixes).
 | "Pixel size is unknown" | Click *set* next to Pixel size under *Image info* |
 | "Set the Fiji launcher first" | Pick the Fiji launcher under Settings, or set **Measure with** to *Python* |
 | "FIJIDTAcc wrote no table" | Check that Fiji opens on its own and the DAPI channel is right; the message includes Fiji's output |
+| "R was not found" / "missing the packages" | `conda install -c conda-forge r-base r-glmmtmb r-emmeans`, or set `stats: rscript:` in the config |
 | "Set the objective NA" | Set *Objective NA* under *Image info*, or pick a Bead PSF |
 | CNN finds nothing | The original notebook weights miss EBs on 12-bit images; review a few images by hand and train your own |
 | Slow network drive with hundreds of stacks | One-time fast copy: `ebmn to-zarr "<data>" "<new folder>"` |
@@ -491,6 +539,8 @@ ebmn measure "<premarked folder>" out/ --engine fiji --fiji "<Fiji launcher>"  #
 ebmn cells "<data folder>" -w "<output folder>"                # outline cells, EBs per cell
 ebmn review sample -w "<output folder>" -n 300                # random review sample over groups
 ebmn review labels -w "<output folder>"                        # answer key for ebmn tune --labels
+ebmn stats "<output folder>"                                   # mixed model, Dunnett vs reference (needs R)
+ebmn stats old_results.xlsx --control SB210 -w "<output folder>"   # same for an older results table
 ebmn train "<output folder>/training/training_set.csv" -o my_cnn.pth
 ebmn tune fijidtacc --tables results/*.csv --images data/ -o tune_out   # settings vs your G/B calls
 ebmn package "<output folder>"                                 # zip, no raw images or .pth
@@ -517,6 +567,7 @@ Settings on the command line: `-c tetrahymena_eb_40x` (a preset) or `-c mn/63x/c
 | `ebmn/stack.py` | DAPI-only and lazy reading of TIFF / OME-Zarr stacks, `ebmn to-zarr` |
 | `ebmn/psf.py` | calculated or bead-measured PSF, Richardson-Lucy deconvolution |
 | `ebmn/workspace.py`, `ebmn/groups.py` | output folder layout, manifest, results, groups and comparisons |
+| `ebmn/mixed.py`, `ebmn/mixed_model.R` | mixed model (Gamma GLMM, cell random effect, Dunnett), old results tables |
 | `ebmn/ui/` | napari panel, Compare window, help texts and explainer animations |
 | `configs/` | body types, objectives, microscopes; sizes in microns |
 | `scripts/make_explainers.py` | regenerates the explainer GIFs |

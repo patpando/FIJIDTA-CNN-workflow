@@ -49,10 +49,13 @@ and paste.
    `fiji-windows-x64.exe` on Windows, `Fiji.app/Contents/MacOS/ImageJ-macosx` on Mac. You will
    point the app at this file once. Skip this step if you measure with the Python engine (the
    default) and don't need FIJIDTAcc's EB image stacks.
-7. **Add CNN weights (optional).** Copy the `.pth` file you got from Patrick into the `weights`
+7. **Install R (optional, for the mixed model).** In the same prompt:
+   `conda install -c conda-forge r-base r-glmmtmb r-emmeans` (5 to 10 minutes). Only needed for
+   **Run mixed model** (statistics for a paper).
+8. **Add CNN weights (optional).** Copy the `.pth` file you got from Patrick into the `weights`
    folder inside the app folder. Without weights you can still mark by hand, measure, and train your
    own CNN.
-8. **Check it works.** In the prompt, type `ebmn ui`. A napari window opens with the
+9. **Check it works.** In the prompt, type `ebmn ui`. A napari window opens with the
    *EB / MN workflow* panel on the right.
 
 ## Part B: start a session
@@ -226,6 +229,16 @@ macronuclei (MACs) and micronuclei (MICs) are counted as well; an EB lying over 
 4. **Export answer key (ebmn tune)** for tuning, and **Save reviewed tables** for statistics
    (`results/reviewed_results.csv`, `results/reviewed_cells.csv`). Every click is saved at once with
    your name and the time in `review/audit_log.csv`.
+
+**Statistics for a paper (mixed model):** the Mann-Whitney p in the table treats every EB as
+independent and is not corrected for testing many strains. Once cells are outlined in the images, tick
+the groups with the control first (**Make selected group the reference**), pick the measure and click
+**Run mixed model**. It fits a Gamma GLMM with the cell as random effect and compares every strain with
+the control by Dunnett's test (R: glmmTMB and emmeans, step 7 of Part A). The small table shows each
+strain's ratio to the control with its 95% CI and Dunnett p, and EBs per cell the same way; a window
+shows the model checks. `results/mixed_model/.../report.md` has everything, including a methods
+paragraph. Choose *imaging date and cell* (or *imaging date, image and cell*) when strains were imaged on different days. Older
+results in a spreadsheet: `ebmn stats old.xlsx --control SB210 -w "<output folder>"`.
 
 ![Compare groups: groups made from the file names, mean EB area per strain and p against WT](images/08_compare_groups.png)
 
@@ -447,6 +460,7 @@ panel.
 | Measure premarked TIFFs (Python engine) | `ebmn measure "<premarked folder>" out\` |
 | Measure in Fiji instead | `ebmn measure "<premarked folder>" out\ --engine fiji --fiji "<Fiji launcher>"` |
 | Outline cells, EBs per cell | `ebmn cells "<data folder>" -w "<output folder>"` |
+| Mixed model, Dunnett vs control (needs R) | `ebmn stats "<output folder>"` or `ebmn stats old.xlsx --control SB210 -w "<output folder>"` |
 | Train from a training set | `ebmn train "<output folder>\training\training_set.csv" -o my_cnn.pth` |
 | Tune settings against your Good/Bad calls | `ebmn tune fijidtacc --tables results\*.csv --images "<data folder>" -o tune_out` |
 | Zip an output folder | `ebmn package "<output folder>"` |

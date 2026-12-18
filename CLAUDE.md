@@ -68,6 +68,12 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
   group strata, capped per image, seeded); `export_labels` = `ebmn tune --labels` answer key. Pictures in
   `ebmn/review_pictures.py` (PIL), window in `ebmn/ui/review.py`. `cells.nuclei` counts MACs and MICs
   (MIC = brightest DoG spot on the MAC edge vs the MAC's texture) and flags EBs over a MAC (never excluded).
+- `ebmn/mixed.py` + `ebmn/mixed_model.R`: statistics a reviewer asked for. Gamma(log) GLMM
+  `measure ~ group + (1 | cell)` (optionally image, imaging date) in R via glmmTMB, Dunnett vs the
+  control with emmeans `trt.vs.ctrl`; EBs per cell as nbinom2 GLMM; DHARMa-style simulated-residual
+  checks written out in the R script (only glmmTMB + emmeans needed). Each EB's cell = `cells.tif` at
+  `User X/Y`; cell id = `image_id:cell`. Also reads old results spreadsheets (header row found under
+  notes, group from Label). R is optional: `RNotAvailable` explains the install; R tests skip without it.
 - `ebmn/psf.py`: PSF (calculated widefield model or measured bead) and Richardson-Lucy deconvolution.
   Deconvolved DAPI is always an *extra* variant (`results_deconvolved.csv`); raw stays the default
   and is what the golden test locks.
@@ -114,6 +120,7 @@ ebmn ui [stack.tif]                     # napari app; tests need a display (xvfb
 ebmn to-zarr data/ zarr/                # optional one-time OME-Zarr copy (pip install -e ".[bigdata]")
 ebmn cells data/ -w ebmn_output         # outline cells, EBs per cell
 ebmn review sample|labels|tables|summary -w ebmn_output   # review sample, tune answer key
+ebmn stats ebmn_output                  # mixed model + Dunnett (needs R: glmmTMB, emmeans)
 ebmn package ebmn_output                # zip a workspace (no raw images, no .pth)
 ebmn deconvolve data/ decon/ --na 1.3 --immersion oil && ebmn measure decon/ out/ --deconvolved
 ```
