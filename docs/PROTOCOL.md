@@ -51,7 +51,11 @@ and paste.
    default) and don't need FIJIDTAcc's EB image stacks.
 7. **Install R (optional, for the mixed model).** In the same prompt:
    `conda install -c conda-forge r-base r-glmmtmb r-emmeans` (5 to 10 minutes). Only needed for
-   **Run mixed model** (statistics for a paper).
+   **Run mixed model** (statistics for a paper). An R installed from cran.r-project.org also works,
+   even when it is not on the PATH: the app looks in `C:\Program Files\R\R-*\bin` (found R 4.4.1 there
+   on the lab PC). In that R run `install.packages(c("glmmTMB", "emmeans"))`; they go into your user
+   library (`R_LIBS_USER`) without admin rights. Other packages R suggests (such as doBy, which may fail
+   to build) are not needed.
 8. **Add CNN weights (optional).** Copy the `.pth` file you got from Patrick into the `weights`
    folder inside the app folder. Without weights you can still mark by hand, measure, and train your
    own CNN.
@@ -304,6 +308,9 @@ time the code changes.
 | Mean intensity of good EBs | 1141.337 | 1141.337 |
 | Time to measure | about 23 s plus Fiji's start | about 2 s |
 
+For big runs use the Python engine: on the lab PC, Fiji 2025 (`fiji-windows-x64.exe`) runs the
+headless macro but does not exit afterwards, so a batch in Fiji stalls after the first chunk.
+
 To compare them yourself, measure an image with *Measure with: Python*, then again with *Fiji*: the
 results tables are the same. Each macro step next to its Python code, and both engines' outputs side
 by side, are in [Macro and Python side by side](MACRO_VS_PYTHON.md) and
@@ -393,6 +400,11 @@ EB_project\                          <- pick this as the Data folder
 - **Shared folders:** if several people work on the same SharePoint data, let each person pick an
   output folder of their own (for example in Documents), so two people never edit the same marks
   at the same time. Share results with **Package outputs (.zip)**.
+- **Data bigger than your C: drive (SharePoint / OneDrive):** process in batches (a few strains or
+  replicates at a time) with the output folder on a drive with room (for example an external drive).
+  When a batch is done, free its space by setting its images online-only: in a Command Prompt,
+  `attrib +U -P "<file>"` (or right-click the folder > **Free up space**). The files stay in SharePoint
+  and download again when opened.
 - **Weights:** keep `.pth` files you are given in the app's `weights` folder; models you train are
   saved in the output folder's `models\` with a `.json` note on what they were trained on. `.pth`
   files are big, so **Package outputs** leaves them out: share them directly or through a GitHub
@@ -446,6 +458,8 @@ Your output folders are separate from the app, so updating never touches your re
 | The panel is cut off or the slice slider is missing | Scroll the panel; use the Slice slider in the *View* box; click **Reset view** |
 | The first open of a SharePoint image is slow | OneDrive is downloading it; use **Always keep on this device** on the folder |
 | "Set the Fiji launcher first" | Pick the Fiji launcher in Settings (Part B, step 3), or set Measure with to Python |
+| Fiji opens but a batch never finishes | Fiji 2025 can stay open after the headless macro; measure with Python (the default) |
+| "R was not found" although R is installed | Set `EBMN_RSCRIPT` to the full path of `Rscript.exe` (for example `C:\Program Files\R\R-4.4.1\bin\Rscript.exe`) |
 | "FIJIDTAcc wrote no table" | Check that Fiji opens normally on its own and that the DAPI channel is right; the message includes Fiji's own output |
 | A step takes too long or was started by mistake | Click **Cancel** in the blue bar; nothing from that step is saved |
 | "Enter the objective's NA" | Fill in *Objective NA* in the PSF box, or pick a Bead PSF |
