@@ -188,6 +188,14 @@ rated good become "EB" examples, CNN suggestions you deleted become "not an EB" 
 checked on an image it did not train on and selected for step 2. Repeat every 3 to 5 images.
 Command line: `ebmn train training/training_set.csv -o weights/my_cnn.pth`.
 
+## Tune the settings (optional)
+
+Are the default settings right for your images? `ebmn tune` tries many settings (random search) on
+80% of your images with 5-fold cross-validation and reports the best and the defaults on the
+held-out 20%. It scores against your own Good/Bad calls (FIJIDTAcc) or your marks (CNN), never
+against FIJIDTAcc's own output. The result is a preset you can measure with. See
+[docs/TUNING.md](docs/TUNING.md).
+
 ## Groups: strains, conditions, working sets
 
 Put images into **groups**, and groups into groups: `WT`, `WT/replicate 1`, `Knockouts/N2KO/day 2`.
@@ -432,6 +440,7 @@ ebmn measure "<premarked folder>" out/                         # FIJIDTAcc (Pyth
 ebmn measure "<premarked folder>" out/ --engine fiji --fiji "<Fiji launcher>"  # the macro in Fiji
 ebmn cells "<data folder>" -w "<output folder>"                # outline cells, EBs per cell
 ebmn train "<output folder>/training/training_set.csv" -o my_cnn.pth
+ebmn tune fijidtacc --tables results/*.csv --images data/ -o tune_out   # settings vs your G/B calls
 ebmn package "<output folder>"                                 # zip, no raw images or .pth
 ebmn to-zarr "<data folder>" "<new folder>"                    # fast copy for big batches
 ebmn deconvolve data/ decon/ --na 1.3 --immersion oil && ebmn measure decon/ out/ --deconvolved
