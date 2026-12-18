@@ -209,6 +209,11 @@ saved with your name and the time. FIJIDTAcc's tables are never changed: the rev
   DIC's sharpest slice and the max projection of fluorescence channels. Each tab has a colour key:
   yellow circle = MIC, yellow dashed = MAC, red cross = mitotic MIC (flagged by the MIC check, or you
   said MIC), blue cross = EB.
+- **One image per page.** Each page starts with the image's name, group and an **overview**: the whole
+  image zoomed out with every EB numbered and coloured by its call (G green, B red, S yellow), the cells
+  (numbered), MACs and MICs, and the counts (EBs G / B, cells counted, good EBs per cell).
+- **Markers…** changes the colour, shape (circle, cross, x, square, diamond, dot; line or dashed for
+  outlines), size and line width of every marker; the keys follow, and the choice is saved.
 - **Make sample…** draws a random review sample (300 EBs by default) spread evenly over the groups the
   images are in (strain / replicate), at most 10 per image, with a saved seed. Reviewing a fair sample
   gives an answer key for tuning and an error rate to report, without reviewing every EB.

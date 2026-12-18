@@ -916,6 +916,17 @@ def test_review_window_ebs(widget, tmp_path, qtbot):
     assert win.rows[0].pic.pixmap().width() < w0 and widget.ws.settings["review_channels"] == [3]
     win._channel_widgets[3][1].setCurrentText("yellow")
     assert widget.ws.settings["review_colors"]["3"] == "yellow"
+    # one image per page, with its overview; markers can be changed
+    assert "Image 1 of 1" in win.page_label.text()
+    ov = win.overview_picture(widget.ws.image_id(src))
+    assert ov.size[0] > 600
+    dlg = win.edit_markers()
+    dlg.set("eb", color="#00ff00", shape="circle", size=9)
+    st = win.style()
+    assert st["eb"]["color"] == "#00ff00" and st["eb"]["shape"] == "circle" and st["mic"]["shape"] == "circle"
+    assert "○</span> EB" in win._key_labels[1][0].text() and widget.ws.settings["review_markers"]["eb"]["size"] == 9
+    dlg.reset()
+    assert win.style()["eb"]["shape"] == "cross"
     win.reviewer.setText("Patrick")
     win._reviewer_changed()
     win._key("quality", "B")          # first EB: G -> B, moves on

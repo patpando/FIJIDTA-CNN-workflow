@@ -212,13 +212,15 @@ macronuclei (MACs) and micronuclei (MICs) are counted as well; an EB lying over 
 
 1. Click **Make sample…** (300 EBs, at most 10 per image): a random set spread evenly over your
    strains and replicates. Or choose *this image* / *images selected in the list* to review those.
-2. **EBs tab.** Each row shows the measured slice with FIJIDTAcc's outline, the slices it searched
+2. **EBs tab.** One image per page, starting with an overview of the whole image: every EB numbered
+   and coloured by its call, the cells, and how many EBs and cells it has. Each row shows the measured slice with FIJIDTAcc's outline, the slices it searched
    (9 µm), and channel 3 at the same spot. Press **G** or **B** for your quality call (it moves to the
    next EB), **M** / **N** if the channel-3 signal is / is not a mitotic MIC, **O** if the outline is
    right. If it is not, click **Fix…**: change the threshold and watch the outline, or **Draw it in
    the viewer** with the brush, then use it. Tick *hide FIJIDTAcc's call* to judge blind.
 3. **Cells tab.** Each cell is shown on DAPI and DIC (tick more channels and pick colours at the top;
    the key explains the marks: yellow circle MIC, yellow dashed MAC, red cross mitotic MIC, blue cross EB).
+   **Markers…** changes the marker colours, shapes and sizes.
    Keep or exclude each cell, fix its outline (**Fix in viewer**, paint, **Save fixed
    outline**), and correct the MAC and MIC counts if the circles are wrong.
 4. **Export answer key (ebmn tune)** for tuning, and **Save reviewed tables** for statistics

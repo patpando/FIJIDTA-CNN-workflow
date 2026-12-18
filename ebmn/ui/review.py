@@ -27,7 +27,9 @@ from qtpy.QtWidgets import (
 
 from .. import stack
 from ..review import MIC, QUALITY, Review, make_sample
-from ..review_pictures import CELL_KEY, EB_KEY
+from ..review_pictures import (
+    CELL_KEY, CELL_KEYS, EB_KEY, EB_KEYS, LINE_SHAPES, POINT_SHAPES, STYLE, SYMBOL, key, style_of,
+)
 
 
 def _key_label(key) -> QLabel:
@@ -36,6 +38,84 @@ def _key_label(key) -> QLabel:
     lab = QLabel("Key: " + " &nbsp; ".join(parts))
     lab.setTextFormat(Qt.RichText)
     return lab
+
+
+def _key_text(k) -> str:
+    return "Key: " + " &nbsp; ".join(f"<span style='color:rgb{c}; font-weight:bold'>{sym}</span> {what}"
+                                     for sym, c, what in k)
+
+
+class MarkersDialog(QDialog):
+    """Colour, shape, size and line width of every marker; saved with the output folder."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        from qtpy.QtWidgets import QGridLayout
+
+        self.win = win
+        self.setWindowTitle("Markers and key")
+        lay = QVBoxLayout(self)
+        grid = QGridLayout()
+        for j, h in enumerate(("", "Colour", "Shape", "Size", "Line")):
+            grid.addWidget(QLabel(f"<b>{h}</b>"), 0, j)
+        self.widgets = {}
+        st = win.style()
+        for i, (k, spec) in enumerate(st.items(), 1):
+            grid.addWidget(QLabel(STYLE[k]["label"]), i, 0)
+            col = QPushButton(spec["color"])
+            col.setStyleSheet(f"background-color: {spec['color']}; color: black;")
+            col.clicked.connect(lambda _c=False, k=k: self.pick_color(k))
+            grid.addWidget(col, i, 1)
+            shape = QComboBox()
+            shapes = LINE_SHAPES if STYLE[k]["shape"] in LINE_SHAPES else POINT_SHAPES
+            if k == "measured":
+                shapes = ("square",)
+            shape.addItems(list(shapes))
+            shape.setCurrentText(spec["shape"])
+            shape.currentTextChanged.connect(lambda t, k=k: self.set(k, shape=t))
+            grid.addWidget(shape, i, 2)
+            size = QSpinBox()
+            size.setRange(2, 30)
+            size.setValue(int(spec.get("size", 5)))
+            size.setEnabled("size" in STYLE[k])
+            size.valueChanged.connect(lambda v, k=k: self.set(k, size=v))
+            grid.addWidget(size, i, 3)
+            width = QSpinBox()
+            width.setRange(1, 6)
+            width.setValue(int(spec.get("width", 1)))
+            width.valueChanged.connect(lambda v, k=k: self.set(k, width=v))
+            grid.addWidget(width, i, 4)
+            self.widgets[k] = (col, shape, size, width)
+        lay.addLayout(grid)
+        row = QHBoxLayout()
+        reset = QPushButton("Back to defaults")
+        reset.clicked.connect(lambda _c=False: self.reset())
+        row.addWidget(reset)
+        row.addStretch(1)
+        done = QPushButton("Done")
+        done.clicked.connect(self.accept)
+        row.addWidget(done)
+        lay.addLayout(row)
+
+    def pick_color(self, k):
+        from qtpy.QtGui import QColor
+        from qtpy.QtWidgets import QColorDialog
+
+        c = QColorDialog.getColor(QColor(self.win.style()[k]["color"]), self, f"Colour of {STYLE[k]['label']}")
+        if c.isValid():
+            self.set(k, color=c.name())
+
+    def set(self, k, **values):
+        self.win.set_marker(k, **values)
+        col = self.widgets[k][0]
+        c = self.win.style()[k]["color"]
+        col.setText(c)
+        col.setStyleSheet(f"background-color: {c}; color: black;")
+
+    def reset(self):
+        self.win.main.ws.save_settings(review_markers={})
+        self.win.markers_changed()
+        self.close()
 
 COLORS = ["gray", "cyan", "magenta", "yellow", "red", "green", "blue", "white"]
 EB_PAGE = 5
@@ -457,6 +537,8 @@ class ReviewWindow(QWidget):
         self.cell_page = 0
         self.current = 0
         self.rows: list[EBRow] = []
+        self.show_overview = True
+        self._key_labels: list[tuple[QLabel, tuple]] = []
         try:
             from napari.qt import get_stylesheet
 
@@ -525,7 +607,16 @@ class ReviewWindow(QWidget):
         pager.addStretch(1)
         pager.addWidget(QLabel("Keys: G / B quality · M / N MIC or not · O selection OK · ↑ ↓ move"))
         wl.addLayout(pager)
-        wl.addWidget(_key_label(EB_KEY))
+        r = QHBoxLayout()
+        lab = _key_label(EB_KEY)
+        self._key_labels.append((lab, EB_KEYS))
+        r.addWidget(lab)
+        r.addStretch(1)
+        b = QPushButton("Markers…")
+        b.setToolTip("Change the colour, shape and size of every marker and outline.")
+        b.clicked.connect(lambda _c=False: self.edit_markers())
+        r.addWidget(b)
+        wl.addLayout(r)
         self.eb_area = QScrollArea()
         self.eb_area.setWidgetResizable(True)
         wl.addWidget(self.eb_area, 1)
@@ -541,7 +632,12 @@ class ReviewWindow(QWidget):
         self.cell_label = QLabel()
         pager.addWidget(self.cell_label)
         pager.addStretch(1)
-        pager.addWidget(_key_label(CELL_KEY))
+        lab = _key_label(CELL_KEY)
+        self._key_labels.append((lab, CELL_KEYS))
+        pager.addWidget(lab)
+        b = QPushButton("Markers…")
+        b.clicked.connect(lambda _c=False: self.edit_markers())
+        pager.addWidget(b)
         wl.addLayout(pager)
         self.cell_area = QScrollArea()
         self.cell_area.setWidgetResizable(True)
@@ -601,7 +697,7 @@ class ReviewWindow(QWidget):
                 extra.append({"stack": d.stack(c), "label": self.channel_label(c), "color": self.color(c),
                               "ratio": r, "flag": flag})
         return eb_strip(d.dapi, row, d.pixel_um, self.cfg, d.z_um, mask=mask, extra=extra,
-                        dapi_color=self.color(d.dapi_channel))
+                        dapi_color=self.color(d.dapi_channel), style=self.style())
 
     # -------------------------------------------------------------- channels and colours
     def _first_image(self) -> ImageData | None:
@@ -693,6 +789,31 @@ class ReviewWindow(QWidget):
         if self.tabs.currentIndex() == 1:
             self._fill_cells()
 
+    # -------------------------------------------------------------- markers and key
+    def style(self) -> dict:
+        return style_of(self.main.ws.settings.get("review_markers") or {})
+
+    def set_marker(self, k: str, **values):
+        """Change one marker (``color``, ``shape``, ``size``, ``width``); saved and redrawn."""
+        saved = dict(self.main.ws.settings.get("review_markers") or {})
+        saved[k] = {**(saved.get(k) or {}), **values}
+        self.main.ws.save_settings(review_markers=saved)
+        self.markers_changed()
+
+    def markers_changed(self):
+        for lab, keys in self._key_labels:
+            lab.setText(_key_text(key(keys, self.style())))
+        self._fill_rows()
+        if self.tabs.currentIndex() == 1:
+            self._fill_cells()
+
+    def edit_markers(self):
+        dlg = MarkersDialog(self)
+        dlg.setModal(False)
+        dlg.show()
+        self._markers_dialog = dlg
+        return dlg
+
     def _reviewer_changed(self):
         self.review.reviewer = self.reviewer.text()
 
@@ -714,6 +835,8 @@ class ReviewWindow(QWidget):
             return
         self.queue = self.review.queue(scope)
         self._build_channels()
+        for lab, keys in self._key_labels:
+            lab.setText(_key_text(key(keys, self.style())))
         if self.only_open.isChecked() and len(self.queue):
             self.queue = self.queue[~self.queue["Quality review"].isin(QUALITY)].reset_index(drop=True)
         self.page = 0
@@ -723,30 +846,132 @@ class ReviewWindow(QWidget):
         if self.tabs.currentIndex() == 1:
             self.show_cells()
 
-    # -------------------------------------------------------------- EBs
+    # -------------------------------------------------------------- EBs, one image per page
+    def _pages(self) -> list[tuple[str, list[int]]]:
+        """(image id, queue rows) per page: the queue split by image (in review order), at most EB_PAGE rows."""
+        if not len(self.queue):
+            return []
+        order = list(dict.fromkeys(self.queue["image_id"].astype(str)))
+        pages = []
+        for iid in order:
+            idx = [i for i in range(len(self.queue)) if str(self.queue.iloc[i]["image_id"]) == iid]
+            for k in range(0, len(idx), EB_PAGE):
+                pages.append((iid, idx[k:k + EB_PAGE]))
+        return pages
+
+    def _image_header(self, iid: str, part: str = "") -> QWidget:
+        """Image name, group, counts and the overview picture (hide / show)."""
+        w = QFrame()
+        w.setFrameShape(QFrame.StyledPanel)
+        lay = QVBoxLayout(w)
+        top = QHBoxLayout()
+        title = QLabel(f"<b style='font-size:14px'>{iid}</b> {part}")
+        title.setTextFormat(Qt.RichText)
+        top.addWidget(title)
+        top.addStretch(1)
+        btn = QPushButton("Hide overview" if self.show_overview else "Show overview")
+        top.addWidget(btn)
+        lay.addLayout(top)
+        st = self.style()
+        sym = lambda k: f"<span style='color:{st[k]['color']}; font-weight:bold'>{SYMBOL[st[k]['shape']]}</span>"  # noqa: E731
+        okey = QLabel(f"Overview key: EBs coloured by call <span style='color:#5fd068'><b>G</b></span> "
+                      f"<span style='color:#ff6b6b'><b>B</b></span> <span style='color:#ffd84a'><b>S</b></span> "
+                      f"(white number = mark) · {sym('mitotic')} mitotic MIC · {sym('mic')} MIC · {sym('mac')} MAC · "
+                      f"<span style='color:{st['cell']['color']}'>━ cells (number = cell)</span>")
+        okey.setTextFormat(Qt.RichText)
+        lay.addWidget(okey)
+        pic = QLabel()
+        lay.addWidget(pic)
+
+        def draw():
+            if self.show_overview:
+                try:
+                    pic.setPixmap(to_pixmap(self.overview_picture(iid)))
+                except Exception as e:  # noqa: BLE001
+                    pic.setText(f"No overview: {e}")
+            pic.setVisible(self.show_overview)
+            okey.setVisible(self.show_overview)
+
+        def toggle():
+            self.show_overview = not self.show_overview
+            btn.setText("Hide overview" if self.show_overview else "Show overview")
+            draw()
+
+        btn.clicked.connect(lambda _c=False: toggle())
+        draw()
+        return w
+
+    def overview_picture(self, iid: str):
+        """The whole image: every EB numbered and coloured by its call, cells, MACs and MICs, and the counts."""
+        import tifffile
+
+        from ..review_pictures import overview
+
+        d = self.image_data(iid)
+        folder = self.main.ws.root / "images" / iid
+        res = self.review._image_results(iid)
+        ebs, title = None, f"{iid}"
+        if not res.empty and {"User X", "User Y"} <= set(res):
+            res.insert(0, "image_id", iid)
+            t = self.review.with_reviews(res)
+            q = t["Reviewed Quality"].astype(str)
+            ebs = pd.DataFrame({"x": t["User X"].astype(float), "y": t["User Y"].astype(float),
+                                "mark": t["Mark"].astype(int), "quality": q})
+            ebs["mitotic"] = self._mitotic(iid, ebs)
+            title = (f"{len(t)} EBs: {int((q == 'G').sum())} G, {int((q == 'B').sum())} B"
+                     + (f", {int((q == 'S').sum())} S" if (q == "S").any() else "")
+                     + (f" ({int(t['reviewed'].sum())} reviewed)" if t["reviewed"].any() else ""))
+        else:
+            mf = folder / "marks.csv"
+            if mf.exists():
+                m = pd.read_csv(mf)
+                ebs = pd.DataFrame({"x": m["x"], "y": m["y"], "mark": range(1, len(m) + 1)})
+                title = f"{len(m)} EBs marked, not measured yet"
+        labels = tifffile.imread(folder / "cells.tif") if (folder / "cells.tif").exists() else None
+        nuc = pd.read_csv(folder / "nuclei.csv") if (folder / "nuclei.csv").exists() else None
+        if labels is not None:
+            cq = self.review.cells_queue([iid])
+            kept = cq[cq["counted"].astype(bool)] if len(cq) else cq
+            good = pd.to_numeric(kept.get("ebs_good"), errors="coerce") if len(kept) else pd.Series(dtype=float)
+            title += f" · {int(labels.max())} cells ({len(kept)} counted)"
+            if len(kept) and good.notna().any():
+                title += f" · {good.mean():.2f} good EBs per cell"
+        return overview(d.projection, d.pixel_um, ebs, labels, nuc, d.mac(self.main._cells_cfg()), width=620,
+                        dapi_color=self.color(d.dapi_channel), style=self.style(), title=title)
+
     def _fill_rows(self):
         box = QWidget()
         bl = QVBoxLayout(box)
         self.rows = []
-        n = len(self.queue)
-        lo, hi = self.page * EB_PAGE, min((self.page + 1) * EB_PAGE, n)
-        for i in range(lo, hi):
-            try:
-                r = EBRow(self, self.queue.iloc[i])
-            except Exception as e:  # noqa: BLE001 - an unreadable image should not stop the review
-                r = QLabel(f"EB {self.queue.iloc[i].get('Mark')} of {self.queue.iloc[i].get('image_id')}: {e}")
-            bl.addWidget(r)
-            if isinstance(r, EBRow):
-                self.rows.append(r)
+        pages = self._pages()
+        self.page = min(self.page, max(len(pages) - 1, 0))
+        if pages:
+            iid, idx = pages[self.page]
+            n_img = sum(1 for p in pages if p[0] == iid)
+            k_img = sum(1 for p in pages[:self.page + 1] if p[0] == iid)
+            stratum = str(self.queue.iloc[idx[0]].get("stratum", ""))
+            bl.addWidget(self._image_header(iid, f"· {stratum}" + (f" · part {k_img} of {n_img}" if n_img > 1 else "")))
+            for i in idx:
+                try:
+                    r = EBRow(self, self.queue.iloc[i])
+                except Exception as e:  # noqa: BLE001 - an unreadable image should not stop the review
+                    r = QLabel(f"EB {self.queue.iloc[i].get('Mark')} of {self.queue.iloc[i].get('image_id')}: {e}")
+                bl.addWidget(r)
+                if isinstance(r, EBRow):
+                    self.rows.append(r)
+            images = list(dict.fromkeys(p[0] for p in pages))
+            self.page_label.setText(f"Image {images.index(iid) + 1} of {len(images)} · EBs {idx[0] + 1}-{idx[-1] + 1} "
+                                    f"of {len(self.queue)}")
+        else:
+            self.page_label.setText("No EBs to review here.")
         bl.addStretch(1)
         self.eb_area.setWidget(box)
-        self.page_label.setText(f"EBs {lo + 1}-{hi} of {n}" if n else "No EBs to review here.")
         self.current = min(self.current, max(len(self.rows) - 1, 0))
         for k, r in enumerate(self.rows):
             r.set_current(k == self.current)
 
     def turn(self, d: int):
-        pages = max(int(np.ceil(len(self.queue) / EB_PAGE)), 1)
+        pages = max(len(self._pages()), 1)
         new = min(max(self.page + d, 0), pages - 1)
         if new != self.page:
             self.page = new
@@ -769,11 +994,14 @@ class ReviewWindow(QWidget):
 
     def next_open(self):
         rev = Review(self.main.ws).with_reviews(self.queue) if len(self.queue) else self.queue
-        start = self.page * EB_PAGE + self.current + 1
-        open_ = [i for i in range(len(rev)) if i >= start and rev.iloc[i]["Quality review"] not in QUALITY]
+        pages = self._pages()
+        here = pages[self.page][1][self.current] if pages and self.current < len(pages[self.page][1]) else -1
+        flat = [(p, k, i) for p, (_, idx) in enumerate(pages) for k, i in enumerate(idx)]
+        after = [x for x in flat if (x[0], x[1]) > (self.page, self.current) and x[2] != here]
+        open_ = [x for x in after if rev.iloc[x[2]]["Quality review"] not in QUALITY]
         if not open_:
             return self.status.setText("Every EB from here on has a quality review.")
-        self.page, self.current = divmod(open_[0], EB_PAGE)
+        self.page, self.current = open_[0][0], open_[0][1]
         self._fill_rows()
 
     def _key(self, field, value):
@@ -826,20 +1054,26 @@ class ReviewWindow(QWidget):
     def _fill_cells(self):
         box = QWidget()
         bl = QVBoxLayout(box)
-        n = len(self.cells)
-        lo, hi = self.cell_page * CELL_PAGE, min((self.cell_page + 1) * CELL_PAGE, n)
-        for i in range(lo, hi):
-            try:
-                bl.addWidget(CellRow(self, self.cells.iloc[i]))
-            except Exception as e:  # noqa: BLE001
-                bl.addWidget(QLabel(f"cell {self.cells.iloc[i].get('cell')} of {self.cells.iloc[i].get('image_id')}: {e}"))
+        images = list(dict.fromkeys(self.cells["image_id"].astype(str))) if len(self.cells) else []
+        self.cell_page = min(self.cell_page, max(len(images) - 1, 0))
+        if images:
+            iid = images[self.cell_page]
+            rows = self.cells[self.cells["image_id"].astype(str) == iid]
+            bl.addWidget(self._image_header(iid, f"· {len(rows)} cells"))
+            for i in range(len(rows)):
+                try:
+                    bl.addWidget(CellRow(self, rows.iloc[i]))
+                except Exception as e:  # noqa: BLE001
+                    bl.addWidget(QLabel(f"cell {rows.iloc[i].get('cell')} of {iid}: {e}"))
+            self.cell_label.setText(f"Image {self.cell_page + 1} of {len(images)} · {len(self.cells)} cells in all")
+        else:
+            self.cell_label.setText("No saved cells in these images: find cells first.")
         bl.addStretch(1)
         self.cell_area.setWidget(box)
-        self.cell_label.setText(f"Cells {lo + 1}-{hi} of {n}" if n else "No saved cells in these images: find cells first.")
 
     def turn_cells(self, d):
-        pages = max(int(np.ceil(len(self.cells) / CELL_PAGE)), 1)
-        self.cell_page = min(max(self.cell_page + d, 0), pages - 1)
+        n = len(dict.fromkeys(self.cells["image_id"].astype(str))) if len(self.cells) else 1
+        self.cell_page = min(max(self.cell_page + d, 0), max(n - 1, 0))
         self._fill_cells()
 
     def cell_picture(self, row: pd.Series):
@@ -859,7 +1093,7 @@ class ReviewWindow(QWidget):
                   "color": self.color(c)}
                  for c in sorted(self.shown_channels(d), key=lambda c: not self.is_transmitted(c, d.n_channels))]
         return cell_tile(d.projection, labels, int(row["cell"]), d.pixel_um, nuc, marks, d.mac(self.main._cells_cfg()),
-                         extra=extra, dapi_color=self.color(d.dapi_channel))
+                         extra=extra, dapi_color=self.color(d.dapi_channel), style=self.style())
 
     def _mitotic(self, image_id: str, marks: pd.DataFrame) -> list[bool]:
         """Which marks are mitotic MICs: the MIC check flagged them (and the reviewer did not say 'not MIC'),

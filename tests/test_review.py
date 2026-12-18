@@ -177,6 +177,12 @@ def test_reselect_and_pictures(tmp_path):
     tile = review_pictures.cell_tile(dapi.max(0), labels, 1, PX, t.attrs["nuclei"],
                                      cells.mac_distance(marks, t.attrs["mac_mask"], PX), t.attrs["mac_mask"])
     assert tile.size[1] == 200 and tile.size[0] > 200
+    ov = review_pictures.overview(dapi.max(0), PX, pd.DataFrame({"x": marks["x"], "y": marks["y"], "mark": [1, 2],
+                                                                "quality": ["G", "B"]}),
+                                  labels, t.attrs["nuclei"], t.attrs["mac_mask"], width=300, title="2 EBs")
+    assert ov.size[0] > 300 and ov.size[1] > 300
+    assert review_pictures.style_of({"eb": {"color": "red", "label": "no"}})["eb"]["color"] == "red"
+    assert review_pictures.key(["eb"], {"eb": {"shape": "x"}})[0][0] == "✕"
     bar = review_pictures.intensity_bar(150, 10, 1000)
     assert bar.size[1] == 150
 
