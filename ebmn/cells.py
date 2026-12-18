@@ -30,6 +30,19 @@ Flags (a flagged cell is listed, but :func:`ebmn.groups.compare_cells` leaves it
 ``2+ macronuclei`` (two cells merged, or a cell in late division), ``large`` / ``small``
 (area > ``large_factor`` or < ``small_factor`` times the image's median cell). EBs closer than
 ``edge_warn_um`` to a cell's edge get ``near cell edge``: they may belong to the neighbour.
+
+Nuclei per cell (:func:`nuclei`): macronuclei (MACs) as above, and micronuclei (MICs). In Tetrahymena
+DAPI the MIC is a small round spot on the edge of the MAC, brighter than the MAC around it. It is found
+as a peak of a difference of Gaussians (0.4 µm minus 1.2 µm: spot-sized things stand out, the MAC's
+smooth body does not) within ``mic_zone_um`` of a MAC. The spot's height is divided by the MAC's
+brightness (``contrast``) and compared with the MAC's own texture (the median of its other spots,
+leaving out the two highest): the brightest spot is the MIC at ``mic_top_ratio`` times the texture.
+A second spot (a dividing MIC) is not guessed at: the reviewer sets the count (``mic_extra_ratio``
+turns guessing on). On the lab's 40x images the MIC was the
+brightest spot of all 30 MACs looked at, 1.4-5x the texture; texture spots were up to 1.7x. EBs can sit on a MAC
+too: a spot within ``mic_eb_um`` of an EB mark is listed (``note``: at an EB mark) but not counted
+as a MIC, and the EB gets ``over MAC`` (it is not left out; the review decides). The counts are
+estimates to check in the review window, where they can be corrected.
 Coordinates are ImageJ pixels (top-left origin, pixel centres at +0.5).
 """
 
@@ -49,10 +62,29 @@ DEFAULTS = {
     "large_factor": 1.6,
     "small_factor": 0.5,
     "edge_warn_um": 1.5,
+    # micronuclei: a small round spot on or right beside a macronucleus (see :func:`nuclei`)
+    "mic_zone_um": 1.5,         # how far outside the macronucleus a MIC is looked for
+    "mic_min_contrast": 0.12,   # spot height (difference of Gaussians) / the MAC's brightness, at least
+    "mic_top_ratio": 1.35,      # a MAC's brightest spot is its MIC if this many times the MAC's texture spots
+    "mic_extra_ratio": None,    # count a 2nd spot (dividing MIC) at this many times; None = never (no guesses)
+    "mic_separation_um": 1.0,   # two spots closer than this are one
+    "mic_eb_um": 1.0,           # a spot this close to an EB mark is that EB, not counted as a MIC
 }
 CELL_COLUMNS = ["cell", "x", "y", "area_um2", "length_um", "width_um", "macronuclei", "ebs_marked",
-                "ebs_good", "flag"]
+                "ebs_good", "flag", "micronuclei", "ebs_over_mac"]
+NUCLEI_COLUMNS = ["kind", "x", "y", "cell", "mac", "area_um2", "contrast", "counted", "note"]
 
+
+
+def _remove_small(mask: np.ndarray, max_size: int) -> np.ndarray:
+    """Drop objects of ``max_size`` pixels or fewer, on any scikit-image: 0.26 takes ``max_size`` (removes
+    <=), older versions only ``min_size`` (removes <), so it gets ``max_size + 1``."""
+    from skimage import morphology
+
+    try:
+        return morphology.remove_small_objects(mask, max_size=max_size)
+    except TypeError:
+        return morphology.remove_small_objects(mask, min_size=max_size + 1)
 
 def settings(cfg: dict | None = None) -> dict:
     """The cell settings with the defaults filled in, from a whole config (its ``cells`` section) or
@@ -126,7 +158,7 @@ def _clean(fg: np.ndarray, pixel_um: float, min_um2: float) -> np.ndarray:
     r = max(int(2 / pixel_um), 1)  # opening with a 2 µm disk, done with distance maps (fast)
     fg = ndi.distance_transform_edt(~(ndi.distance_transform_edt(fg) > r)) <= r
     fg = ndi.binary_fill_holes(fg)
-    return morphology.remove_small_objects(fg, max_size=int(min_um2 / pixel_um**2))
+    return _remove_small(fg, int(min_um2 / pixel_um**2))
 
 
 def cell_mask(signal: np.ndarray, pixel_um: float, s: dict | None = None) -> np.ndarray:
@@ -150,7 +182,86 @@ def macronuclei(dapi: np.ndarray, pixel_um: float, s: dict | None = None) -> np.
 
     s = {**DEFAULTS, **(s or {})}
     m = ndi.gaussian_filter(projection(dapi, "max"), 1.0 / pixel_um)
-    return morphology.remove_small_objects(m > filters.threshold_otsu(m), max_size=int(s["mac_min_um2"] / pixel_um**2))
+    return _remove_small(m > filters.threshold_otsu(m), int(s["mac_min_um2"] / pixel_um**2))
+
+
+def _dog(plane: np.ndarray, pixel_um: float) -> np.ndarray:
+    from scipy import ndimage as ndi
+
+    return ndi.gaussian_filter(plane, 0.4 / pixel_um) - ndi.gaussian_filter(plane, 1.2 / pixel_um)
+
+
+def nuclei(dapi, pixel_um: float, labels: np.ndarray | None = None, marks: pd.DataFrame | None = None,
+           cfg: dict | None = None, mac: np.ndarray | None = None) -> pd.DataFrame:
+    """Every macronucleus and micronucleus of an image, one row each (:data:`NUCLEI_COLUMNS`): ``kind``
+    MAC or MIC, centre (ImageJ px), ``cell`` (0 = none, or no ``labels``), ``mac`` (which MAC, 1..n; a MIC
+    belongs to the nearest), MAC area, MIC ``contrast`` (spot height / MAC brightness), ``counted``
+    (False for a spot at an EB mark) and ``note``."""
+    from scipy import ndimage as ndi
+    from skimage import feature, measure
+
+    s = settings(cfg)
+    mp = projection(dapi, "max")
+    mac = macronuclei(dapi, pixel_um, s) if mac is None else mac
+    mlab = measure.label(mac)
+    rows = []
+    shape = mp.shape
+
+    def cell_at(y, x):
+        return int(labels[int(y), int(x)]) if labels is not None and labels.shape == shape else 0
+
+    for r in measure.regionprops(mlab):
+        cy, cx = r.centroid
+        rows.append({"kind": "MAC", "x": round(cx + 0.5, 1), "y": round(cy + 0.5, 1), "cell": cell_at(cy, cx),
+                     "mac": r.label, "area_um2": round(r.area * pixel_um**2, 1), "contrast": np.nan,
+                     "counted": True, "note": ""})
+    if mlab.max():
+        dog = _dog(mp, pixel_um)
+        zone_px = max(int(round(s["mic_zone_um"] / pixel_um)), 1)
+        near, (iy, ix) = ndi.distance_transform_edt(mlab == 0, return_indices=True)
+        owner = np.where(near <= zone_px, mlab[iy, ix], 0)  # each pixel near a MAC -> that MAC
+        smooth = ndi.gaussian_filter(mp, 0.4 / pixel_um)
+        level = ndi.median(smooth, mlab, index=np.arange(1, mlab.max() + 1))
+        lvl = np.concatenate([[np.inf], np.asarray(level, float)])
+        score = np.where(owner > 0, dog / lvl[owner], 0)
+        sep = max(int(round(s["mic_separation_um"] / pixel_um)), 1)
+        ebs = (np.c_[marks["x"].to_numpy(float), marks["y"].to_numpy(float)]
+               if marks is not None and len(marks) else np.empty((0, 2)))
+        for k in range(1, int(mlab.max()) + 1):
+            pk = feature.peak_local_max(np.where(owner == k, score, 0), min_distance=sep, threshold_abs=0.03,
+                                        exclude_border=False)
+            if not len(pk):
+                continue
+            v = score[pk[:, 0], pk[:, 1]]
+            order = np.argsort(-v)
+            pk, v = pk[order], v[order]
+            texture = float(np.median(v[2:])) if len(v) > 3 else float(np.median(v[1:])) if len(v) > 1 else np.nan
+            for i, ((y, x), c) in enumerate(zip(pk, v)):
+                ratio = c / texture if texture and np.isfinite(texture) else np.inf
+                need = s["mic_top_ratio"] if i == 0 else s["mic_extra_ratio"]
+                if need is None or c < s["mic_min_contrast"] or ratio < need:
+                    continue
+                px_, py_ = x + 0.5, y + 0.5
+                d_eb = np.hypot(ebs[:, 0] - px_, ebs[:, 1] - py_).min() * pixel_um if len(ebs) else np.inf
+                at_eb = d_eb <= s["mic_eb_um"]
+                rows.append({"kind": "MIC", "x": round(px_, 1), "y": round(py_, 1), "cell": cell_at(y, x),
+                             "mac": k, "area_um2": np.nan, "contrast": round(float(c), 2),
+                             "counted": not at_eb, "note": "at an EB mark" if at_eb else ""})
+    return pd.DataFrame(rows, columns=NUCLEI_COLUMNS)
+
+
+def mac_distance(points: pd.DataFrame, mac: np.ndarray, pixel_um: float, x: str = "x", y: str = "y") -> pd.DataFrame:
+    """``points`` with ``over_mac`` (the point is on a macronucleus) and ``um_to_mac`` (0 on one)."""
+    from scipy import ndimage as ndi
+
+    out = points.copy()
+    if not len(out):
+        return out.assign(over_mac=pd.Series(dtype=bool), um_to_mac=pd.Series(dtype=float))
+    yi, xi = _pixel(out[x], out[y], mac.shape)
+    d = ndi.distance_transform_edt(~mac) * pixel_um if mac.any() else np.full(mac.shape, np.inf)
+    out["over_mac"] = mac[yi, xi].astype(bool)
+    out["um_to_mac"] = np.round(d[yi, xi], 2)
+    return out
 
 
 def find_cells(dapi: np.ndarray, pixel_um: float, cfg: dict | None = None, other: np.ndarray | None = None,
@@ -246,6 +357,13 @@ def cell_table(labels: np.ndarray, pixel_um: float, marks: pd.DataFrame | None =
         yi, xi = _pixel(g["User X"], g["User Y"], labels.shape) if len(g) else (np.array([], int),) * 2
         good = np.bincount(labels[yi, xi], minlength=n + 1) if len(g) else np.zeros(n + 1, int)
     mac = macronuclei(dapi, pixel_um, s) if dapi is not None else None
+    nuc = nuclei(dapi, pixel_um, labels, marks, s, mac=mac) if dapi is not None else None
+    mics = (np.bincount(nuc.loc[(nuc["kind"] == "MIC") & nuc["counted"].astype(bool), "cell"].astype(int),
+                        minlength=n + 1) if nuc is not None else None)
+    over = np.zeros(n + 1, int)
+    if mac is not None and marks is not None and len(marks):
+        yi, xi = _pixel(marks["x"], marks["y"], labels.shape)
+        over = np.bincount(labels[yi, xi][mac[yi, xi]], minlength=n + 1)
     rows = []
     for r in measure.regionprops(labels):
         edge = r.bbox[0] == 0 or r.bbox[1] == 0 or r.bbox[2] == H or r.bbox[3] == W
@@ -257,7 +375,9 @@ def cell_table(labels: np.ndarray, pixel_um: float, marks: pd.DataFrame | None =
                      "length_um": round(r.axis_major_length * pixel_um, 1),
                      "width_um": round(r.axis_minor_length * pixel_um, 1),
                      "macronuclei": nmac if nmac >= 0 else pd.NA, "ebs_marked": int(marked[r.label]),
-                     "ebs_good": int(good[r.label]) if good is not None else pd.NA, "flag": flag})
+                     "ebs_good": int(good[r.label]) if good is not None else pd.NA, "flag": flag,
+                     "micronuclei": int(mics[r.label]) if mics is not None and r.label < len(mics) else pd.NA,
+                     "ebs_over_mac": int(over[r.label]) if mac is not None else pd.NA})
     t = pd.DataFrame(rows, columns=CELL_COLUMNS)
     if len(t):
         ok = t["flag"] == ""
@@ -265,6 +385,9 @@ def cell_table(labels: np.ndarray, pixel_um: float, marks: pd.DataFrame | None =
         t.loc[ok & (t["area_um2"] > s["large_factor"] * med), "flag"] = "large: maybe 2+ cells"
         t.loc[ok & (t["area_um2"] < s["small_factor"] * med), "flag"] = "small: maybe part of a cell"
     t.attrs["ebs_in_no_cell"] = int(marked[0])
+    if nuc is not None:
+        t.attrs["nuclei"] = nuc
+        t.attrs["mac_mask"] = mac
     return t
 
 

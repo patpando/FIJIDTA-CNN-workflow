@@ -401,6 +401,30 @@ def test_groups_and_compare_window(widget, tmp_path, qtbot):
     ebs = pd.read_csv(tmp_path / "out" / "compare_ebs.csv")
     assert set(ebs["group"]) == {"WT", "KO"} and len(ebs) == len(good)
 
+    # mixed model: without cell outlines it says why; with them it fits (when R is installed)
+    res = win.run_mixed(wait=True)
+    assert isinstance(res, Exception) and "cell" in win.mixed_note.text()
+    import tifffile
+
+    from ebmn import mixed
+
+    stripes = np.repeat(np.arange(1, 12), 100)[None, :].repeat(1100, 0).astype("uint16")  # 11 cells, 100 px wide
+    for f in files:
+        tifffile.imwrite(widget.ws.root / "images" / widget.ws.image_id(f) / "cells.tif", stripes)
+    if mixed.find_rscript():
+        res = win.run_mixed(wait=True)
+        if not isinstance(res, mixed.RNotAvailable):
+            assert win.mixed_table.rowCount() == 2, win.mixed_note.text()
+            assert widget._media_dialog.windowTitle() == "Mixed model checks"
+            assert (widget.ws.results_dir / "mixed_model" / "Area_raw" / "report.md").exists()
+    # all stats: classic tests (always) + the animation
+    res = win.run_stats(wait=True)
+    assert not isinstance(res, Exception), res
+    assert "Classic tests vs WT" in win.mixed_note.text() and res.gifs["EB"].exists()
+    assert "histogram" in widget._media_dialog.windowTitle()
+    saved = win.save_graphs(str(tmp_path / "graphs"))
+    assert any(f.suffix == ".svg" for f in saved) and any(f.suffix == ".gif" for f in saved)
+
     # strains side by side: overviews and EB tiles tagged by image (needs a pixel size)
     widget.ws.save_settings(image_defaults={"pixel_um": 0.17})
     widget.gallery_context.setCurrentIndex(widget.gallery_context.findData(20.0))
@@ -884,3 +908,146 @@ def test_cells_find_fix_save(widget, tmp_path, qtbot):
     assert "Saved 2 cells" in widget.cells_note.text()
     widget.load(str(img))  # saved cells come back with the image
     assert widget.viewer.layers[CELLS].data.max() == 2
+
+
+def test_review_window_ebs(widget, tmp_path, qtbot):
+    """Review EBs: quality, MIC check and a fixed selection, saved with the reviewer's name; the answer key."""
+    from ebmn.review import Review
+    from ebmn.ui.review import EBRow, SelectionDialog
+
+    src = _mic_stack(tmp_path)
+    widget.channel.setValue(2)
+    widget.open_folder(str(tmp_path))
+    widget.load(str(src))
+    widget.set_channel_names({1: "DIC", 4: "autofluorescence"})
+    res = pd.DataFrame([{"Mark": m, "Quality": "G", "Area": 1.0, "EB Threshold": 1200.0, "watershed": 0,
+                         "circularity": 0.9, "Center X": x + 0.5, "Center Y": x + 0.5, "Slice": 3,
+                         "User X": x + 0.5, "User Y": x + 0.5, "User Slice": 3} for m, x in ((1, 30), (2, 70))])
+    widget.show_results(res)
+    widget.eb_channels(show=False)
+    qtbot.waitUntil(lambda: widget._job is None, timeout=60000)
+
+    win = widget.open_review()
+    assert "No review sample" in win.status.text()
+    win.scope.setCurrentIndex(win.scope.findData("image"))
+    assert len(win.rows) == 2 and all(isinstance(r, EBRow) for r in win.rows)
+    assert not win.rows[0].mic_row.isHidden() and "MIC check" in win.rows[1].title.text()
+    assert win.rows[0].pic.pixmap().width() > 600  # measured slice, z slices, ch3
+    assert sorted(win._channel_widgets) == [1, 2, 3, 4] and not win._channel_widgets[2][0].isEnabled()
+    assert win._channel_widgets[1][0].isChecked() and win._channel_widgets[3][0].isChecked()  # DIC + MIC check
+    w0 = win.rows[0].pic.pixmap().width()
+    win._channel_widgets[1][0].setChecked(False)  # no DIC tile
+    assert win.rows[0].pic.pixmap().width() < w0 and widget.ws.settings["review_channels"] == [3]
+    win._channel_widgets[3][1].setCurrentText("yellow")
+    assert widget.ws.settings["review_colors"]["3"] == "yellow"
+    # one image per page, with its overview; markers can be changed
+    assert "Image 1 of 1" in win.page_label.text()
+    ov = win.overview_picture(widget.ws.image_id(src))
+    assert ov.size[0] > 600
+    dlg = win.edit_markers()
+    dlg.set("eb", color="#00ff00", shape="circle", size=9)
+    st = win.style()
+    assert st["eb"]["color"] == "#00ff00" and st["eb"]["shape"] == "circle" and st["mic"]["shape"] == "circle"
+    assert "○</span> EB" in win._key_labels[1][0].text() and widget.ws.settings["review_markers"]["eb"]["size"] == 9
+    dlg.reset()
+    assert win.style()["eb"]["shape"] == "cross"
+    win.reviewer.setText("Patrick")
+    win._reviewer_changed()
+    win._key("quality", "B")          # first EB: G -> B, moves on
+    assert win.current == 1
+    win._key("mic", "not MIC")        # second: the ch3 spot is not a MIC
+    dlg = win.fix_selection(win.rows[1])
+    assert isinstance(dlg, SelectionDialog)
+    dlg.thr.setValue(1800.0)
+    dlg.use_threshold()
+    r = Review(widget.ws)
+    iid = widget.ws.image_id(src)
+    assert r.eb(iid, 1)["quality"] == "B" and r.eb(iid, 1)["reviewer"] == "Patrick"
+    assert r.eb(iid, 2)["mic"] == "not MIC" and r.eb(iid, 2)["selection"] == "threshold"
+    assert 0 < float(r.eb(iid, 2)["area_um2"]) and "Selections: 0 ok, 1 fixed" in win.status.text()
+    t = r.with_reviews(widget.ws.collect_results())
+    assert t["Reviewed Quality"].tolist() == ["B", "G"]  # mark 2 back to FIJIDTAcc's G
+    win._key("quality", "G")
+    out = win.export_labels(str(tmp_path / "labels.csv"))
+    lab = pd.read_csv(out)
+    assert lab["quality"].tolist() == ["B", "G"] and "ebmn tune" in win.status.text()
+    assert len(r.audit_log()) >= 5
+    win.blind.setChecked(True)
+    assert "FIJIDTAcc:" not in win.rows[0].title.text()
+
+    s = win.make_sample(n=2, seed=0)
+    assert len(s) == 2 and win.scope.currentData() == "sample" and len(win.rows) == 2
+    win.save_tables()
+    assert (widget.ws.root / "results" / "reviewed_results.csv").exists()
+
+
+def test_review_window_cells(widget, tmp_path, qtbot):
+    """Review cells: MAC / MIC counts, keep / exclude, outline fixed in the viewer."""
+    from ebmn.review import Review
+    from ebmn.ui.review import CellRow
+    from test_cells import PX, made_up_cells
+
+    dapi, pts, truth = made_up_cells()
+    data = tmp_path / "data"
+    data.mkdir()
+    img = data / "cells.tif"
+    tifffile.imwrite(img, dapi[:, None], imagej=True, resolution=(1 / PX, 1 / PX),
+                     metadata={"axes": "ZCYX", "unit": "micron"})
+    widget.channel.setValue(1)
+    widget.open_folder(str(data))
+    widget.load(str(img))
+    widget.ws.save_marks(img, pts)
+    widget.load(str(img))
+    widget.find_cells()
+    qtbot.waitUntil(lambda: widget._job is None and "Cells" in widget.viewer.layers, timeout=60000)
+    widget.save_cells()
+    (widget.ws.image_dir(img) / "nuclei.csv").unlink()  # as saved before MICs were counted
+
+    win = widget.open_review()
+    win.scope.setCurrentIndex(win.scope.findData("image"))
+    win.tabs.setCurrentIndex(1)
+    rows = win.cell_area.widget().findChildren(CellRow)
+    assert len(rows) == 3 and (widget.ws.image_dir(img) / "nuclei.csv").exists()
+    assert rows[0].pic.pixmap().width() > 200 and rows[0].macs.value() == 1
+    rows[0].k_btns[1].click()
+    rows[0].mics.setValue(2)
+    win.fix_cell(rows[1])
+    lay = widget.viewer.layers["Cells"]
+    assert lay.selected_label == int(rows[1].row["cell"]) and lay.mode == "paint"
+    win.save_cell_fix(rows[1])
+    r = Review(widget.ws)
+    iid = widget.ws.image_id(img)
+    c0, c1 = int(rows[0].row["cell"]), int(rows[1].row["cell"])
+    assert r.cell(iid, c0)["keep"] == "exclude" and r.cell(iid, c0)["micronuclei"] == "2"
+    assert r.cell(iid, c1)["outline"] == "fixed"
+    q = r.cells_queue([iid]).set_index("cell")
+    assert not bool(q.loc[c0, "counted"]) and q.loc[c0, "micronuclei_final"] == 2
+
+
+def test_review_add_missed_eb(widget, marked_stack, qtbot):
+    """An EB nobody marked: add it from the review window, measure again, logged and kept numbering."""
+    from ebmn.review import Review
+
+    widget.load(str(marked_stack))
+    widget.fiji.setText("")
+    widget.measure()
+    qtbot.waitUntil(lambda: widget._job is None, timeout=60000)
+    iid = widget.ws.image_id(marked_stack)
+    before = widget.ws.load_results(marked_stack)
+    assert len(before) == 2
+    win = widget.open_review()
+    win.measure_added(iid)  # nothing added yet: says so
+    assert "No new marks" in win.status.text()
+    win.add_eb(iid, 20.0, 20.0)
+    marks = widget.viewer.layers[MARKS]
+    assert marks.mode == "add"
+    new = marks.data[0].copy()
+    new[1:] = new[1:] + 6  # a few pixels away from mark 1
+    marks.data = np.vstack([marks.data, new[None]])
+    win.measure_added(iid)
+    qtbot.waitUntil(lambda: widget._job is None, timeout=60000)
+    after = widget.ws.load_results(marked_stack)
+    assert len(after) == 3, widget.status.text()
+    assert (after["User X"].iloc[:2].to_numpy() == before["User X"].to_numpy()).all()  # numbers kept
+    assert Review(widget.ws).eb(iid, 3)["note"] == "added in review"
+    assert "added EB" in win.status.text()

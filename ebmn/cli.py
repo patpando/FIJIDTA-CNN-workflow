@@ -1,4 +1,4 @@
-"""Command line entry point: ``ebmn detect`` / ``measure`` / ``cells`` / ``train`` / ``tune`` / ``ui`` / ``to-zarr`` / ``package``."""
+"""Command line entry point: ``ebmn detect`` / ``measure`` / ``cells`` / ``review`` / ``stats`` / ``train`` / ``tune`` / ``ui`` / ``to-zarr`` / ``package``."""
 
 from __future__ import annotations
 
@@ -46,6 +46,28 @@ def main(argv: list[str] | None = None) -> int:
     ce.add_argument("--outline-channel", type=int, help="1-based channel for --outline fluorescence / dic")
     ce.add_argument("--pixel-um", type=float, help="pixel size, for files that have none")
     ce.add_argument("--keep", action="store_true", help="keep outlines already saved (e.g. fixed by hand)")
+
+    st = sub.add_parser("stats", help="mixed-effects model: EB measure ~ group + (1 | cell), Dunnett vs a control (needs R)")
+    st.add_argument("source", help="a workspace folder (its groups), or an old FIJIDTAcc results table (.csv / .xlsx)")
+    st.add_argument("--control", help="control group (workspace: default the reference group, the first ticked)")
+    st.add_argument("--groups", nargs="+", help="workspace groups to compare (default: the ticked ones)")
+    st.add_argument("--measure", default="Area", help="FIJIDTAcc column (Area, Mean, circularity, ...)")
+    st.add_argument("--all-ebs", action="store_true", help="use every measured EB, not only those rated G")
+    st.add_argument("--random", choices=["cell", "image_cell", "batch_cell", "batch_image_cell"], default="cell",
+                    help="random effects: cell (default), image + cell, imaging date + cell, or imaging date + image + cell")
+    st.add_argument("--data", default="raw", choices=["raw", "deconvolved"])
+    st.add_argument("-w", "--workspace", help="table: workspace whose images have cells outlined (finds each EB's cell)")
+    st.add_argument("--cell-column", help="table: column with the cell number (default: one named Cell)")
+    st.add_argument("--group-pattern", default=r"^[^_]+_([^_]+)",
+                    help="table: regular expression whose first ( ) is the group in each Label (default: 2nd part)")
+    st.add_argument("--sheet", default="0", help="table: Excel sheet name or number")
+    st.add_argument("--nsim", type=int, default=500, help="simulations for the residual checks")
+    st.add_argument("--classic", action="store_true",
+                    help="workspace: also Welch t-test + Mann-Whitney U (Holm) and the strain animation; "
+                         "R optional (results/stats/)")
+    st.add_argument("--not-reviewed", action="store_true",
+                    help="workspace: use FIJIDTAcc's calls, ignoring the hand review")
+    st.add_argument("-o", "--out", help="output folder")
 
     t = sub.add_parser("train", help="train a new CNN from a training-set CSV (see ebmn.train)")
     t.add_argument("training_csv")
@@ -100,6 +122,17 @@ def main(argv: list[str] | None = None) -> int:
     tu.add_argument("--match-px", type=float, default=10.0, help="detect: a detection this close to a mark is a hit")
     tu.add_argument("--jobs", type=int, default=1, help="images measured in parallel")
     tu.add_argument("--no-test", action="store_true", help="only cross-validate; leave the test images unopened")
+
+    rv = sub.add_parser("review", help="hand review: make the review sample, export the answer key, summary")
+    rv.add_argument("action", choices=["sample", "labels", "tables", "summary"],
+                    help="sample: random EBs spread over groups; labels: answer key for 'ebmn tune --labels'; "
+                         "tables: results/reviewed_results.csv + reviewed_cells.csv; summary: what was reviewed")
+    rv.add_argument("-w", "--workspace", required=True)
+    rv.add_argument("-n", type=int, default=300, help="sample: EBs")
+    rv.add_argument("--max-per-image", type=int, default=10)
+    rv.add_argument("--seed", type=int, default=0)
+    rv.add_argument("-o", "--out", help="labels: where to write (default review/labels.csv)")
+    rv.add_argument("--group-level", type=int, help="labels: keep this many group levels (1 = strain)")
 
     v = sub.add_parser("convert", help="convert any known points/results CSV to ebmn-points v1")
     v.add_argument("src")
@@ -161,6 +194,64 @@ def main(argv: list[str] | None = None) -> int:
                   f"{sm['ebs_per_cell']:.2f} EBs per cell, {sm['pct_cells_with_eb']:.0f}% with an EB")
         print(rep.text("Outlined cells in"))
         print(f"Cells saved in {ws.root} (results/all_cells.csv)")
+    elif a.cmd == "review":
+        from . import review
+        from .workspace import Workspace
+
+        ws = Workspace(a.workspace)
+        if a.action == "sample":
+            s = review.make_sample(ws, a.n, a.seed, a.max_per_image)
+            print(f"{len(s)} EBs in review/sample.csv:")
+            print(s["stratum"].value_counts().sort_index().to_string())
+        elif a.action == "labels":
+            print(f"Answer key: {review.Review(ws).export_labels(a.out, a.group_level)}")
+        elif a.action == "tables":
+            r = review.Review(ws)
+            print(f"{len(r.reviewed_results())} EBs, {len(r.reviewed_cells())} cells in {ws.root / 'results'}")
+        else:
+            print(review.Review(ws).summary_text())
+    elif a.cmd == "stats":
+        from pathlib import Path
+
+        from . import mixed
+        from .groups import Groups
+        from .workspace import WORKSPACE_FILE, Workspace
+
+        src = Path(a.source)
+        if src.is_dir():
+            if not (src / WORKSPACE_FILE).exists():
+                print(f"{src} is not an ebmn workspace", file=sys.stderr)
+                return 2
+            ws, g = Workspace(src), Groups(src)
+            paths = a.groups or list(g.held)
+            if len(paths) < 2:
+                print("Name at least two groups (--groups) or tick them in Compare groups.", file=sys.stderr)
+                return 2
+            if a.control and a.control not in paths:
+                paths = [a.control] + paths
+            if a.classic:
+                from . import stats
+
+                r = stats.run_all(ws, g, paths, control=a.control, measure=a.measure, random=a.random,
+                                  folder=a.out, data=a.data, reviewed=not a.not_reviewed, nsim=a.nsim)
+                print(r.report_md.read_text())
+                print(f"Report, tables and animations in {r.folder}")
+                return 0
+            res = mixed.from_workspace(ws, g, paths, control=a.control, data=a.data, good_only=not a.all_ebs,
+                                       measure=a.measure, random=a.random, folder=a.out, nsim=a.nsim,
+                                       reviewed=not a.not_reviewed)
+        else:
+            if not a.control:
+                print("Give the control group, e.g. --control SB210", file=sys.stderr)
+                return 2
+            sheet = int(a.sheet) if str(a.sheet).isdigit() else a.sheet
+            res = mixed.from_table(src, a.control, a.group_pattern, measure=a.measure, good_only=not a.all_ebs,
+                                   cell_col=a.cell_column, ws=Workspace(a.workspace) if a.workspace else None,
+                                   random=a.random, folder=a.out, sheet=sheet, nsim=a.nsim)
+        print(res.table().to_string(index=False))
+        bad = res.diagnostics[~res.diagnostics["ok"].astype(bool)]
+        print("Checks: all OK" if bad.empty else "Checks to look at: " + ", ".join(bad["check"]))
+        print(f"Report, tables and diagnostics.png in {res.folder}")
     elif a.cmd == "train":
         from .train import read_training_set, train
 

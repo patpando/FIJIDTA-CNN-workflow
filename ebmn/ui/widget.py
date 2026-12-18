@@ -139,6 +139,7 @@ class EBMNWidget(QWidget):
         self.calib: dict = {}       # pixel_um / z_um -> (value or None, where it came from)
         self.groups: Groups | None = None
         self.compare_window = None
+        self.review_window = None
         self._preview_dialog = None
         self._then = None           # run after the current job ends
 
@@ -357,7 +358,11 @@ class EBMNWidget(QWidget):
         row.addWidget(self.group_pick, 1)
         self._button(row, "Add selected images", self.add_to_group)
         vb.addLayout(row)
-        self._button(vb, "Compare groups…", self.open_compare)
+        row = QHBoxLayout()
+        self._button(row, "Compare groups…", self.open_compare)
+        self.review_btn = self._button(row, "Review EBs and cells…", self.open_review)
+        row.addWidget(self._info("review", "Review EBs and cells"))
+        vb.addLayout(row)
         lay.addWidget(box)
 
         # --- view: always-visible slice slider, 2D/3D, reset, undo
@@ -1391,6 +1396,21 @@ class EBMNWidget(QWidget):
         self.compare_window.raise_()
         return self.compare_window
 
+    def open_review(self):
+        """The review window: quality, MIC check and selection of each EB; cells and their nuclei."""
+        if self._ensure_workspace() is None:
+            return self._say("Choose where to save outputs first (the reviews are saved there).")
+        from .review import ReviewWindow
+
+        self.save_marks()
+        if self.review_window is None:
+            self.review_window = ReviewWindow(self)
+        else:
+            self.review_window.reload()
+        self.review_window.show()
+        self.review_window.raise_()
+        return self.review_window
+
     def _groups_changed(self):
         """Groups were edited (here or in the compare window): update the picker and label."""
         g = self.groups
@@ -1570,7 +1590,14 @@ class EBMNWidget(QWidget):
             self._preview_dialog = None
         if not table.empty and (self.make_gallery.isChecked() or self.explain_all.isChecked()):
             every = self.explain_all.isChecked()
-            self._then = lambda: self.make_eb_pictures(every_eb=every)
+            before = self._then  # a step someone queued after this measurement (e.g. the review window) runs first
+
+            def then():
+                if before is not None:
+                    before()
+                self.make_eb_pictures(every_eb=every)
+
+            self._then = then
 
     def show_results(self, table: pd.DataFrame, save: bool = True, variant: str = "raw"):
         self.results = table

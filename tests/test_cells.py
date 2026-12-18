@@ -146,3 +146,26 @@ def test_cli_cells(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "a.tif: 3 cells" in out
     assert (tmp_path / "ws" / "results" / "all_cells.csv").exists()
+
+
+def test_remove_small_both_skimage_apis(monkeypatch):
+    """Objects of max_size px or fewer go, on scikit-image 0.26 (max_size) and older (min_size)."""
+    import numpy as np
+    from skimage import morphology
+
+    from ebmn.cells import _remove_small
+
+    m = np.zeros((10, 10), bool)
+    m[0, :3] = True   # 3 px: removed
+    m[5, :4] = True   # 4 px: kept
+    want = _remove_small(m, 3)
+    assert want.sum() == 4
+    real = morphology.remove_small_objects
+
+    def old(mask, min_size=64, **kw):
+        if "max_size" in kw:
+            raise TypeError("unexpected keyword argument 'max_size'")
+        return real(mask, max_size=min_size - 1)
+
+    monkeypatch.setattr(morphology, "remove_small_objects", old)
+    assert (_remove_small(m, 3) == want).all()

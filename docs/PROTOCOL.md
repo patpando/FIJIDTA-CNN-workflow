@@ -49,10 +49,17 @@ and paste.
    `fiji-windows-x64.exe` on Windows, `Fiji.app/Contents/MacOS/ImageJ-macosx` on Mac. You will
    point the app at this file once. Skip this step if you measure with the Python engine (the
    default) and don't need FIJIDTAcc's EB image stacks.
-7. **Add CNN weights (optional).** Copy the `.pth` file you got from Patrick into the `weights`
+7. **Install R (optional, for the mixed model).** In the same prompt:
+   `conda install -c conda-forge r-base r-glmmtmb r-emmeans` (5 to 10 minutes). Only needed for
+   **Run mixed model** (statistics for a paper). An R installed from cran.r-project.org also works,
+   even when it is not on the PATH: the app looks in `C:\Program Files\R\R-*\bin` (found R 4.4.1 there
+   on the lab PC). In that R run `install.packages(c("glmmTMB", "emmeans"))`; they go into your user
+   library (`R_LIBS_USER`) without admin rights. Other packages R suggests (such as doBy, which may fail
+   to build) are not needed.
+8. **Add CNN weights (optional).** Copy the `.pth` file you got from Patrick into the `weights`
    folder inside the app folder. Without weights you can still mark by hand, measure, and train your
    own CNN.
-8. **Check it works.** In the prompt, type `ebmn ui`. A napari window opens with the
+9. **Check it works.** In the prompt, type `ebmn ui`. A napari window opens with the
    *EB / MN workflow* panel on the right.
 
 ## Part B: start a session
@@ -204,7 +211,44 @@ with the bucket (to merge two), or paint 0 to erase; a new number makes a new ce
 + count EBs**: each cell shows how many EBs it holds, also cells with none. Cells cut by the image edge,
 merged or oddly sized are flagged (⚑) and left out of the statistics. **Find cells in batch** does a
 whole folder (cells you already fixed are kept). *Compare groups* then shows EBs per cell and % of
-cells with an EB for each strain, and **Export CSV…** adds every cell with its group.
+cells with an EB for each strain, and **Export CSV…** adds every cell with its group. Each cell's
+macronuclei (MACs) and micronuclei (MICs) are counted as well; an EB lying over a MAC is flagged
+(not left out) so you can look at it in the review.
+
+**Review by hand:** click **Review EBs and cells…** (Groups box) and type your name as *Reviewer*.
+
+1. Click **Make sample…** (300 EBs, at most 10 per image): a random set spread evenly over your
+   strains and replicates. Or choose *this image* / *images selected in the list* to review those.
+2. **EBs tab.** One image per page, starting with an overview of the whole image: every EB numbered
+   and coloured by its call, the cells, and how many EBs and cells it has. Each row shows the measured slice with FIJIDTAcc's outline, the slices it searched
+   (9 µm), and channel 3 at the same spot. Press **G** or **B** for your quality call (it moves to the
+   next EB), **M** / **N** if the channel-3 signal is / is not a mitotic MIC, **O** if the outline is
+   right. If it is not, click **Fix…**: change the threshold and watch the outline, or **Draw it in
+   the viewer** with the brush, then use it. Tick *hide FIJIDTAcc's call* to judge blind.
+3. **Cells tab.** Each cell is shown on DAPI and DIC (tick more channels and pick colours at the top;
+   the key explains the marks: yellow circle MIC, yellow dashed MAC, red cross mitotic MIC, blue cross EB).
+   **Markers…** changes the marker colours, shapes and sizes.
+   Keep or exclude each cell, fix its outline (**Fix in viewer**, paint, **Save fixed
+   outline**), and correct the MAC and MIC counts if the circles are wrong. An EB without a blue cross
+   was never marked: **Add missed EB here…**, click it in the viewer, then **Measure added EBs**.
+4. **Export answer key (ebmn tune)** for tuning, and **Save reviewed tables** for statistics
+   (`results/reviewed_results.csv`, `results/reviewed_cells.csv`). Every click is saved at once with
+   your name and the time in `review/audit_log.csv`.
+
+**Statistics for a paper (mixed model):** the Mann-Whitney p in the table treats every EB as
+independent and is not corrected for testing many strains. Once cells are outlined in the images, tick
+the groups with the control first (**Make selected group the reference**), pick the measure and click
+**Run mixed model**. It fits a Gamma GLMM with the cell as random effect and compares every strain with
+the control by Dunnett's test (R: glmmTMB and emmeans, step 7 of Part A). The small table shows each
+strain's ratio to the control with its 95% CI and Dunnett p, and EBs per cell the same way; a window
+shows the model checks. `results/mixed_model/.../report.md` has everything, including a methods
+paragraph. Choose *imaging date and cell* (or *imaging date, image and cell*) when strains were imaged on different days. Older
+results in a spreadsheet: `ebmn stats old.xlsx --control SB210 -w "<output folder>"`.
+
+**After the hand review:** **All stats + animation** (or **Statistics…** in the review window) uses
+your reviewed calls and runs the mixed model, a Welch t-test and Mann-Whitney U per cell (Holm), and EBs
+per cell, then shows the EBs dropping from strain bins into the plot with the p-values. Report the mixed
+model; the classic tests are for comparison. The marks and methods are explained in `docs/METHODS.md`.
 
 ![Compare groups: groups made from the file names, mean EB area per strain and p against WT](images/08_compare_groups.png)
 
@@ -227,6 +271,8 @@ not from lab images.
    | --- | --- |
    | `results/summary.csv` | One row per image and data type (raw or deconvolved): EBs measured, good/bad/saturated, mean area and intensity of good EBs |
    | `results/all_results.csv` | Every FIJIDTAcc row from every image, for statistics |
+   | `results/reviewed_results.csv`, `reviewed_cells.csv` | The same with your review: final G/B, fixed areas, cells kept, MAC/MIC counts |
+   | `review/` | Your reviews, the review sample and the audit log (who changed what, when) |
    | `images/<image>/` | That image's marks (`marks.csv`), a Fiji ROI zip (`marks_rois.zip`), CNN suggestions, FIJIDTAcc tables and logs (`results_deconvolved.csv` too if you measured deconvolved data). Big files only if ticked in Saving: the deconvolved stack, and FIJIDTAcc's per-EB images (needed later for U-Net training) |
    | `manifest.csv` | Every image and its status |
    | `training/training_set.csv` | What was added to the training set |
@@ -243,7 +289,8 @@ not from lab images.
 To check whether the default FIJIDTAcc or CNN settings suit your images, or to choose your own,
 use `ebmn tune` (details in [TUNING.md](TUNING.md)). It locks 20% of your images away, tries many
 settings on the rest with 5-fold cross-validation, and reports the best and the defaults on the
-locked images. FIJIDTAcc is scored against your own Good/Bad calls (tables you corrected by hand),
+locked images. FIJIDTAcc is scored against your own Good/Bad calls (tables you corrected by hand, or the
+answer key from the review window: `--labels ebmn_output\review\labels.csv`),
 and the CNN against your marks. Measure with the result using `-c <tune folder>\best_config.yaml`.
 
 ## Python engine or Fiji: same results
@@ -260,6 +307,9 @@ time the code changes.
 | Mean area of good EBs | 5.0126 µm² | 5.0126 µm² |
 | Mean intensity of good EBs | 1141.337 | 1141.337 |
 | Time to measure | about 23 s plus Fiji's start | about 2 s |
+
+For big runs use the Python engine: on the lab PC, Fiji 2025 (`fiji-windows-x64.exe`) runs the
+headless macro but does not exit afterwards, so a batch in Fiji stalls after the first chunk.
 
 To compare them yourself, measure an image with *Measure with: Python*, then again with *Fiji*: the
 results tables are the same. Each macro step next to its Python code, and both engines' outputs side
@@ -350,6 +400,11 @@ EB_project\                          <- pick this as the Data folder
 - **Shared folders:** if several people work on the same SharePoint data, let each person pick an
   output folder of their own (for example in Documents), so two people never edit the same marks
   at the same time. Share results with **Package outputs (.zip)**.
+- **Data bigger than your C: drive (SharePoint / OneDrive):** process in batches (a few strains or
+  replicates at a time) with the output folder on a drive with room (for example an external drive).
+  When a batch is done, free its space by setting its images online-only: in a Command Prompt,
+  `attrib +U -P "<file>"` (or right-click the folder > **Free up space**). The files stay in SharePoint
+  and download again when opened.
 - **Weights:** keep `.pth` files you are given in the app's `weights` folder; models you train are
   saved in the output folder's `models\` with a `.json` note on what they were trained on. `.pth`
   files are big, so **Package outputs** leaves them out: share them directly or through a GitHub
@@ -403,6 +458,8 @@ Your output folders are separate from the app, so updating never touches your re
 | The panel is cut off or the slice slider is missing | Scroll the panel; use the Slice slider in the *View* box; click **Reset view** |
 | The first open of a SharePoint image is slow | OneDrive is downloading it; use **Always keep on this device** on the folder |
 | "Set the Fiji launcher first" | Pick the Fiji launcher in Settings (Part B, step 3), or set Measure with to Python |
+| Fiji opens but a batch never finishes | Fiji 2025 can stay open after the headless macro; measure with Python (the default) |
+| "R was not found" although R is installed | Set `EBMN_RSCRIPT` to the full path of `Rscript.exe` (for example `C:\Program Files\R\R-4.4.1\bin\Rscript.exe`) |
 | "FIJIDTAcc wrote no table" | Check that Fiji opens normally on its own and that the DAPI channel is right; the message includes Fiji's own output |
 | A step takes too long or was started by mistake | Click **Cancel** in the blue bar; nothing from that step is saved |
 | "Enter the objective's NA" | Fill in *Objective NA* in the PSF box, or pick a Bead PSF |
@@ -423,6 +480,7 @@ panel.
 | Measure premarked TIFFs (Python engine) | `ebmn measure "<premarked folder>" out\` |
 | Measure in Fiji instead | `ebmn measure "<premarked folder>" out\ --engine fiji --fiji "<Fiji launcher>"` |
 | Outline cells, EBs per cell | `ebmn cells "<data folder>" -w "<output folder>"` |
+| Mixed model, Dunnett vs control (needs R) | `ebmn stats "<output folder>"` or `ebmn stats old.xlsx --control SB210 -w "<output folder>"` |
 | Train from a training set | `ebmn train "<output folder>\training\training_set.csv" -o my_cnn.pth` |
 | Tune settings against your Good/Bad calls | `ebmn tune fijidtacc --tables results\*.csv --images "<data folder>" -o tune_out` |
 | Zip an output folder | `ebmn package "<output folder>"` |

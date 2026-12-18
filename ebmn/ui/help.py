@@ -118,6 +118,20 @@ HELP: dict[str, tuple[str, str, str | None]] = {
         "Put images into strains, conditions or working sets (WT, WT/replicate 1) to compare them.",
         "Type a group (use / for subgroups) and add the selected images. <b>Compare groups…</b> shows mean EB "
         "area, % good and more per group, and can group hundreds of images by their file names.", None),
+    "review": (
+        "Check FIJIDTAcc's EBs and the cells by hand: Good/Bad, the MIC check, the outlines and the nuclei counts.",
+        "<b>EBs</b>: each row shows the measured slice with FIJIDTAcc's outline, the slices it searched (the 9 µm "
+        "z range) and the MIC channel at the same spot. Three separate reviews: <b>Quality</b> (G or B; keys G, B), "
+        "<b>MIC check</b> (is the channel-3 signal a mitotic micronucleus? keys M, N) and <b>Selection</b> (OK, or "
+        "<b>Fix…</b>: a new threshold, or draw the outline in the viewer). FIJIDTAcc's table is never changed; "
+        "the reviews and fixed areas are saved beside it.<br><br>"
+        "<b>Cells</b>: each cell with its outline, macronuclei (MAC), micronuclei (yellow circles) and EB marks (red "
+        "when over a MAC; such EBs are flagged, not left out). Keep or exclude the cell, fix its outline, correct "
+        "the MAC and MIC counts.<br><br>"
+        "<b>Make sample…</b> draws a random set of EBs spread evenly over strains and replicates, so a few hundred "
+        "reviewed EBs stand for the whole data set. Every change is saved at once with your name and the time "
+        "(review/audit_log.csv). <b>Export answer key</b> writes the labels file for <i>ebmn tune fijidtacc --labels</i>.",
+        None),
     "view": (
         "Slice slider, 2D/3D, Reset view, undo/redo (Ctrl+Z / Ctrl+Y), other channels and colors.",
         "Move through the z-slices with the slider; each EB is sharpest on one of them. <b>3D view</b> shows the "

@@ -1,0 +1,572 @@
+"""Hand review of FIJIDTAcc's EBs and of the cells: what the reviewer decided, who decided it and when.
+
+Two separate reviews for each EB, plus the mitotic-MIC check:
+
+- **Quality**: the reviewer's Good / Bad call (``G`` / ``B``). Confirming FIJIDTAcc's call counts as a
+  review too, so the answer key holds every EB looked at, not only the flipped ones.
+- **MIC check**: whether the signal in the MIC channel (channel 3 in the Lee lab's stacks) really is a
+  mitotic micronucleus (``MIC``) or not (``not MIC``).
+- **Selection**: whether FIJIDTAcc's outline is right (``ok``), or was fixed by a new threshold
+  (``threshold``) or by drawing it (``redrawn``). A fixed selection gets its own area and mean; the
+  FIJIDTAcc table is never changed.
+
+And for each cell:
+
+- **Quality**: count this cell (``keep``) or leave it out (``exclude``), e.g. half a cell or two merged.
+- **Selection**: the outline is right (``ok``) or was fixed in the viewer (``fixed``).
+- **Nuclei**: the number of macronuclei and micronuclei, when the automatic count is wrong.
+
+Everything is saved in the workspace::
+
+    review/ebs.csv          one row per EB looked at (image, mark, the reviews, reviewer, time)
+    review/cells.csv        one row per cell looked at
+    review/audit_log.csv    every change, never rewritten: time, reviewer, what, old -> new
+    review/sample.csv       the random review sample (seed and strata in sample_info.yaml)
+    review/labels.csv       the answer key for ``ebmn tune fijidtacc --labels`` (export_labels)
+    images/<id>/review_selections.npz   redrawn EB outlines
+
+The EB's final call (``Reviewed Quality``): the reviewer's call if there is one; else ``B`` if the
+reviewer confirmed a MIC, FIJIDTAcc's own call if the reviewer said "not MIC", else the automatic call
+(FIJIDTAcc's, made B by the MIC check). Rows a reviewer did not look at keep the automatic call, and
+``reviewed`` says which is which.
+
+The **review sample** (:func:`make_sample`) is a random set of measured EBs spread evenly over strata,
+usually the groups (strain / replicate) the images are in, with at most ``max_per_image`` from one image,
+so a few crowded images can't dominate. The seed is saved, so the same sample can be drawn again.
+"""
+
+from __future__ import annotations
+
+import getpass
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import yaml
+
+REVIEW_DIR = "review"
+QUALITY = ("G", "B")
+MIC = ("MIC", "not MIC")
+SELECTION = ("ok", "threshold", "redrawn")
+KEEP = ("keep", "exclude")
+OUTLINE = ("ok", "fixed")
+EB_COLUMNS = ["image_id", "data", "mark", "user_x", "user_y", "user_slice", "quality", "mic", "selection",
+              "threshold", "area_um2", "mean", "note", "reviewer", "updated"]
+CELL_COLUMNS = ["image_id", "cell", "keep", "outline", "macronuclei", "micronuclei", "note", "reviewer", "updated"]
+LOG_COLUMNS = ["time", "reviewer", "image_id", "object", "id", "field", "old", "new", "note"]
+EB_FIELDS = {"quality": QUALITY, "mic": MIC, "selection": SELECTION, "note": None}
+CELL_FIELDS = {"keep": KEEP, "outline": OUTLINE, "macronuclei": None, "micronuclei": None, "note": None}
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+
+
+def _blank(v) -> bool:
+    return v is None or (isinstance(v, float) and np.isnan(v)) or (v is pd.NA) or str(v) in ("", "nan", "<NA>")
+
+
+def _s(v) -> str:
+    return "" if _blank(v) else str(v)
+
+
+# ------------------------------------------------------------------------------------------ sampling
+def strata(ws, image_ids, groups=None) -> dict[str, str]:
+    """image id -> stratum: the deepest group the image is in (``SB210/replicate 2``), several joined by
+    `` + ``; images in no group fall back to their folder (the part of the id before the last ``__``)."""
+    from .groups import Groups
+
+    groups = groups if groups is not None else Groups(ws.root)
+    out = {}
+    for iid in image_ids:
+        gs = groups.groups_of(iid)
+        if gs:
+            deepest = max(g.count("/") for g in gs)
+            out[iid] = " + ".join(sorted(g for g in gs if g.count("/") == deepest))
+        else:
+            out[iid] = iid.rsplit("__", 1)[0] if "__" in iid else "(no group)"
+    return out
+
+
+def make_sample(ws, n: int = 300, seed: int = 0, max_per_image: int = 10, data: str = "raw",
+                strata_of: dict[str, str] | None = None, include_saturated: bool = False,
+                reviewer: str | None = None) -> pd.DataFrame:
+    """A random review sample of measured EBs: as even as possible over strata (each stratum gets n / strata,
+    a stratum with fewer EBs gives its share to the others), at most ``max_per_image`` per image. Saved as
+    ``review/sample.csv`` (``image_id``, ``data``, ``mark``, ``stratum``, ``order``) and logged."""
+    res = ws.collect_results()
+    if res.empty:
+        raise ValueError("nothing measured yet: measure the images first")
+    res = res[res["data"] == data].copy()
+    if not include_saturated:
+        res = res[res["Quality"].astype(str).isin(["G", "B"])]
+    st = strata_of or strata(ws, sorted(res["image_id"].unique()))
+    res["stratum"] = res["image_id"].map(st).fillna("(no group)")
+    rng = np.random.default_rng(seed)
+    res = res.iloc[rng.permutation(len(res))]
+    res = res.groupby("image_id", sort=False).head(max_per_image)  # random EBs, capped per image
+    pools = {k: g for k, g in res.groupby("stratum", sort=True)}
+    share = dict.fromkeys(pools, 0)
+    left = min(n, len(res))
+    while left > 0:  # deal one at a time to the strata that still have EBs: even, and exact
+        open_ = [k for k in pools if share[k] < len(pools[k])]
+        if not open_:
+            break
+        each = max(left // len(open_), 1)
+        for k in open_:
+            take = min(each, len(pools[k]) - share[k], left)
+            share[k] += take
+            left -= take
+            if left <= 0:
+                break
+    picked = pd.concat([pools[k].head(share[k]) for k in pools]) if pools else res.head(0)
+    picked = picked.iloc[rng.permutation(len(picked))]  # review order: shuffled, so strata are mixed
+    out = pd.DataFrame({"image_id": picked["image_id"].astype(str).values, "data": data,
+                        "mark": picked["Mark"].astype(int).values, "stratum": picked["stratum"].values})
+    out["order"] = np.arange(1, len(out) + 1)
+    d = ws.root / REVIEW_DIR
+    d.mkdir(parents=True, exist_ok=True)
+    out.to_csv(d / "sample.csv", index=False)
+    info = {"made": _now(), "seed": int(seed), "asked": int(n), "drawn": int(len(out)), "data": data,
+            "max_per_image": int(max_per_image), "include_saturated": bool(include_saturated),
+            "per_stratum": {k: int(v) for k, v in out["stratum"].value_counts().sort_index().items()},
+            "available_per_stratum": {k: int(len(g)) for k, g in pools.items()}}
+    (d / "sample_info.yaml").write_text(yaml.safe_dump(info, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    Review(ws, reviewer).log("", "sample", "", "made", "", f"{len(out)} EBs, seed {seed}",
+                             f"{len(pools)} strata, max {max_per_image} per image")
+    return out
+
+
+# ------------------------------------------------------------------------------------------ the store
+class Review:
+    """The review state of one workspace. Every change goes through :meth:`set_eb` / :meth:`set_cell`,
+    which save at once and add a line to the audit log."""
+
+    def __init__(self, ws, reviewer: str | None = None):
+        self.ws = ws
+        self.dir = Path(ws.root) / REVIEW_DIR
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self._reviewer = reviewer
+        self.ebs = self._read("ebs.csv", EB_COLUMNS)
+        self.cells = self._read("cells.csv", CELL_COLUMNS)
+
+    def _read(self, name, cols) -> pd.DataFrame:
+        f = self.dir / name
+        t = pd.read_csv(f, dtype=str, keep_default_na=False) if f.exists() else pd.DataFrame(columns=cols)
+        for c in cols:
+            if c not in t:
+                t[c] = ""
+        return t[cols + [c for c in t if c not in cols]].astype(str)
+
+    # -------------------------------------------------------------- who
+    @property
+    def reviewer(self) -> str:
+        if self._reviewer:
+            return self._reviewer
+        r = self.ws.settings.get("reviewer")
+        if r:
+            return str(r)
+        try:
+            return getpass.getuser()
+        except Exception:  # noqa: BLE001
+            return "unknown"
+
+    @reviewer.setter
+    def reviewer(self, name: str):
+        self._reviewer = name.strip() or None
+        self.ws.save_settings(reviewer=self._reviewer or "")
+
+    # -------------------------------------------------------------- the log
+    @property
+    def log_path(self) -> Path:
+        return self.dir / "audit_log.csv"
+
+    def log(self, image_id, obj, ident, field, old, new, note: str = ""):
+        row = pd.DataFrame([[_now(), self.reviewer, image_id, obj, ident, field, _s(old), _s(new), note]],
+                           columns=LOG_COLUMNS)
+        row.to_csv(self.log_path, mode="a", header=not self.log_path.exists(), index=False)
+
+    def audit_log(self) -> pd.DataFrame:
+        if not self.log_path.exists():
+            return pd.DataFrame(columns=LOG_COLUMNS)
+        return pd.read_csv(self.log_path, dtype=str, keep_default_na=False)
+
+    # -------------------------------------------------------------- EBs
+    def _eb_index(self, image_id, mark, data="raw"):
+        t = self.ebs
+        hit = t.index[(t["image_id"].astype(str) == str(image_id)) & (t["data"].astype(str) == data)
+                      & (pd.to_numeric(t["mark"], errors="coerce") == int(mark))]
+        return hit[0] if len(hit) else None
+
+    def eb(self, image_id, mark, data="raw") -> dict:
+        i = self._eb_index(image_id, mark, data)
+        return {} if i is None else {k: ("" if _blank(v) else v) for k, v in self.ebs.loc[i].items()}
+
+    def set_eb(self, image_id, mark, field: str, value, data: str = "raw", note: str = "", row: pd.Series | None = None,
+               **extra):
+        """Set one review of one EB (``quality``, ``mic``, ``selection`` or ``note``; ``""`` clears it) and log it.
+        ``row`` (its FIJIDTAcc row) stores the mark's position, so a re-measured, renumbered image can be
+        caught; ``extra`` holds the fixed selection's ``threshold``, ``area_um2`` and ``mean``."""
+        if field not in EB_FIELDS:
+            raise ValueError(f"unknown EB review {field!r}; one of {list(EB_FIELDS)}")
+        allowed = EB_FIELDS[field]
+        value = _s(value)
+        if allowed and value and value not in allowed:
+            raise ValueError(f"{field} must be one of {allowed} (or empty), not {value!r}")
+        i = self._eb_index(image_id, mark, data)
+        if i is None:
+            i = len(self.ebs)
+            self.ebs.loc[i] = {c: "" for c in self.ebs.columns} | {"image_id": str(image_id), "data": data,
+                                                                     "mark": str(int(mark))}
+        if row is not None:
+            for c, k in (("user_x", "User X"), ("user_y", "User Y"), ("user_slice", "User Slice")):
+                if k in row and _blank(self.ebs.at[i, c]) and not _blank(row[k]):
+                    self.ebs.at[i, c] = str(row[k])
+        old = _s(self.ebs.at[i, field])
+        changed = old != value
+        self.ebs.at[i, field] = value
+        for k, v in extra.items():
+            old_k = _s(self.ebs.at[i, k]) if k in self.ebs else ""
+            self.ebs[k] = self.ebs[k] if k in self.ebs else ""
+            self.ebs.at[i, k] = _s(v)
+            if _s(v) != old_k:
+                self.log(image_id, "EB", f"{data} mark {int(mark)}", k, old_k, v, note)
+        if field == "selection" and value in ("ok", ""):
+            for k in ("threshold", "area_um2", "mean"):
+                self.ebs.at[i, k] = ""
+        self.ebs.at[i, "reviewer"] = self.reviewer
+        self.ebs.at[i, "updated"] = _now()
+        self._save_ebs()
+        if changed:
+            self.log(image_id, "EB", f"{data} mark {int(mark)}", field, old, value, note)
+
+    def _save_ebs(self):
+        self.ebs.to_csv(self.dir / "ebs.csv", index=False)
+
+    # -------------------------------------------------------------- redrawn selections
+    def selections_path(self, image_id) -> Path:
+        return Path(self.ws.root) / "images" / str(image_id) / "review_selections.npz"
+
+    def save_selection(self, image_id, mark, mask: np.ndarray, origin: tuple[int, int], slice_: int, data="raw"):
+        """Keep a redrawn outline: ``mask`` (box-sized, bool), its top-left ``origin`` (x, y, 0-based pixels)
+        and 1-based ``slice_``."""
+        f = self.selections_path(image_id)
+        have = dict(np.load(f)) if f.exists() else {}
+        have[f"{data}_{int(mark)}"] = np.asarray(mask, bool)
+        have[f"{data}_{int(mark)}_where"] = np.array([origin[0], origin[1], slice_], int)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        np.savez_compressed(f, **have)
+
+    def load_selection(self, image_id, mark, data="raw"):
+        """(mask, (x0, y0), slice) of a redrawn outline, or None."""
+        f = self.selections_path(image_id)
+        if not f.exists():
+            return None
+        z = np.load(f)
+        k = f"{data}_{int(mark)}"
+        if k not in z:
+            return None
+        x0, y0, sl = (int(v) for v in z[k + "_where"])
+        return z[k], (x0, y0), sl
+
+    # -------------------------------------------------------------- cells
+    def _cell_index(self, image_id, cell):
+        t = self.cells
+        hit = t.index[(t["image_id"].astype(str) == str(image_id)) & (pd.to_numeric(t["cell"], errors="coerce") == int(cell))]
+        return hit[0] if len(hit) else None
+
+    def cell(self, image_id, cell) -> dict:
+        i = self._cell_index(image_id, cell)
+        return {} if i is None else {k: ("" if _blank(v) else v) for k, v in self.cells.loc[i].items()}
+
+    def set_cell(self, image_id, cell, field: str, value, note: str = ""):
+        """Set one review of one cell (``keep``, ``outline``, ``macronuclei``, ``micronuclei``, ``note``) and log it."""
+        if field not in CELL_FIELDS:
+            raise ValueError(f"unknown cell review {field!r}; one of {list(CELL_FIELDS)}")
+        allowed = CELL_FIELDS[field]
+        value = _s(value)
+        if allowed and value and value not in allowed:
+            raise ValueError(f"{field} must be one of {allowed} (or empty), not {value!r}")
+        if field in ("macronuclei", "micronuclei") and value:
+            value = str(int(float(value)))
+        i = self._cell_index(image_id, cell)
+        if i is None:
+            i = len(self.cells)
+            self.cells.loc[i] = {c: "" for c in self.cells.columns} | {"image_id": str(image_id), "cell": str(int(cell))}
+        old = _s(self.cells.at[i, field])
+        self.cells.at[i, field] = value
+        self.cells.at[i, "reviewer"] = self.reviewer
+        self.cells.at[i, "updated"] = _now()
+        self.cells.to_csv(self.dir / "cells.csv", index=False)
+        if old != value:
+            self.log(image_id, "cell", f"cell {int(cell)}", field, old, value, note)
+
+    # -------------------------------------------------------------- what to review
+    def sample(self) -> pd.DataFrame:
+        f = self.dir / "sample.csv"
+        return pd.read_csv(f, dtype={"image_id": str}) if f.exists() else pd.DataFrame(
+            columns=["image_id", "data", "mark", "stratum", "order"])
+
+    def image_path(self, image_id) -> Path | None:
+        m = self.ws.manifest()
+        hit = m[m["image_id"].astype(str) == str(image_id)]
+        return Path(hit["image_path"].iloc[0]) if len(hit) else None
+
+    def _image_results(self, image_id, data="raw") -> pd.DataFrame:
+        name = "results.csv" if data == "raw" else f"results_{data}.csv"
+        f = Path(self.ws.root) / "images" / str(image_id) / name
+        return pd.read_csv(f) if f.exists() else pd.DataFrame()
+
+    def _marks_cells(self, image_id) -> pd.DataFrame:
+        f = Path(self.ws.root) / "images" / str(image_id) / "marks_cells.csv"
+        return pd.read_csv(f) if f.exists() else pd.DataFrame()
+
+    def queue(self, scope="sample", data: str = "raw") -> pd.DataFrame:
+        """The EBs to review, one row each: FIJIDTAcc's row, ``image_id``, ``stratum``, the EB's cell and
+        whether it is over a MAC, and the review so far. ``scope``: ``"sample"``, or a list of image ids
+        (every measured EB of those images)."""
+        if isinstance(scope, str) and scope == "sample":
+            want = self.sample()
+            ids = list(dict.fromkeys(want["image_id"].astype(str)))
+        else:
+            ids = [str(i) for i in scope]
+            want = None
+        st = strata(self.ws, ids)
+        frames = []
+        for iid in ids:
+            t = self._image_results(iid, data)
+            if t.empty:
+                continue
+            t.insert(0, "image_id", iid)
+            t["stratum"] = st.get(iid, "")
+            mc = self._marks_cells(iid)
+            if len(mc) and {"x", "y"} <= set(mc) and {"User X", "User Y"} <= set(t):
+                key = lambda a, b: (np.round(a.astype(float), 1).astype(str) + "," + np.round(b.astype(float), 1).astype(str))  # noqa: E731
+                mc = mc.assign(_k=key(mc["x"], mc["y"])).drop_duplicates("_k").set_index("_k")
+                k = key(t["User X"], t["User Y"])
+                for c in ("cell", "over_mac", "um_to_mac"):
+                    if c in mc:
+                        t[c] = k.map(mc[c]).values
+            frames.append(t)
+        if not frames:
+            return pd.DataFrame()
+        q = pd.concat(frames, ignore_index=True)
+        if want is not None:
+            w = want[want["data"].astype(str) == data][["image_id", "mark", "order"]].rename(columns={"mark": "Mark"})
+            q = q.merge(w.astype({"image_id": str}), on=["image_id", "Mark"], how="inner").sort_values("order")
+        q = q.reset_index(drop=True)
+        q["data"] = data
+        return self.with_reviews(q)
+
+    def with_reviews(self, results: pd.DataFrame) -> pd.DataFrame:
+        """Results rows (with ``image_id``, ``Mark``, ``data``) plus the review columns and the final call."""
+        t = results.copy()
+        if "data" not in t:
+            t["data"] = "raw"
+        r = self.ebs.rename(columns={"mark": "Mark"}).copy()
+        r["Mark"] = pd.to_numeric(r["Mark"], errors="coerce")
+        r = r.dropna(subset=["Mark"]).astype({"Mark": int, "image_id": str, "data": str})
+        cols = {"quality": "Quality review", "mic": "MIC review", "selection": "Selection review",
+                "threshold": "Reviewed Threshold", "area_um2": "Reviewed Area", "mean": "Reviewed Mean",
+                "note": "Review note", "reviewer": "Reviewer", "updated": "Reviewed at",
+                "user_x": "_rx", "user_y": "_ry"}
+        t = t.astype({"image_id": str}).merge(r[["image_id", "data", "Mark", *cols]].rename(columns=cols),
+                                              on=["image_id", "data", "Mark"], how="left")
+        for c in cols.values():
+            t[c] = t[c].where(t[c].notna(), "")
+        auto = t["Quality"].astype(str)
+        fiji = t["FIJIDTAcc Quality"].astype(str) if "FIJIDTAcc Quality" in t else auto
+        fiji = fiji.where(~fiji.isin(["", "nan"]), auto)
+        q, mic = t["Quality review"].astype(str), t["MIC review"].astype(str)
+        final = np.where(q.isin(QUALITY), q, np.where(mic == "MIC", "B", np.where(mic == "not MIC", fiji, auto)))
+        t["Reviewed Quality"] = final
+        t["reviewed"] = (q.isin(QUALITY) | mic.isin(MIC) | t["Selection review"].astype(str).isin(SELECTION))
+        # a re-measured image may number its marks differently: flag reviews whose mark moved
+        if {"User X", "User Y"} <= set(t):
+            rx, ry = pd.to_numeric(t["_rx"], errors="coerce"), pd.to_numeric(t["_ry"], errors="coerce")
+            moved = rx.notna() & ((rx - t["User X"].astype(float)).abs() + (ry - t["User Y"].astype(float)).abs() > 1.0)
+            t["Review note"] = np.where(moved, "mark moved since review: check", t["Review note"])
+        area = pd.to_numeric(t["Reviewed Area"], errors="coerce")
+        t["Final Area"] = area.where(area.notna(), pd.to_numeric(t.get("Area"), errors="coerce"))
+        return t.drop(columns=["_rx", "_ry"])
+
+    def reviewed_results(self) -> pd.DataFrame:
+        """Every measured EB of the workspace with its review and final call (``results/reviewed_results.csv``)."""
+        res = self.ws.collect_results()
+        if res.empty:
+            return res
+        t = self.with_reviews(res)
+        out = Path(self.ws.root) / "results"
+        out.mkdir(parents=True, exist_ok=True)
+        t.to_csv(out / "reviewed_results.csv", index=False)
+        return t
+
+    def cells_queue(self, image_ids) -> pd.DataFrame:
+        """Saved cells of these images, with their reviews and the final counts (``*_final``)."""
+        frames = []
+        for iid in image_ids:
+            f = Path(self.ws.root) / "images" / str(iid) / "cells.csv"
+            if f.exists():
+                c = pd.read_csv(f)
+                c.insert(0, "image_id", str(iid))
+                frames.append(c)
+        if not frames:
+            return pd.DataFrame()
+        t = pd.concat(frames, ignore_index=True)
+        r = self.cells.copy()
+        r["cell"] = pd.to_numeric(r["cell"], errors="coerce")
+        r = r.dropna(subset=["cell"]).astype({"cell": int, "image_id": str})
+        cols = {"keep": "Keep review", "outline": "Outline review", "macronuclei": "MACs review",
+                "micronuclei": "MICs review", "note": "Review note", "reviewer": "Reviewer", "updated": "Reviewed at"}
+        t = t.merge(r[["image_id", "cell", *cols]].rename(columns=cols), on=["image_id", "cell"], how="left")
+        for c in cols.values():
+            t[c] = t[c].where(t[c].notna(), "")
+        for c, rc in (("macronuclei", "MACs review"), ("micronuclei", "MICs review")):
+            base = pd.to_numeric(t[c], errors="coerce") if c in t else pd.Series(np.nan, index=t.index)
+            t[f"{c}_final"] = pd.to_numeric(t[rc], errors="coerce").where(lambda s: s.notna(), base)
+        flagged = t["flag"].fillna("").astype(str) != "" if "flag" in t else pd.Series(False, index=t.index)
+        keep = t["Keep review"].astype(str)
+        t["counted"] = np.where(keep == "keep", True, np.where(keep == "exclude", False, ~flagged))
+        return t
+
+    def reviewed_cells(self) -> pd.DataFrame:
+        """Every saved cell with its review, final MAC/MIC counts and good EBs by the *reviewed* calls
+        (``ebs_good_reviewed``), saved as ``results/reviewed_cells.csv``."""
+        from . import cells as cells_mod
+
+        root = Path(self.ws.root) / "images"
+        ids = sorted(p.parent.name for p in root.glob("*/cells.csv"))
+        t = self.cells_queue(ids)
+        if t.empty:
+            return t
+        t["ebs_good_reviewed"] = pd.NA
+        for iid in ids:
+            res = self._image_results(iid)
+            f = root / iid / "cells.tif"
+            if res.empty or not f.exists() or not {"User X", "User Y"} <= set(res):
+                continue
+            import tifffile
+
+            labels = tifffile.imread(f)
+            res.insert(0, "image_id", iid)
+            res = self.with_reviews(res)
+            g = res[res["Reviewed Quality"] == "G"]
+            yi, xi = cells_mod._pixel(g["User X"], g["User Y"], labels.shape)
+            n = np.bincount(labels[yi, xi], minlength=int(labels.max()) + 1)
+            m = t["image_id"] == iid
+            t.loc[m, "ebs_good_reviewed"] = [int(n[c]) if c < len(n) else 0 for c in t.loc[m, "cell"].astype(int)]
+        out = Path(self.ws.root) / "results"
+        out.mkdir(parents=True, exist_ok=True)
+        t.to_csv(out / "reviewed_cells.csv", index=False)
+        return t
+
+    # -------------------------------------------------------------- outputs
+    def export_labels(self, dst: str | Path | None = None, group_level: int | None = None) -> Path:
+        """The answer key for ``ebmn tune fijidtacc --labels``: one row per EB whose quality was reviewed
+        (``image_path``, ``x``, ``y``, ``slice`` = the user's mark, ``quality`` = the final call, ``group`` =
+        the stratum, cut to ``group_level`` levels, e.g. 1 for the strain only)."""
+        res = self.ws.collect_results()
+        if res.empty:
+            raise ValueError("nothing measured yet")
+        t = self.with_reviews(res[res["data"] == "raw"])
+        t = t[t["Quality review"].isin(QUALITY) | t["MIC review"].isin(MIC)]
+        if t.empty:
+            raise ValueError("no EB has a reviewed quality yet")
+        st = strata(self.ws, sorted(t["image_id"].unique()))
+        paths = {iid: self.image_path(iid) for iid in t["image_id"].unique()}
+        group = t["image_id"].map(st)
+        if group_level:
+            group = group.map(lambda g: "/".join(str(g).split("/")[:group_level]))
+        out = pd.DataFrame({"image_path": t["image_id"].map(lambda i: str(paths[i]) if paths[i] else "").values,
+                            "x": t["User X"].astype(float).values, "y": t["User Y"].astype(float).values,
+                            "slice": t["User Slice"].astype(int).values, "quality": t["Reviewed Quality"].values,
+                            "group": group.values, "image_id": t["image_id"].values, "mark": t["Mark"].astype(int).values,
+                            "fijidtacc_quality": t["Quality"].astype(str).values})
+        missing = out["image_path"] == ""
+        if missing.any():
+            raise ValueError(f"{int(missing.sum())} reviewed EBs belong to images not in the manifest")
+        dst = Path(dst) if dst else self.dir / "labels.csv"
+        out.to_csv(dst, index=False)
+        self.log("", "labels", "", "exported", "", str(dst), f"{len(out)} EBs")
+        return dst
+
+    def summary(self) -> dict:
+        """How much was reviewed and changed, and how often FIJIDTAcc agreed with the reviewer
+        (balanced accuracy and Cohen's kappa of its automatic call against the reviewed one)."""
+        res = self.ws.collect_results()
+        t = self.with_reviews(res[res["data"] == "raw"]) if not res.empty else pd.DataFrame()
+        out = {"ebs_measured": int(len(t))}
+        if not t.empty:
+            rq = t[t["Quality review"].isin(QUALITY)]
+            out.update(ebs_reviewed=int(t["reviewed"].sum()), quality_reviewed=int(len(rq)),
+                       flipped_G_to_B=int(((rq["Quality"] == "G") & (rq["Quality review"] == "B")).sum()),
+                       flipped_B_to_G=int(((rq["Quality"] == "B") & (rq["Quality review"] == "G")).sum()),
+                       mic_confirmed=int((t["MIC review"] == "MIC").sum()),
+                       mic_rejected=int((t["MIC review"] == "not MIC").sum()),
+                       selections_fixed=int(t["Selection review"].isin(["threshold", "redrawn"]).sum()),
+                       selections_ok=int((t["Selection review"] == "ok").sum()))
+            if len(rq):
+                from .tune import quality_metrics
+
+                m = quality_metrics(rq["Quality review"], rq["Quality"].astype(str))
+                out.update(agreement=round(float((rq["Quality review"] == rq["Quality"]).mean()), 3),
+                           balanced_accuracy=round(m["balanced_accuracy"], 3), kappa=round(m["kappa"], 3))
+            s = self.sample()
+            if len(s):
+                done = t.merge(s.rename(columns={"mark": "Mark"})[["image_id", "Mark"]].astype({"image_id": str}),
+                               on=["image_id", "Mark"])
+                out.update(sample=int(len(s)), sample_reviewed=int(done["Quality review"].isin(QUALITY).sum()))
+        c = self.cells
+        out.update(cells_reviewed=int(len(c)), cells_excluded=int((c["keep"] == "exclude").sum()),
+                   cell_outlines_fixed=int((c["outline"] == "fixed").sum()),
+                   cell_counts_changed=int(((c["macronuclei"].astype(str) != "") | (c["micronuclei"].astype(str) != "")).sum()),
+                   changes_logged=int(len(self.audit_log())))
+        return out
+
+    def summary_text(self) -> str:
+        s = self.summary()
+        parts = []
+        if "sample" in s:
+            parts.append(f"Sample: {s['sample_reviewed']} of {s['sample']} EBs reviewed.")
+        if s.get("quality_reviewed"):
+            parts.append(f"{s['quality_reviewed']} EB calls reviewed: {s['flipped_G_to_B']} G→B, {s['flipped_B_to_G']} B→G "
+                         f"(FIJIDTAcc agreed on {100 * s['agreement']:.0f}%, kappa {s['kappa']:.2f}).")
+        if s.get("mic_confirmed") or s.get("mic_rejected"):
+            parts.append(f"MIC check: {s['mic_confirmed']} confirmed, {s['mic_rejected']} not a MIC.")
+        if s.get("selections_fixed") or s.get("selections_ok"):
+            parts.append(f"Selections: {s['selections_ok']} ok, {s['selections_fixed']} fixed.")
+        if s["cells_reviewed"]:
+            parts.append(f"Cells: {s['cells_reviewed']} reviewed, {s['cells_excluded']} left out, "
+                         f"{s['cell_outlines_fixed']} outlines fixed, {s['cell_counts_changed']} with nuclei counts changed.")
+        parts.append(f"{s['changes_logged']} changes in the audit log.")
+        return " ".join(parts)
+
+
+# ------------------------------------------------------------------------------------------ fixing a selection
+def reselect(dapi, row: pd.Series, pixel_um: float, threshold: float, cfg: dict | None = None,
+             z_um: float | None = None):
+    """FIJIDTAcc's EB box at its slice, outlined again at ``threshold`` (same rules: the piece at the box
+    centre, Watershed if FIJIDTAcc used it). Returns (mask, area µm², mean, origin (x0, y0))."""
+    from . import explain
+
+    v = explain.eb_view(dapi, row, pixel_um, cfg, z_um)
+    ws_flag = bool(int(float(row.get("watershed", 0) or 0)))
+    mask = explain.selection(v.box, float(threshold), ws_flag, pixel_um)
+    return mask, float(mask.sum() * pixel_um**2), float(v.box[mask].mean()) if mask.any() else float("nan"), box_origin(row, v.box.shape[0])
+
+
+def box_origin(row: pd.Series, n: int) -> tuple[int, int]:
+    """Top-left (x0, y0) pixel of FIJIDTAcc's EB box (n x n) in the image, as :func:`ebmn.explain.eb_view` cuts it."""
+    cx, cy = int(float(row["Center X"])), int(float(row["Center Y"]))
+    return cx - n // 2, cy - n // 2
+
+
+def measure_mask(dapi, row: pd.Series, mask: np.ndarray, pixel_um: float, cfg: dict | None = None,
+                 z_um: float | None = None) -> tuple[float, float]:
+    """Area (µm²) and mean of a drawn outline on FIJIDTAcc's EB box."""
+    from . import explain
+
+    v = explain.eb_view(dapi, row, pixel_um, cfg, z_um)
+    mask = np.asarray(mask, bool)
+    return float(mask.sum() * pixel_um**2), float(v.box[mask].mean()) if mask.any() else float("nan")

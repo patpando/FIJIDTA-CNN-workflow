@@ -45,3 +45,6 @@ cells:                     # which cell each EB is in (ebmn.cells); sizes in mic
   large_factor: 1.6        # flag cells bigger than this times the image's median cell
   small_factor: 0.5
   edge_warn_um: 1.5        # EBs closer than this to a cell's edge get "near cell edge"
+
+stats:                     # mixed model (ebmn.mixed); runs in R with glmmTMB and emmeans
+  rscript: null            # path to Rscript if it is not on the PATH (or set EBMN_RSCRIPT)

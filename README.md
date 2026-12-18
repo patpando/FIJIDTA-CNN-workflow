@@ -55,9 +55,13 @@ GitHub account or any Python knowledge: every command is copy and paste.
    for U-Net training), install **[Fiji](https://fiji.sc)** and note its launcher: `ImageJ-win64.exe` or
    `fiji-windows-x64.exe` on Windows, `Fiji.app/Contents/MacOS/ImageJ-macosx` on Mac. Optional,
    to fill it in automatically: `conda env config vars set FIJI_EXE="C:\Fiji.app\fiji-windows-x64.exe"`.
-7. **CNN weights (optional).** Put the `.pth` file you got from Patrick in the `weights` folder.
+7. **R for the mixed model (optional).** Only for *Run mixed model* / `ebmn stats` (see
+   [Statistics](#statistics-mixed-model-cells-as-random-effect)). In the same prompt (5 to 10 minutes):
+   `conda install -c conda-forge r-base r-glmmtmb r-emmeans`. R installed another way works too, with
+   `install.packages(c("glmmTMB", "emmeans"))` in R.
+8. **CNN weights (optional).** Put the `.pth` file you got from Patrick in the `weights` folder.
    Without one you can still mark by hand, measure, and train your own.
-8. **Check it works:** `ebmn ui` opens napari with the *EB / MN workflow* panel on the right.
+9. **Check it works:** `ebmn ui` opens napari with the *EB / MN workflow* panel on the right.
 
 **Updating:** download the ZIP again and unzip it over the old folder (keep `weights`), then
 `conda activate ebmn`, `cd` into the folder and run `pip install -e ".[ui,bigdata]"` again. Your
@@ -167,7 +171,8 @@ observation. The *Cells (EBs per cell)* box outlines the cells and counts the EB
    selected cell number, the bucket recolours a whole cell (e.g. to merge two), 0 erases, a new
    number makes a new cell. Each cell shows `cell: n EB`; ⚑ marks a flagged cell.
 3. **Save cells + count EBs** saves the outlines (`cells.tif`) and one row per cell (`cells.csv`):
-   size, macronuclei, EBs marked and, once measured, EBs FIJIDTAcc rated good. Saving marks or
+   size, macronuclei (MACs), micronuclei (MICs), EBs marked, EBs over a MAC and, once measured, EBs
+   FIJIDTAcc rated good. Saving marks or
    measuring again recounts them; the outlines stay. `marks_cells.csv` lists each mark with its cell
    and distance to the cell's edge (closer than 1.5 µm: `near cell edge`, check which cell it is in).
 
@@ -179,6 +184,108 @@ for images not measured yet), % of cells with an EB and a Mann-Whitney p against
 cells included, also those with no EB. **Export CSV** adds `compare_cells.csv`: every cell with its
 group and count. Settings (in µm) are under `cells:` in `configs/base.yaml`; command line:
 `ebmn cells "<data folder>" -w "<output folder>"`.
+
+**MACs and MICs.** Each cell's macronuclei (DAPI blobs over 30 µm²) and micronuclei are counted too
+(`nuclei.csv`, one row each). In DAPI the MIC is a small round spot on the MAC's edge, brighter than
+the MAC around it: it is found as the MAC's brightest spot (a difference of Gaussians), counted when it
+stands 1.35× above the MAC's own texture. Only that one is counted: a second spot (a dividing MIC)
+is not guessed at, you set the count in the review. On the lab's 40x
+images it picked the MIC on all 30 MACs looked at. EBs can lie over a MAC: such an EB is flagged
+(`over MAC` in `marks_cells.csv`, `ebs_over_mac` per cell), never left out, and a spot at an EB mark is
+not counted as a MIC. The counts are estimates: check and correct them in the review.
+
+## Review EBs and cells by hand
+
+**Review EBs and cells…** (Groups box) opens a window for checking FIJIDTAcc's EBs and the cells,
+saved with your name and the time. FIJIDTAcc's tables are never changed: the reviews sit beside them.
+
+- **EBs**, one row each: the measured slice with FIJIDTAcc's outline (dotted square = its box), the
+  slices it searched (the 9 µm `z_search_um`; the measured one framed, your mark's slice labelled), and
+  the MIC channel (ch3) at the same spot with the outline and its ratio. Three separate reviews:
+  **Quality** G / B (keys G, B; moves on to the next EB), **MIC check** MIC / not MIC (keys M, N) and
+  **Selection** OK (key O) or **Fix…**: a new threshold (FIJIDTAcc's rules, recomputed live) or draw the
+  outline in the viewer. A fixed selection keeps its own area and mean. *hide FIJIDTAcc's call* judges blind.
+- **Cells**, one row each: the outline, MAC, MIC and EB marks on DAPI and DIC (and any other channel
+  you tick). EBs over a MAC are named in the row (flagged, not left out). Keep or exclude the cell, **Fix in viewer** / **Save fixed outline**, and
+  correct the MAC and MIC counts.
+- **Channels shown** (top of the window): tick the channels to show beside DAPI and pick each one's
+  colour (DIC and the MIC channel by default). EB rows show them at the measured slice; cell rows show
+  DIC's sharpest slice and the max projection of fluorescence channels. Each tab has a colour key:
+  yellow circle = MIC, yellow dashed = MAC, red cross = mitotic MIC (flagged by the MIC check, or you
+  said MIC), blue cross = EB.
+- **One image per page.** Each page starts with the image's name, group and an **overview**: the whole
+  image zoomed out with every EB numbered and coloured by its call (G green, B red, S yellow), the cells
+  (numbered), MACs and MICs, and the counts (EBs G / B, cells counted, good EBs per cell).
+- **Markers…** changes the colour, shape (circle, cross, x, square, diamond, dot; line or dashed for
+  outlines), size and line width of every marker; the keys follow, and the choice is saved.
+- **Make sample…** draws a random review sample (300 EBs by default) spread evenly over the groups the
+  images are in (strain / replicate), at most 10 per image, with a saved seed. Reviewing a fair sample
+  gives an answer key for tuning and an error rate to report, without reviewing every EB.
+- **Export answer key (ebmn tune)** writes `review/labels.csv` for `ebmn tune fijidtacc --labels`.
+  **Save reviewed tables** writes `results/reviewed_results.csv` (every EB with `Reviewed Quality`,
+  `Final Area`, `reviewed`) and `results/reviewed_cells.csv` (cells with the final counts and good EBs
+  by the reviewed calls). The status line says how often FIJIDTAcc agreed with you (and Cohen's kappa).
+- Every change goes into `review/audit_log.csv` (time, reviewer, what, old → new), so a paper can say
+  how many calls were changed by hand.
+- **A missed EB** (a spot with no blue cross): **Add missed EB here…** on its cell (or **Add missed EB…**
+  above the image) opens the viewer with the marks layer in add mode; click the EB, then **Measure added
+  EBs**. The image is measured again with the new marks last, so every earlier mark keeps its number and
+  its review; the new EBs are logged as "added in review" and counted in their cells.
+
+Command line: `ebmn review sample|labels|tables|summary -w "<output folder>"`.
+
+## Statistics: mixed model, cells as random effect
+
+The Mann-Whitney p in *Compare groups* treats every EB as independent and tests each strain on its
+own. Neither holds: EBs from one cell are alike, and testing many strains against one control inflates
+false positives. **Run mixed model** (in *Compare groups*, under the table) fits what a reviewer
+asked for:
+
+- **EB measure** (the chosen one: area, mean intensity, ...): a Gamma GLMM with log link,
+  `measure ~ strain + (1 | cell)` (R: glmmTMB), then **Dunnett's test** of every ticked group against
+  the reference (first) group (R: emmeans `trt.vs.ctrl`). Results are ratios of means
+  (KO / control) with 95% confidence intervals and Dunnett-adjusted p-values.
+- **Random effects:** *cell* (as suggested), *image and cell*, *imaging date and cell*, or
+  *imaging date, image and cell*
+  (date = the 8 digits at the start of the file name). The report also fits the other choices and a
+  lognormal model and shows whether the conclusions hold under each.
+- **EBs per cell** (cells with none count too): a negative binomial (or Poisson, by AIC) GLMM with the
+  image (and the date, when a date choice is picked) as random effects, Dunnett against the reference.
+- **Checks:** simulated quantile residuals (uniformity, dispersion, outliers; the DHARMa idea),
+  normality of the cell effects and convergence, as a table and `diagnostics.png` (opened after
+  the run).
+
+It needs cells outlined in the images (see [Cells](#cells-ebs-per-cell)): each EB's cell is looked up
+at its mark. EBs in no cell are left out and counted in the report. Everything goes to
+`results/mixed_model/<measure>_<data>/`: `report.md` (results, checks, other models and a methods
+paragraph for a paper), `summary.csv`, `dunnett.csv`, `group_means.csv`, `model_comparison.csv`,
+`dunnett_all_models.csv`, `diagnostics.csv/.png`, `cells_dunnett.csv`, and the input tables
+`ebs.csv` / `cells.csv` (rerun by hand with `Rscript ebmn/mixed_model.R <that folder>`).
+
+**Older results** (a FIJIDTAcc table or an Excel summary with notes above the table): the header row
+with *Label, Mark, Quality* is found wherever it is, the strain is read from each Label (2nd part of
+the name, `--group-pattern` to change it), and the cell comes from a *Cell* column, or from a
+workspace whose images have cells outlined (matched by name, with or without `_marked`):
+
+```
+ebmn stats "<output folder>"                                     # ticked groups, reference = control
+ebmn stats "<output folder>" --groups SB210 N2KO Twi8KO --random batch_cell
+ebmn stats old_results.xlsx --control SB210 -w "<output folder>"   # cells from the workspace
+ebmn stats old_results.xlsx --control SB210                       # the sheet has a Cell column
+```
+
+**All stats + animation** (next to *Run mixed model*, or **Statistics…** in the review window) runs
+the mixed model plus a Welch t-test and Mann-Whitney U against the reference (per EB, per cell mean and
+EBs per cell; Holm-corrected), on the *reviewed* calls (your G/B, fixed areas, cells kept or excluded;
+the mixed model uses them too, `--not-reviewed` to skip). It plays an animation: every Good EB starts in
+a bin per strain, drops to its value, and the median, box and p-values appear. Everything goes to
+`results/stats/<measure>_raw/` (`report.md`, `classic_tests.csv`, the GIFs, and `graphs/`: strip plots
+and per-strain histograms as 300 dpi PNG + SVG; **Save graphs…** copies them anywhere). What every mark and test
+means: [docs/METHODS.md](docs/METHODS.md).
+
+```
+ebmn stats "<output folder>" --classic                           # mixed model + t-test + MWU + animation
+```
 
 ## Train the CNN
 
@@ -209,7 +316,9 @@ group and click **Add selected images**. **Compare groups…** opens a separate 
   EBs measured, % good, EBs per image, and n / mean / SD / SEM / median of the chosen measure
   (area, mean intensity, integrated density or circularity) for good or all EBs, raw or
   deconvolved, plus a two-sided Mann-Whitney U p-value against the reference group (WT when
-  there is one; **Make selected group the reference** to change it);
+  there is one; **Make selected group the reference** to change it). That p pools EBs and is not
+  corrected for many strains: for a paper use **Run mixed model** (see
+  [Statistics](#statistics-mixed-model-cells-as-random-effect));
 - **Export CSV** writes that table and a second one with every EB and its group, ready for other
   statistics (e.g. per-image means or the MannWhitU-Wilcoxon scripts).
 
@@ -371,11 +480,16 @@ ebmn_output/
     results.csv                FIJIDTAcc table
     fijidtacc/                 everything FIJIDTAcc wrote, plus its log
     cells.tif, cells.csv       cell outlines (label image) and one row per cell: EBs marked / good
-    marks_cells.csv            every mark with its cell and distance to the cell's edge
+    marks_cells.csv            every mark with its cell, distance to the cell's edge, over a MAC or not
+    nuclei.csv                 every macronucleus and micronucleus found
+    review_selections.npz      EB outlines you redrew in the review
+  review/                      your reviews: ebs.csv, cells.csv, audit_log.csv, sample.csv, labels.csv
   results/all_results.csv      all FIJIDTAcc rows with an image_id column (for stats)
   results/summary.csv          per image: measured, good/bad/saturated, mean area and intensity
   results/all_cells.csv        every image's cells (EBs per cell, cells with none)
+  results/reviewed_*.csv       results and cells with your review (Save reviewed tables)
   results/compare_*.csv        group comparisons you exported
+  results/mixed_model/         mixed-model reports (report.md, Dunnett tables, diagnostics.png)
   results/fijidtacc_runs/      FIJIDTAcc's logs (and EB images, if kept) from batch measuring
   training/training_set.csv    what "Add to training set" collected
   models/ebmn_cnn_<date>.pth   CNNs trained here, each with a .json card (images, epochs, checks)
@@ -423,6 +537,7 @@ are included: they are small and may hold your fixes).
 | "Pixel size is unknown" | Click *set* next to Pixel size under *Image info* |
 | "Set the Fiji launcher first" | Pick the Fiji launcher under Settings, or set **Measure with** to *Python* |
 | "FIJIDTAcc wrote no table" | Check that Fiji opens on its own and the DAPI channel is right; the message includes Fiji's output |
+| "R was not found" / "missing the packages" | `conda install -c conda-forge r-base r-glmmtmb r-emmeans`, or set `stats: rscript:` in the config |
 | "Set the objective NA" | Set *Objective NA* under *Image info*, or pick a Bead PSF |
 | CNN finds nothing | The original notebook weights miss EBs on 12-bit images; review a few images by hand and train your own |
 | Slow network drive with hundreds of stacks | One-time fast copy: `ebmn to-zarr "<data>" "<new folder>"` |
@@ -439,6 +554,10 @@ ebmn detect "<folder>" -o points.csv --workspace "<folder>/ebmn_output"   # CNN 
 ebmn measure "<premarked folder>" out/                         # FIJIDTAcc (Python engine)
 ebmn measure "<premarked folder>" out/ --engine fiji --fiji "<Fiji launcher>"  # the macro in Fiji
 ebmn cells "<data folder>" -w "<output folder>"                # outline cells, EBs per cell
+ebmn review sample -w "<output folder>" -n 300                # random review sample over groups
+ebmn review labels -w "<output folder>"                        # answer key for ebmn tune --labels
+ebmn stats "<output folder>"                                   # mixed model, Dunnett vs reference (needs R)
+ebmn stats old_results.xlsx --control SB210 -w "<output folder>"   # same for an older results table
 ebmn train "<output folder>/training/training_set.csv" -o my_cnn.pth
 ebmn tune fijidtacc --tables results/*.csv --images data/ -o tune_out   # settings vs your G/B calls
 ebmn package "<output folder>"                                 # zip, no raw images or .pth
@@ -465,6 +584,7 @@ Settings on the command line: `-c tetrahymena_eb_40x` (a preset) or `-c mn/63x/c
 | `ebmn/stack.py` | DAPI-only and lazy reading of TIFF / OME-Zarr stacks, `ebmn to-zarr` |
 | `ebmn/psf.py` | calculated or bead-measured PSF, Richardson-Lucy deconvolution |
 | `ebmn/workspace.py`, `ebmn/groups.py` | output folder layout, manifest, results, groups and comparisons |
+| `ebmn/mixed.py`, `ebmn/mixed_model.R` | mixed model (Gamma GLMM, cell random effect, Dunnett), old results tables |
 | `ebmn/ui/` | napari panel, Compare window, help texts and explainer animations |
 | `configs/` | body types, objectives, microscopes; sizes in microns |
 | `scripts/make_explainers.py` | regenerates the explainer GIFs |
