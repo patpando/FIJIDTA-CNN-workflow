@@ -4,7 +4,8 @@
 #
 # <folder>/ebs.csv   one row per EB: group, image_id, cell_id, value (and batch, if used)
 # <folder>/cells.csv optional, one row per cell: group, image_id, EBs (and batch)
-# settings.txt       key=value lines: control, random (cell | image_cell | batch_image_cell),
+# settings.txt       key=value lines: control, random (cell | image_cell | batch_cell |
+#                    batch_image_cell),
 #                    nsim, seed
 #
 # EB measure: Gamma GLMM with log link, value ~ group + random effects (glmmTMB), then Dunnett
@@ -41,8 +42,9 @@ if (has_batch) df$batch <- factor(df$batch)
 
 re_terms <- list(cell = "(1 | cell_id)",
                  image_cell = "(1 | image_id) + (1 | cell_id)",
+                 batch_cell = "(1 | batch) + (1 | cell_id)",
                  batch_image_cell = "(1 | batch) + (1 | image_id) + (1 | cell_id)")
-if (!has_batch) re_terms$batch_image_cell <- NULL
+if (!has_batch) re_terms$batch_cell <- re_terms$batch_image_cell <- NULL
 if (!random %in% names(re_terms)) random <- "cell"
 
 fit <- function(re, family = Gamma(link = "log"))
@@ -135,7 +137,7 @@ if (file.exists(file.path(dir, "cells.csv"))) {
   cc$group <- relevel(factor(cc$group), ref = control)
   cc$image_id <- factor(cc$image_id)
   re_c <- "(1 | image_id)"
-  if ("batch" %in% names(cc) && length(unique(cc$batch)) > 1 && random == "batch_image_cell")
+  if ("batch" %in% names(cc) && length(unique(cc$batch)) > 1 && startsWith(random, "batch"))
     re_c <- "(1 | batch) + (1 | image_id)"
   f <- as.formula(paste("EBs ~ group +", re_c))
   mc <- suppressWarnings(glmmTMB(f, family = nbinom2, data = cc))

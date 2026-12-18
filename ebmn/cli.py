@@ -53,8 +53,8 @@ def main(argv: list[str] | None = None) -> int:
     st.add_argument("--groups", nargs="+", help="workspace groups to compare (default: the ticked ones)")
     st.add_argument("--measure", default="Area", help="FIJIDTAcc column (Area, Mean, circularity, ...)")
     st.add_argument("--all-ebs", action="store_true", help="use every measured EB, not only those rated G")
-    st.add_argument("--random", choices=["cell", "image_cell", "batch_image_cell"], default="cell",
-                    help="random effects: cell (default), image + cell, or imaging date + image + cell")
+    st.add_argument("--random", choices=["cell", "image_cell", "batch_cell", "batch_image_cell"], default="cell",
+                    help="random effects: cell (default), image + cell, imaging date + cell, or imaging date + image + cell")
     st.add_argument("--data", default="raw", choices=["raw", "deconvolved"])
     st.add_argument("-w", "--workspace", help="table: workspace whose images have cells outlined (finds each EB's cell)")
     st.add_argument("--cell-column", help="table: column with the cell number (default: one named Cell)")

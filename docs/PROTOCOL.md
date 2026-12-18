@@ -216,7 +216,7 @@ the groups with the control first (**Make selected group the reference**), pick 
 the control by Dunnett's test (R: glmmTMB and emmeans, step 7 of Part A). The small table shows each
 strain's ratio to the control with its 95% CI and Dunnett p, and EBs per cell the same way; a window
 shows the model checks. `results/mixed_model/.../report.md` has everything, including a methods
-paragraph. Choose *imaging date, image and cell* to also allow for day-to-day differences. Older
+paragraph. Choose *imaging date and cell* (or *imaging date, image and cell*) when strains were imaged on different days. Older
 results in a spreadsheet: `ebmn stats old.xlsx --control SB210 -w "<output folder>"`.
 
 ![Compare groups: groups made from the file names, mean EB area per strain and p against WT](images/08_compare_groups.png)

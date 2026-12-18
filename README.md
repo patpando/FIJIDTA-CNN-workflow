@@ -195,11 +195,12 @@ asked for:
   `measure ~ strain + (1 | cell)` (R: glmmTMB), then **Dunnett's test** of every ticked group against
   the reference (first) group (R: emmeans `trt.vs.ctrl`). Results are ratios of means
   (KO / control) with 95% confidence intervals and Dunnett-adjusted p-values.
-- **Random effects:** *cell* (as suggested), *image and cell*, or *imaging date, image and cell*
+- **Random effects:** *cell* (as suggested), *image and cell*, *imaging date and cell*, or
+  *imaging date, image and cell*
   (date = the 8 digits at the start of the file name). The report also fits the other choices and a
   lognormal model and shows whether the conclusions hold under each.
 - **EBs per cell** (cells with none count too): a negative binomial (or Poisson, by AIC) GLMM with the
-  image as random effect, Dunnett against the reference.
+  image (and the date, when a date choice is picked) as random effects, Dunnett against the reference.
 - **Checks:** simulated quantile residuals (uniformity, dispersion, outliers; the DHARMa idea),
   normality of the cell effects and convergence, as a table and `diagnostics.png` (opened after
   the run).
@@ -218,7 +219,7 @@ workspace whose images have cells outlined (matched by name, with or without `_m
 
 ```
 ebmn stats "<output folder>"                                     # ticked groups, reference = control
-ebmn stats "<output folder>" --groups SB210 N2KO Twi8KO --random batch_image_cell
+ebmn stats "<output folder>" --groups SB210 N2KO Twi8KO --random batch_cell
 ebmn stats old_results.xlsx --control SB210 -w "<output folder>"   # cells from the workspace
 ebmn stats old_results.xlsx --control SB210                       # the sheet has a Cell column
 ```

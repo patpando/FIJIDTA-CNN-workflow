@@ -29,11 +29,13 @@ R_SCRIPT = Path(__file__).with_name("mixed_model.R")
 RANDOM = {
     "cell": "(1 | cell)",
     "image_cell": "(1 | image) + (1 | cell)",
+    "batch_cell": "(1 | date) + (1 | cell)",
     "batch_image_cell": "(1 | date) + (1 | image) + (1 | cell)",
 }
 RANDOM_LABELS = {
     "cell": "cell (as the reviewer suggested)",
     "image_cell": "image and cell",
+    "batch_cell": "imaging date and cell",
     "batch_image_cell": "imaging date, image and cell",
 }
 INSTALL_HELP = ('Install R (https://cran.r-project.org), then in R run: install.packages(c("glmmTMB", "emmeans")). '
@@ -262,7 +264,7 @@ def run(ebs: pd.DataFrame, control: str, folder: str | Path, cells: pd.DataFrame
         raise ValueError(f"control group {control!r} has no EBs with a cell (groups: {sorted(set(ebs['group']))})")
     if ebs["group"].nunique() < 2:
         raise ValueError("need at least two groups")
-    if random == "batch_image_cell" and ebs["batch"].replace("", np.nan).nunique() < 2:
+    if random.startswith("batch") and ebs["batch"].replace("", np.nan).nunique() < 2:
         raise ValueError("no imaging dates found in the image names (or only one): pick another random effect")
     rs = rscript or find_rscript(cfg)
     if not rs:
@@ -354,6 +356,7 @@ def report(res: MixedResult) -> str:
 def methods_text(res: MixedResult) -> str:
     re_words = {"cell": "cell as a random intercept",
                 "image_cell": "image and cell as random intercepts",
+                "batch_cell": "imaging date and cell as random intercepts",
                 "batch_image_cell": "imaging date, image and cell as random intercepts"}[res.random]
     t = (f"Because several EBs can come from the same cell, EB {res.measure.lower()} was analysed with a "
          f"generalized linear mixed model with a Gamma distribution and log link, with strain as a fixed effect "

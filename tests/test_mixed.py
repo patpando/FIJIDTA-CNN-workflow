@@ -108,7 +108,7 @@ def test_gamma_glmm_dunnett_and_checks(tmp_path):
     assert tab.loc["KObig", "ratio"] == pytest.approx(1.6, rel=0.25) and tab.loc["KObig", "p_dunnett"] < 0.01
     assert tab.loc["KOsame", "p_dunnett"] > 0.05
     assert res.diagnostics["ok"].astype(bool).all()
-    assert set(res.models["model"]) == {"cell", "image_cell", "batch_image_cell", "cell_lognormal"}
+    assert set(res.models["model"]) == {"cell", "image_cell", "batch_cell", "batch_image_cell", "cell_lognormal"}
     assert res.random_effects.loc[0, "sd_log_scale"] == pytest.approx(0.35, abs=0.15)
     assert res.diagnostics_png.exists() and "Dunnett" in res.report_md.read_text()
     assert "random intercept" in res.report_md.read_text()
