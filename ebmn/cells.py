@@ -75,6 +75,17 @@ CELL_COLUMNS = ["cell", "x", "y", "area_um2", "length_um", "width_um", "macronuc
 NUCLEI_COLUMNS = ["kind", "x", "y", "cell", "mac", "area_um2", "contrast", "counted", "note"]
 
 
+
+def _remove_small(mask: np.ndarray, max_size: int) -> np.ndarray:
+    """Drop objects of ``max_size`` pixels or fewer, on any scikit-image: 0.26 takes ``max_size`` (removes
+    <=), older versions only ``min_size`` (removes <), so it gets ``max_size + 1``."""
+    from skimage import morphology
+
+    try:
+        return morphology.remove_small_objects(mask, max_size=max_size)
+    except TypeError:
+        return morphology.remove_small_objects(mask, min_size=max_size + 1)
+
 def settings(cfg: dict | None = None) -> dict:
     """The cell settings with the defaults filled in, from a whole config (its ``cells`` section) or
     from a dict of cell settings."""
@@ -147,7 +158,7 @@ def _clean(fg: np.ndarray, pixel_um: float, min_um2: float) -> np.ndarray:
     r = max(int(2 / pixel_um), 1)  # opening with a 2 µm disk, done with distance maps (fast)
     fg = ndi.distance_transform_edt(~(ndi.distance_transform_edt(fg) > r)) <= r
     fg = ndi.binary_fill_holes(fg)
-    return morphology.remove_small_objects(fg, max_size=int(min_um2 / pixel_um**2))
+    return _remove_small(fg, int(min_um2 / pixel_um**2))
 
 
 def cell_mask(signal: np.ndarray, pixel_um: float, s: dict | None = None) -> np.ndarray:
@@ -171,7 +182,7 @@ def macronuclei(dapi: np.ndarray, pixel_um: float, s: dict | None = None) -> np.
 
     s = {**DEFAULTS, **(s or {})}
     m = ndi.gaussian_filter(projection(dapi, "max"), 1.0 / pixel_um)
-    return morphology.remove_small_objects(m > filters.threshold_otsu(m), max_size=int(s["mac_min_um2"] / pixel_um**2))
+    return _remove_small(m > filters.threshold_otsu(m), int(s["mac_min_um2"] / pixel_um**2))
 
 
 def _dog(plane: np.ndarray, pixel_um: float) -> np.ndarray:
