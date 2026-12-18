@@ -204,7 +204,24 @@ with the bucket (to merge two), or paint 0 to erase; a new number makes a new ce
 + count EBs**: each cell shows how many EBs it holds, also cells with none. Cells cut by the image edge,
 merged or oddly sized are flagged (⚑) and left out of the statistics. **Find cells in batch** does a
 whole folder (cells you already fixed are kept). *Compare groups* then shows EBs per cell and % of
-cells with an EB for each strain, and **Export CSV…** adds every cell with its group.
+cells with an EB for each strain, and **Export CSV…** adds every cell with its group. Each cell's
+macronuclei (MACs) and micronuclei (MICs) are counted as well; an EB lying over a MAC is flagged
+(not left out) so you can look at it in the review.
+
+**Review by hand:** click **Review EBs and cells…** (Groups box) and type your name as *Reviewer*.
+
+1. Click **Make sample…** (300 EBs, at most 10 per image): a random set spread evenly over your
+   strains and replicates. Or choose *this image* / *images selected in the list* to review those.
+2. **EBs tab.** Each row shows the measured slice with FIJIDTAcc's outline, the slices it searched
+   (9 µm), and channel 3 at the same spot. Press **G** or **B** for your quality call (it moves to the
+   next EB), **M** / **N** if the channel-3 signal is / is not a mitotic MIC, **O** if the outline is
+   right. If it is not, click **Fix…**: change the threshold and watch the outline, or **Draw it in
+   the viewer** with the brush, then use it. Tick *hide FIJIDTAcc's call* to judge blind.
+3. **Cells tab.** Keep or exclude each cell, fix its outline (**Fix in viewer**, paint, **Save fixed
+   outline**), and correct the MAC and MIC counts if the circles are wrong.
+4. **Export answer key (ebmn tune)** for tuning, and **Save reviewed tables** for statistics
+   (`results/reviewed_results.csv`, `results/reviewed_cells.csv`). Every click is saved at once with
+   your name and the time in `review/audit_log.csv`.
 
 ![Compare groups: groups made from the file names, mean EB area per strain and p against WT](images/08_compare_groups.png)
 
@@ -227,6 +244,8 @@ not from lab images.
    | --- | --- |
    | `results/summary.csv` | One row per image and data type (raw or deconvolved): EBs measured, good/bad/saturated, mean area and intensity of good EBs |
    | `results/all_results.csv` | Every FIJIDTAcc row from every image, for statistics |
+   | `results/reviewed_results.csv`, `reviewed_cells.csv` | The same with your review: final G/B, fixed areas, cells kept, MAC/MIC counts |
+   | `review/` | Your reviews, the review sample and the audit log (who changed what, when) |
    | `images/<image>/` | That image's marks (`marks.csv`), a Fiji ROI zip (`marks_rois.zip`), CNN suggestions, FIJIDTAcc tables and logs (`results_deconvolved.csv` too if you measured deconvolved data). Big files only if ticked in Saving: the deconvolved stack, and FIJIDTAcc's per-EB images (needed later for U-Net training) |
    | `manifest.csv` | Every image and its status |
    | `training/training_set.csv` | What was added to the training set |
@@ -243,7 +262,8 @@ not from lab images.
 To check whether the default FIJIDTAcc or CNN settings suit your images, or to choose your own,
 use `ebmn tune` (details in [TUNING.md](TUNING.md)). It locks 20% of your images away, tries many
 settings on the rest with 5-fold cross-validation, and reports the best and the defaults on the
-locked images. FIJIDTAcc is scored against your own Good/Bad calls (tables you corrected by hand),
+locked images. FIJIDTAcc is scored against your own Good/Bad calls (tables you corrected by hand, or the
+answer key from the review window: `--labels ebmn_output\review\labels.csv`),
 and the CNN against your marks. Measure with the result using `-c <tune folder>\best_config.yaml`.
 
 ## Python engine or Fiji: same results

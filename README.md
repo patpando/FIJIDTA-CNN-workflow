@@ -167,7 +167,8 @@ observation. The *Cells (EBs per cell)* box outlines the cells and counts the EB
    selected cell number, the bucket recolours a whole cell (e.g. to merge two), 0 erases, a new
    number makes a new cell. Each cell shows `cell: n EB`; ⚑ marks a flagged cell.
 3. **Save cells + count EBs** saves the outlines (`cells.tif`) and one row per cell (`cells.csv`):
-   size, macronuclei, EBs marked and, once measured, EBs FIJIDTAcc rated good. Saving marks or
+   size, macronuclei (MACs), micronuclei (MICs), EBs marked, EBs over a MAC and, once measured, EBs
+   FIJIDTAcc rated good. Saving marks or
    measuring again recounts them; the outlines stay. `marks_cells.csv` lists each mark with its cell
    and distance to the cell's edge (closer than 1.5 µm: `near cell edge`, check which cell it is in).
 
@@ -179,6 +180,40 @@ for images not measured yet), % of cells with an EB and a Mann-Whitney p against
 cells included, also those with no EB. **Export CSV** adds `compare_cells.csv`: every cell with its
 group and count. Settings (in µm) are under `cells:` in `configs/base.yaml`; command line:
 `ebmn cells "<data folder>" -w "<output folder>"`.
+
+**MACs and MICs.** Each cell's macronuclei (DAPI blobs over 30 µm²) and micronuclei are counted too
+(`nuclei.csv`, one row each). In DAPI the MIC is a small round spot on the MAC's edge, brighter than
+the MAC around it: it is found as the MAC's brightest spot (a difference of Gaussians), counted when it
+stands 1.35× above the MAC's own texture (a second one, a dividing MIC, at 1.8×). On the lab's 40x
+images it picked the MIC on all 30 MACs looked at. EBs can lie over a MAC: such an EB is flagged
+(`over MAC` in `marks_cells.csv`, `ebs_over_mac` per cell), never left out, and a spot at an EB mark is
+not counted as a MIC. The counts are estimates: check and correct them in the review.
+
+## Review EBs and cells by hand
+
+**Review EBs and cells…** (Groups box) opens a window for checking FIJIDTAcc's EBs and the cells,
+saved with your name and the time. FIJIDTAcc's tables are never changed: the reviews sit beside them.
+
+- **EBs**, one row each: the measured slice with FIJIDTAcc's outline (dotted square = its box), the
+  slices it searched (the 9 µm `z_search_um`; the measured one framed, your mark's slice labelled), and
+  the MIC channel (ch3) at the same spot with the outline and its ratio. Three separate reviews:
+  **Quality** G / B (keys G, B; moves on to the next EB), **MIC check** MIC / not MIC (keys M, N) and
+  **Selection** OK (key O) or **Fix…**: a new threshold (FIJIDTAcc's rules, recomputed live) or draw the
+  outline in the viewer. A fixed selection keeps its own area and mean. *hide FIJIDTAcc's call* judges blind.
+- **Cells**, one row each: the outline, MACs, MICs (yellow circles; grey = at an EB mark) and the EB
+  marks (red = over a MAC). Keep or exclude the cell, **Fix in viewer** / **Save fixed outline**, and
+  correct the MAC and MIC counts.
+- **Make sample…** draws a random review sample (300 EBs by default) spread evenly over the groups the
+  images are in (strain / replicate), at most 10 per image, with a saved seed. Reviewing a fair sample
+  gives an answer key for tuning and an error rate to report, without reviewing every EB.
+- **Export answer key (ebmn tune)** writes `review/labels.csv` for `ebmn tune fijidtacc --labels`.
+  **Save reviewed tables** writes `results/reviewed_results.csv` (every EB with `Reviewed Quality`,
+  `Final Area`, `reviewed`) and `results/reviewed_cells.csv` (cells with the final counts and good EBs
+  by the reviewed calls). The status line says how often FIJIDTAcc agreed with you (and Cohen's kappa).
+- Every change goes into `review/audit_log.csv` (time, reviewer, what, old → new), so a paper can say
+  how many calls were changed by hand.
+
+Command line: `ebmn review sample|labels|tables|summary -w "<output folder>"`.
 
 ## Train the CNN
 
@@ -371,10 +406,14 @@ ebmn_output/
     results.csv                FIJIDTAcc table
     fijidtacc/                 everything FIJIDTAcc wrote, plus its log
     cells.tif, cells.csv       cell outlines (label image) and one row per cell: EBs marked / good
-    marks_cells.csv            every mark with its cell and distance to the cell's edge
+    marks_cells.csv            every mark with its cell, distance to the cell's edge, over a MAC or not
+    nuclei.csv                 every macronucleus and micronucleus found
+    review_selections.npz      EB outlines you redrew in the review
+  review/                      your reviews: ebs.csv, cells.csv, audit_log.csv, sample.csv, labels.csv
   results/all_results.csv      all FIJIDTAcc rows with an image_id column (for stats)
   results/summary.csv          per image: measured, good/bad/saturated, mean area and intensity
   results/all_cells.csv        every image's cells (EBs per cell, cells with none)
+  results/reviewed_*.csv       results and cells with your review (Save reviewed tables)
   results/compare_*.csv        group comparisons you exported
   results/fijidtacc_runs/      FIJIDTAcc's logs (and EB images, if kept) from batch measuring
   training/training_set.csv    what "Add to training set" collected
@@ -439,6 +478,8 @@ ebmn detect "<folder>" -o points.csv --workspace "<folder>/ebmn_output"   # CNN 
 ebmn measure "<premarked folder>" out/                         # FIJIDTAcc (Python engine)
 ebmn measure "<premarked folder>" out/ --engine fiji --fiji "<Fiji launcher>"  # the macro in Fiji
 ebmn cells "<data folder>" -w "<output folder>"                # outline cells, EBs per cell
+ebmn review sample -w "<output folder>" -n 300                # random review sample over groups
+ebmn review labels -w "<output folder>"                        # answer key for ebmn tune --labels
 ebmn train "<output folder>/training/training_set.csv" -o my_cnn.pth
 ebmn tune fijidtacc --tables results/*.csv --images data/ -o tune_out   # settings vs your G/B calls
 ebmn package "<output folder>"                                 # zip, no raw images or .pth

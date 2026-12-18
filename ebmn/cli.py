@@ -1,4 +1,4 @@
-"""Command line entry point: ``ebmn detect`` / ``measure`` / ``cells`` / ``train`` / ``tune`` / ``ui`` / ``to-zarr`` / ``package``."""
+"""Command line entry point: ``ebmn detect`` / ``measure`` / ``cells`` / ``review`` / ``train`` / ``tune`` / ``ui`` / ``to-zarr`` / ``package``."""
 
 from __future__ import annotations
 
@@ -101,6 +101,17 @@ def main(argv: list[str] | None = None) -> int:
     tu.add_argument("--jobs", type=int, default=1, help="images measured in parallel")
     tu.add_argument("--no-test", action="store_true", help="only cross-validate; leave the test images unopened")
 
+    rv = sub.add_parser("review", help="hand review: make the review sample, export the answer key, summary")
+    rv.add_argument("action", choices=["sample", "labels", "tables", "summary"],
+                    help="sample: random EBs spread over groups; labels: answer key for 'ebmn tune --labels'; "
+                         "tables: results/reviewed_results.csv + reviewed_cells.csv; summary: what was reviewed")
+    rv.add_argument("-w", "--workspace", required=True)
+    rv.add_argument("-n", type=int, default=300, help="sample: EBs")
+    rv.add_argument("--max-per-image", type=int, default=10)
+    rv.add_argument("--seed", type=int, default=0)
+    rv.add_argument("-o", "--out", help="labels: where to write (default review/labels.csv)")
+    rv.add_argument("--group-level", type=int, help="labels: keep this many group levels (1 = strain)")
+
     v = sub.add_parser("convert", help="convert any known points/results CSV to ebmn-points v1")
     v.add_argument("src")
     v.add_argument("dst")
@@ -161,6 +172,22 @@ def main(argv: list[str] | None = None) -> int:
                   f"{sm['ebs_per_cell']:.2f} EBs per cell, {sm['pct_cells_with_eb']:.0f}% with an EB")
         print(rep.text("Outlined cells in"))
         print(f"Cells saved in {ws.root} (results/all_cells.csv)")
+    elif a.cmd == "review":
+        from . import review
+        from .workspace import Workspace
+
+        ws = Workspace(a.workspace)
+        if a.action == "sample":
+            s = review.make_sample(ws, a.n, a.seed, a.max_per_image)
+            print(f"{len(s)} EBs in review/sample.csv:")
+            print(s["stratum"].value_counts().sort_index().to_string())
+        elif a.action == "labels":
+            print(f"Answer key: {review.Review(ws).export_labels(a.out, a.group_level)}")
+        elif a.action == "tables":
+            r = review.Review(ws)
+            print(f"{len(r.reviewed_results())} EBs, {len(r.reviewed_cells())} cells in {ws.root / 'results'}")
+        else:
+            print(review.Review(ws).summary_text())
     elif a.cmd == "train":
         from .train import read_training_set, train
 

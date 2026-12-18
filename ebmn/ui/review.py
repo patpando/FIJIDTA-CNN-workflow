@@ -1,0 +1,802 @@
+"""The "Review" window: look at every EB and cell, and correct what the automatic steps got wrong.
+
+EBs tab, one row per EB: the measured slice with FIJIDTAcc's outline, the slices it searched (the
+``z_search_um`` range), and the MIC channel at the same spot. Three separate reviews per EB: quality
+(G / B), the MIC check (MIC / not MIC) and the selection (OK, or Fix: a new threshold or an outline drawn
+in the viewer). Keys: G, B, M (MIC), N (not MIC), O (selection OK), ↓ / ↑ to move.
+
+Cells tab, one row per cell: the cell's outline, its macronuclei (MAC) and micronuclei (yellow circles)
+and the EB marks (red when over a MAC). Reviews: keep / exclude the cell, its outline (OK, or fix it in
+the viewer), and the MAC and MIC counts.
+
+Every change is saved at once with the reviewer's name and the time (:mod:`ebmn.review`).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from qtpy.QtCore import Qt
+from qtpy.QtGui import QImage, QKeySequence, QPixmap
+from qtpy.QtWidgets import (
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
+    QLabel, QLineEdit, QPushButton, QScrollArea, QShortcut, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
+)
+
+from .. import stack
+from ..review import MIC, QUALITY, Review, make_sample
+
+EB_PAGE = 5
+CELL_PAGE = 6
+EDIT_LAYER = "EB selection (edit)"
+GOOD, BAD, ACCENT = "#5fd068", "#ff6b6b", "#6ab0ff"
+
+
+def to_pixmap(img) -> QPixmap:
+    a = np.ascontiguousarray(np.asarray(img.convert("RGB")))
+    h, w, _ = a.shape
+    return QPixmap.fromImage(QImage(a.data, w, h, 3 * w, QImage.Format_RGB888).copy())
+
+
+def _choice(row: QHBoxLayout, labels, colors=None):
+    """Checkable buttons, at most one checked; returns them."""
+    out = []
+    for i, t in enumerate(labels):
+        b = QPushButton(t)
+        b.setCheckable(True)
+        b.setMinimumWidth(52)
+        if colors:
+            b.setStyleSheet(f"QPushButton:checked {{ background-color: {colors[i]}; color: black; font-weight: bold; }}")
+        row.addWidget(b)
+        out.append(b)
+    return out
+
+
+def _set_checked(buttons, labels, value):
+    for b, t in zip(buttons, labels):
+        b.blockSignals(True)
+        b.setChecked(t == value)
+        b.blockSignals(False)
+
+
+class ImageData:
+    """What the pictures of one image need, read once: lazy DAPI and MIC channel, calibration, MIC ratios."""
+
+    def __init__(self, win, image_id: str, path: Path):
+        main = win.main
+        self.image_id, self.path = image_id, path
+        si = stack.stack_info(path)
+        cal = main._calibration(si, path)
+        self.pixel_um = cal["pixel_um"][0] or 1.0
+        self.z_um = cal["z_um"][0]
+        ch = main.channel.value()
+        self.dapi = stack.lazy_dapi(path, ch)
+        self.check_channel = win.check_channel(si.shape[1], ch)
+        self.check = stack.lazy_dapi(path, self.check_channel) if self.check_channel else None
+        f = main.ws.root / "images" / image_id / "channel_check.csv"
+        self.ratios = {}
+        if f.exists() and self.check_channel:
+            c = pd.read_csv(f)
+            col = f"Ch{self.check_channel} ratio"
+            if col in c and "Mark" in c:
+                self.ratios = dict(zip(c["Mark"].astype(int), c[col].astype(float)))
+        self._proj = None
+        self._mac = None
+
+    @property
+    def projection(self):
+        if self._proj is None:
+            from ..cells import projection
+
+            self._proj = projection(self.dapi, "max")
+        return self._proj
+
+    def mac(self, cfg):
+        if self._mac is None:
+            from ..cells import macronuclei, settings
+
+            self._mac = macronuclei(self.projection, self.pixel_um, settings(cfg))
+        return self._mac
+
+
+class EBRow(QFrame):
+    def __init__(self, win, row: pd.Series):
+        super().__init__()
+        self.win, self.row = win, row
+        self.setFrameShape(QFrame.StyledPanel)
+        lay = QHBoxLayout(self)
+        self.pic = QLabel()
+        lay.addWidget(self.pic)
+        side = QVBoxLayout()
+        self.title = QLabel()
+        self.title.setWordWrap(True)
+        self.title.setTextFormat(Qt.RichText)
+        side.addWidget(self.title)
+        r = QHBoxLayout()
+        r.addWidget(QLabel("Quality"))
+        self.q_btns = _choice(r, QUALITY, [GOOD, BAD])
+        for b, v in zip(self.q_btns, QUALITY):
+            b.clicked.connect(lambda _c=False, v=v: self.set("quality", v))
+        side.addLayout(r)
+        self.mic_row = QWidget()
+        r = QHBoxLayout(self.mic_row)
+        r.setContentsMargins(0, 0, 0, 0)
+        r.addWidget(QLabel("MIC check"))
+        self.m_btns = _choice(r, MIC, [BAD, GOOD])
+        for b, v in zip(self.m_btns, MIC):
+            b.clicked.connect(lambda _c=False, v=v: self.set("mic", v))
+        side.addWidget(self.mic_row)
+        r = QHBoxLayout()
+        r.addWidget(QLabel("Selection"))
+        self.s_ok = QPushButton("OK")
+        self.s_ok.setCheckable(True)
+        self.s_ok.setStyleSheet(f"QPushButton:checked {{ background-color: {GOOD}; color: black; font-weight: bold; }}")
+        self.s_ok.clicked.connect(lambda _c=False: self.set("selection", "ok"))
+        self.s_fix = QPushButton("Fix…")
+        self.s_fix.setCheckable(True)
+        self.s_fix.setStyleSheet(f"QPushButton:checked {{ background-color: {ACCENT}; color: black; font-weight: bold; }}")
+        self.s_fix.clicked.connect(lambda _c=False: self.win.fix_selection(self))
+        r.addWidget(self.s_ok)
+        r.addWidget(self.s_fix)
+        side.addLayout(r)
+        self.note = QLineEdit()
+        self.note.setPlaceholderText("note (optional)")
+        self.note.editingFinished.connect(lambda: self.set("note", self.note.text(), advance=False))
+        side.addWidget(self.note)
+        side.addStretch(1)
+        holder = QWidget()
+        holder.setLayout(side)
+        holder.setFixedWidth(300)
+        lay.addWidget(holder)
+        lay.addStretch(1)
+        self.refresh(draw=True)
+
+    @property
+    def key(self):
+        return str(self.row["image_id"]), int(self.row["Mark"]), str(self.row.get("data", "raw"))
+
+    def set(self, field, value, advance=True, **extra):
+        iid, mark, data = self.key
+        cur = self.win.review.eb(iid, mark, data).get(field, "")
+        if field in ("quality", "mic") and cur == value:
+            value = ""  # clicking the chosen one again clears it
+        self.win.review.set_eb(iid, mark, field, value, data=data, row=self.row, **extra)
+        self.refresh(draw=field == "selection")
+        self.win.rows_changed()
+        if advance and value and field == "quality":
+            self.win.move(1)
+
+    def refresh(self, draw: bool = False):
+        iid, mark, data = self.key
+        st = self.win.review.eb(iid, mark, data)
+        _set_checked(self.q_btns, QUALITY, st.get("quality", ""))
+        _set_checked(self.m_btns, MIC, st.get("mic", ""))
+        sel = st.get("selection", "")
+        self.s_ok.setChecked(sel == "ok")
+        self.s_fix.setChecked(sel in ("threshold", "redrawn"))
+        self.note.setText(str(st.get("note", "")))
+        r = self.row
+        mic = str(r.get("MIC check", "") or "")
+        self.mic_row.setVisible(bool(mic) and mic != "nan")
+        fq = r.get("FIJIDTAcc Quality")
+        fq = str(r["Quality"]) if fq is None or pd.isna(fq) or str(fq) in ("", "nan") else str(fq)
+        auto = "" if self.win.blind.isChecked() else (
+            f" · FIJIDTAcc: <b style='color:{GOOD if fq == 'G' else BAD}'>{fq}</b>")
+        mic_txt = f" · MIC check: <b style='color:{BAD}'>{mic}</b>" if mic.startswith("MIC") else ""
+        cell = r.get("cell")
+        where = (f" · cell {int(cell)}" if pd.notna(cell) and float(cell) > 0 else " · in no cell" if pd.notna(cell) else "")
+        over = str(r.get("over_mac", "")).lower() in ("true", "1")
+        over_txt = f" · <b style='color:#f0a030'>over a MAC</b>" if over else ""
+        fixed = ""
+        if sel in ("threshold", "redrawn"):
+            fixed = f"<br>Fixed ({sel}): {float(st['area_um2']):.2f} µm²" if st.get("area_um2", "") != "" else ""
+        self.title.setText(
+            f"<b>EB {mark}</b> · {iid}<br><span style='color:#aaa'>{r.get('stratum', '')}</span><br>"
+            f"Area {float(r['Area']):.2f} µm² · circ. {float(r.get('circularity', np.nan)):.2f}"
+            f"{auto}{mic_txt}{where}{over_txt}{fixed}")
+        if draw:
+            self.pic.setPixmap(to_pixmap(self.win.strip(self.row)))
+
+    def set_current(self, on: bool):
+        self.setStyleSheet(f"EBRow {{ border: 2px solid {ACCENT}; }}" if on else "")
+
+
+class SelectionDialog(QDialog):
+    """Fix one EB's selection: a new threshold (FIJIDTAcc's rules, recomputed live) or an outline drawn in
+    the viewer."""
+
+    def __init__(self, win, ebrow: EBRow):
+        super().__init__(win)
+        from ..review import reselect
+
+        self.win, self.ebrow = win, ebrow
+        self.row = ebrow.row
+        self.data = win.image_data(str(self.row["image_id"]))
+        self.setWindowTitle(f"Fix the selection of EB {int(self.row['Mark'])}")
+        lay = QVBoxLayout(self)
+        self.pic = QLabel()
+        lay.addWidget(self.pic)
+        form = QFormLayout()
+        self.thr = QDoubleSpinBox()
+        self.thr.setRange(0, 1e6)
+        self.thr.setDecimals(1)
+        thr0 = float(self.row.get("EB Threshold", np.nan))
+        self.thr.setValue(thr0 if np.isfinite(thr0) else 0)
+        self.thr.setSingleStep(max(abs(thr0) * 0.02, 1) if np.isfinite(thr0) else 10)
+        self.thr.valueChanged.connect(self.preview)
+        form.addRow(f"Threshold (FIJIDTAcc's: {thr0:.1f})", self.thr)
+        self.info = QLabel()
+        form.addRow(self.info)
+        lay.addLayout(form)
+        self._reselect = reselect
+        row = QHBoxLayout()
+        self.use_thr = QPushButton("Use this threshold")
+        self.use_thr.clicked.connect(self.use_threshold)
+        self.draw_btn = QPushButton("Draw it in the viewer…")
+        self.draw_btn.clicked.connect(self.draw)
+        self.use_drawn = QPushButton("Use the drawn outline")
+        self.use_drawn.setEnabled(False)
+        self.use_drawn.clicked.connect(self.use_drawing)
+        for b in (self.use_thr, self.draw_btn, self.use_drawn):
+            row.addWidget(b)
+        lay.addLayout(row)
+        bb = QDialogButtonBox(QDialogButtonBox.Cancel)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.mask = None
+        self.preview()
+
+    def preview(self, *_):
+        d = self.data
+        self.mask, area, mean, self.origin = self._reselect(d.dapi, self.row, d.pixel_um, self.thr.value(),
+                                                             self.win.cfg, d.z_um)
+        self.info.setText(f"Area {area:.2f} µm² (FIJIDTAcc {float(self.row['Area']):.2f}) · mean {mean:.1f}")
+        self.area, self.mean = area, mean
+        self.pic.setPixmap(to_pixmap(self.win.strip(self.row, mask=self.mask, checks=False)))
+
+    def use_threshold(self):
+        self.ebrow.set("selection", "threshold", advance=False, threshold=round(self.thr.value(), 2),
+                       area_um2=round(self.area, 4), mean=round(self.mean, 3))
+        self.accept()
+
+    def draw(self):
+        """Open the image in the viewer with the current outline as a labels layer to paint on."""
+        main = self.win.main
+        d = self.data
+        if main.path is None or Path(main.path).resolve() != Path(d.path).resolve():
+            main.load(d.path)
+        H, W = main.dapi.shape[1:]
+        lab = np.zeros((H, W), np.uint8)
+        x0, y0 = self.origin
+        n = self.mask.shape[0]
+        ys, xs = np.nonzero(self.mask)
+        ok = (ys + y0 >= 0) & (ys + y0 < H) & (xs + x0 >= 0) & (xs + x0 < W)
+        lab[ys[ok] + y0, xs[ok] + x0] = 1
+        if EDIT_LAYER in main.viewer.layers:
+            main.viewer.layers.remove(EDIT_LAYER)
+        layer = main.viewer.add_labels(lab, name=EDIT_LAYER, scale=main._scale()[1:], opacity=0.6)
+        layer.selected_label = 1
+        layer.brush_size = 2
+        layer.mode = "paint"
+        main.viewer.layers.selection.active = layer
+        z, py, px = main._scale()
+        main.viewer.dims.set_point(0, (int(self.row["Slice"]) - 1) * z)
+        main.viewer.camera.center = (main.viewer.camera.center[0], (y0 + n / 2) * py, (x0 + n / 2) * px)
+        main.viewer.camera.zoom = max(main.viewer.camera.zoom, 6.0)
+        self._box = (x0, y0, n)
+        self.use_drawn.setEnabled(True)
+        self.info.setText("Paint the EB in the viewer (brush = 1, eraser = 0), then 'Use the drawn outline'.")
+
+    def use_drawing(self):
+        from ..review import measure_mask
+
+        main = self.win.main
+        layer = main.viewer.layers[EDIT_LAYER] if EDIT_LAYER in main.viewer.layers else None
+        if layer is None:
+            return
+        x0, y0, n = self._box
+        full = np.asarray(layer.data) > 0
+        H, W = full.shape
+        ys = np.clip(np.arange(y0, y0 + n), 0, H - 1)
+        xs = np.clip(np.arange(x0, x0 + n), 0, W - 1)
+        mask = full[np.ix_(ys, xs)]
+        d = self.data
+        area, mean = measure_mask(d.dapi, self.row, mask, d.pixel_um, self.win.cfg, d.z_um)
+        iid, mark, data = self.ebrow.key
+        self.win.review.save_selection(iid, mark, mask, (x0, y0), int(self.row["Slice"]), data)
+        self.ebrow.set("selection", "redrawn", advance=False, threshold="", area_um2=round(area, 4), mean=round(mean, 3))
+        main.viewer.layers.remove(EDIT_LAYER)
+        self.accept()
+
+
+class CellRow(QFrame):
+    def __init__(self, win, row: pd.Series):
+        super().__init__()
+        self.win, self.row = win, row
+        self.setFrameShape(QFrame.StyledPanel)
+        lay = QHBoxLayout(self)
+        self.pic = QLabel()
+        lay.addWidget(self.pic)
+        side = QVBoxLayout()
+        self.title = QLabel()
+        self.title.setTextFormat(Qt.RichText)
+        self.title.setWordWrap(True)
+        side.addWidget(self.title)
+        r = QHBoxLayout()
+        r.addWidget(QLabel("Quality"))
+        self.k_btns = _choice(r, ("keep", "exclude"), [GOOD, BAD])
+        for b, v in zip(self.k_btns, ("keep", "exclude")):
+            b.clicked.connect(lambda _c=False, v=v: self.set("keep", v))
+        side.addLayout(r)
+        r = QHBoxLayout()
+        r.addWidget(QLabel("Outline"))
+        self.o_ok = QPushButton("OK")
+        self.o_ok.setCheckable(True)
+        self.o_ok.setStyleSheet(f"QPushButton:checked {{ background-color: {GOOD}; color: black; font-weight: bold; }}")
+        self.o_ok.clicked.connect(lambda _c=False: self.set("outline", "ok"))
+        self.o_fix = QPushButton("Fix in viewer")
+        self.o_fix.clicked.connect(lambda _c=False: self.win.fix_cell(self))
+        self.o_done = QPushButton("Save fixed outline")
+        self.o_done.setStyleSheet(f"QPushButton:checked {{ background-color: {ACCENT}; color: black; font-weight: bold; }}")
+        self.o_done.setCheckable(True)
+        self.o_done.clicked.connect(lambda _c=False: self.win.save_cell_fix(self))
+        for b in (self.o_ok, self.o_fix, self.o_done):
+            r.addWidget(b)
+        side.addLayout(r)
+        r = QHBoxLayout()
+        self.macs, self.mics = QSpinBox(), QSpinBox()
+        for lab, sp, field in (("MACs", self.macs, "macronuclei"), ("MICs", self.mics, "micronuclei")):
+            sp.setRange(0, 20)
+            sp.setKeyboardTracking(False)
+            sp.valueChanged.connect(lambda v, f=field: self.set(f, v))
+            r.addWidget(QLabel(lab))
+            r.addWidget(sp)
+        side.addLayout(r)
+        self.note = QLineEdit()
+        self.note.setPlaceholderText("note (optional)")
+        self.note.editingFinished.connect(lambda: self.set("note", self.note.text()))
+        side.addWidget(self.note)
+        side.addStretch(1)
+        holder = QWidget()
+        holder.setLayout(side)
+        holder.setFixedWidth(420)
+        lay.addWidget(holder)
+        lay.addStretch(1)
+        self.refresh(draw=True)
+
+    @property
+    def key(self):
+        return str(self.row["image_id"]), int(self.row["cell"])
+
+    def set(self, field, value):
+        iid, cell = self.key
+        cur = self.win.review.cell(iid, cell).get(field, "")
+        if field == "keep" and cur == value:
+            value = ""
+        if field in ("macronuclei", "micronuclei"):
+            auto = self.row.get(field)
+            if pd.notna(auto) and int(value) == int(float(auto)) and cur == "":
+                return  # unchanged from the automatic count
+        self.win.review.set_cell(iid, cell, field, value)
+        self.refresh()
+        self.win.rows_changed()
+
+    def refresh(self, draw: bool = False):
+        iid, cell = self.key
+        st = self.win.review.cell(iid, cell)
+        _set_checked(self.k_btns, ("keep", "exclude"), st.get("keep", ""))
+        self.o_ok.setChecked(st.get("outline", "") == "ok")
+        self.o_done.setChecked(st.get("outline", "") == "fixed")
+        r = self.row
+        for sp, field in ((self.macs, "macronuclei"), (self.mics, "micronuclei")):
+            v = st.get(field, "")
+            v = v if v != "" else r.get(field)
+            sp.blockSignals(True)
+            sp.setValue(int(float(v)) if pd.notna(v) and str(v) != "" else 0)
+            sp.blockSignals(False)
+        self.note.setText(str(st.get("note", "")))
+        flag = str(r.get("flag", "") or "")
+        flag = "" if flag == "nan" else flag
+        good = r.get("ebs_good")
+        self.title.setText(
+            f"<b>Cell {cell}</b> · {iid}<br>{float(r['area_um2']):.0f} µm² · EBs marked {int(r['ebs_marked'])}"
+            + (f", good {int(good)}" if pd.notna(good) else "")
+            + (f" · over a MAC: {int(r['ebs_over_mac'])}" if pd.notna(r.get("ebs_over_mac")) and int(r["ebs_over_mac"]) else "")
+            + (f"<br><b style='color:#f0a030'>⚑ {flag}</b>" if flag else "")
+            + f"<br><span style='color:#aaa'>found: {r.get('macronuclei', '–')} MAC, {r.get('micronuclei', '–')} MIC</span>")
+        if draw:
+            self.pic.setPixmap(to_pixmap(self.win.cell_picture(self.row)))
+
+
+class ReviewWindow(QWidget):
+    def __init__(self, main):
+        super().__init__()
+        self.main = main
+        self.review = Review(main.ws)
+        self.setWindowTitle("Review EBs and cells")
+        self.resize(1320, 900)
+        self._data: dict[str, ImageData] = {}
+        self.queue = pd.DataFrame()
+        self.cells = pd.DataFrame()
+        self.page = 0
+        self.cell_page = 0
+        self.current = 0
+        self.rows: list[EBRow] = []
+        try:
+            from napari.qt import get_stylesheet
+
+            self.setStyleSheet(get_stylesheet(str(main.viewer.theme)))
+        except Exception:  # noqa: BLE001 - only cosmetic
+            pass
+
+        lay = QVBoxLayout(self)
+        top = QHBoxLayout()
+        top.addWidget(QLabel("Reviewer"))
+        self.reviewer = QLineEdit(self.review.reviewer)
+        self.reviewer.setMaximumWidth(160)
+        self.reviewer.setToolTip("Saved with every change, so the audit log says who decided what.")
+        self.reviewer.editingFinished.connect(self._reviewer_changed)
+        top.addWidget(self.reviewer)
+        top.addWidget(QLabel("Review"))
+        self.scope = QComboBox()
+        self.scope.addItem("the review sample", "sample")
+        self.scope.addItem("this image", "image")
+        self.scope.addItem("images selected in the list", "selected")
+        self.scope.currentIndexChanged.connect(lambda _i: self.reload())
+        top.addWidget(self.scope)
+        b = QPushButton("Make sample…")
+        b.setToolTip("A random set of measured EBs spread evenly over the groups (strain, replicate).")
+        b.clicked.connect(lambda _c=False: self.make_sample_dialog())
+        top.addWidget(b)
+        self.only_open = QCheckBox("only not reviewed")
+        self.only_open.toggled.connect(lambda _on: self.reload())
+        top.addWidget(self.only_open)
+        self.blind = QCheckBox("hide FIJIDTAcc's call")
+        self.blind.setToolTip("Judge each EB without seeing what FIJIDTAcc said.")
+        self.blind.toggled.connect(lambda _on: [r.refresh() for r in self.rows])
+        top.addWidget(self.blind)
+        top.addStretch(1)
+        b = QPushButton("Export answer key (ebmn tune)…")
+        b.clicked.connect(lambda _c=False: self.export_labels())
+        top.addWidget(b)
+        b = QPushButton("Save reviewed tables")
+        b.setToolTip("results/reviewed_results.csv (every EB with its final call and area) and "
+                     "results/reviewed_cells.csv (cells with final counts, EBs good by the reviewed calls).")
+        b.clicked.connect(lambda _c=False: self.save_tables())
+        top.addWidget(b)
+        lay.addLayout(top)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        lay.addWidget(self.status)
+
+        self.tabs = QTabWidget()
+        lay.addWidget(self.tabs, 1)
+        # EBs
+        w = QWidget()
+        wl = QVBoxLayout(w)
+        pager = QHBoxLayout()
+        for text, slot in (("◀ Previous", lambda: self.turn(-1)), ("Next ▶", lambda: self.turn(1)),
+                           ("Next not reviewed", lambda: self.next_open())):
+            b = QPushButton(text)
+            b.clicked.connect(lambda _c=False, s=slot: s())
+            pager.addWidget(b)
+        self.page_label = QLabel()
+        pager.addWidget(self.page_label)
+        pager.addStretch(1)
+        pager.addWidget(QLabel("Keys: G / B quality · M / N MIC or not · O selection OK · ↑ ↓ move"))
+        wl.addLayout(pager)
+        self.eb_area = QScrollArea()
+        self.eb_area.setWidgetResizable(True)
+        wl.addWidget(self.eb_area, 1)
+        self.tabs.addTab(w, "EBs")
+        # cells
+        w = QWidget()
+        wl = QVBoxLayout(w)
+        pager = QHBoxLayout()
+        for text, d in (("◀ Previous", -1), ("Next ▶", 1)):
+            b = QPushButton(text)
+            b.clicked.connect(lambda _c=False, d=d: self.turn_cells(d))
+            pager.addWidget(b)
+        self.cell_label = QLabel()
+        pager.addWidget(self.cell_label)
+        pager.addStretch(1)
+        wl.addLayout(pager)
+        self.cell_area = QScrollArea()
+        self.cell_area.setWidgetResizable(True)
+        wl.addWidget(self.cell_area, 1)
+        self.tabs.addTab(w, "Cells")
+        self.tabs.currentChanged.connect(lambda i: self.show_cells() if i == 1 else None)
+
+        for key, fn in (("G", lambda: self._key("quality", "G")), ("B", lambda: self._key("quality", "B")),
+                        ("M", lambda: self._key("mic", "MIC")), ("N", lambda: self._key("mic", "not MIC")),
+                        ("O", lambda: self._key("selection", "ok")), ("Down", lambda: self.move(1)),
+                        ("Up", lambda: self.move(-1))):
+            sc = QShortcut(QKeySequence(key), self)
+            sc.setContext(Qt.WindowShortcut)
+            sc.activated.connect(fn)
+        self.reload()
+
+    # -------------------------------------------------------------- settings and data
+    @property
+    def cfg(self) -> dict:
+        return self.main._explain_cfg()
+
+    def check_channel(self, n_channels: int, dapi: int) -> int | None:
+        mic = self.main.mic_settings()
+        c = mic[0] if mic else self.main.default_check_channel()
+        return c if c and c != dapi and c <= n_channels else None
+
+    def image_data(self, image_id: str) -> ImageData:
+        if image_id not in self._data:
+            if len(self._data) > 4:
+                self._data.pop(next(iter(self._data)))
+            path = self.review.image_path(image_id)
+            if path is None:
+                raise FileNotFoundError(f"{image_id} is not in this workspace's manifest")
+            self._data[image_id] = ImageData(self, image_id, path)
+        return self._data[image_id]
+
+    def strip(self, row: pd.Series, mask=None, checks: bool = True):
+        from ..review_pictures import eb_strip
+
+        d = self.image_data(str(row["image_id"]))
+        iid, mark, data = str(row["image_id"]), int(row["Mark"]), str(row.get("data", "raw"))
+        st = self.review.eb(iid, mark, data) if mask is None else {}
+        if st.get("selection") == "redrawn":
+            got = self.review.load_selection(iid, mark, data)
+            mask = got[0] if got else None
+        elif st.get("selection") == "threshold" and st.get("threshold", "") != "":
+            from ..review import reselect
+
+            thr = float(st["threshold"])
+            mask = reselect(d.dapi, row, d.pixel_um, thr, self.cfg, d.z_um)[0]
+        return eb_strip(d.dapi, row, d.pixel_um, self.cfg, d.z_um,
+                        d.check if checks else None, d.check_channel, d.ratios.get(mark), mask=mask)
+
+    def _reviewer_changed(self):
+        self.review.reviewer = self.reviewer.text()
+
+    def scope_ids(self) -> list[str] | str:
+        s = self.scope.currentData()
+        if s == "sample":
+            return "sample"
+        if s == "image":
+            return [self.main.ws.image_id(self.main.path)] if self.main.path is not None else []
+        return self.main.selected_image_ids()
+
+    def reload(self):
+        self.review = Review(self.main.ws, self.reviewer.text() if hasattr(self, "reviewer") else None)
+        scope = self.scope_ids()
+        if scope == "sample" and self.review.sample().empty:
+            self.queue = pd.DataFrame()
+            self.status.setText("No review sample yet: click 'Make sample…', or review this image or the selected images.")
+            self._fill_rows()
+            return
+        self.queue = self.review.queue(scope)
+        if self.only_open.isChecked() and len(self.queue):
+            self.queue = self.queue[~self.queue["Quality review"].isin(QUALITY)].reset_index(drop=True)
+        self.page = 0
+        self.current = 0
+        self._fill_rows()
+        self.rows_changed()
+        if self.tabs.currentIndex() == 1:
+            self.show_cells()
+
+    # -------------------------------------------------------------- EBs
+    def _fill_rows(self):
+        box = QWidget()
+        bl = QVBoxLayout(box)
+        self.rows = []
+        n = len(self.queue)
+        lo, hi = self.page * EB_PAGE, min((self.page + 1) * EB_PAGE, n)
+        for i in range(lo, hi):
+            try:
+                r = EBRow(self, self.queue.iloc[i])
+            except Exception as e:  # noqa: BLE001 - an unreadable image should not stop the review
+                r = QLabel(f"EB {self.queue.iloc[i].get('Mark')} of {self.queue.iloc[i].get('image_id')}: {e}")
+            bl.addWidget(r)
+            if isinstance(r, EBRow):
+                self.rows.append(r)
+        bl.addStretch(1)
+        self.eb_area.setWidget(box)
+        self.page_label.setText(f"EBs {lo + 1}-{hi} of {n}" if n else "No EBs to review here.")
+        self.current = min(self.current, max(len(self.rows) - 1, 0))
+        for k, r in enumerate(self.rows):
+            r.set_current(k == self.current)
+
+    def turn(self, d: int):
+        pages = max(int(np.ceil(len(self.queue) / EB_PAGE)), 1)
+        new = min(max(self.page + d, 0), pages - 1)
+        if new != self.page:
+            self.page = new
+            self.current = 0 if d > 0 else EB_PAGE - 1
+            self._fill_rows()
+
+    def move(self, d: int):
+        if not self.rows:
+            return
+        k = self.current + d
+        if k >= len(self.rows):
+            return self.turn(1)
+        if k < 0:
+            return self.turn(-1)
+        self.rows[self.current].set_current(False)
+        self.current = k
+        self.rows[k].set_current(True)
+        self.eb_area.ensureWidgetVisible(self.rows[k])
+
+    def next_open(self):
+        rev = Review(self.main.ws).with_reviews(self.queue) if len(self.queue) else self.queue
+        start = self.page * EB_PAGE + self.current + 1
+        open_ = [i for i in range(len(rev)) if i >= start and rev.iloc[i]["Quality review"] not in QUALITY]
+        if not open_:
+            return self.status.setText("Every EB from here on has a quality review.")
+        self.page, self.current = divmod(open_[0], EB_PAGE)
+        self._fill_rows()
+
+    def _key(self, field, value):
+        if self.tabs.currentIndex() != 0 or not self.rows:
+            return
+        row = self.rows[self.current]
+        if field == "mic" and not row.mic_row.isVisible():
+            return
+        row.set(field, value)
+
+    def fix_selection(self, row: EBRow):
+        row.refresh()
+        dlg = SelectionDialog(self, row)
+        dlg.setModal(False)
+        dlg.show()
+        self._dialog = dlg
+        return dlg
+
+    def rows_changed(self):
+        self.status.setText(self.review.summary_text())
+
+    # -------------------------------------------------------------- cells
+    def cell_image_ids(self) -> list[str]:
+        scope = self.scope_ids()
+        if scope == "sample":
+            return list(dict.fromkeys(self.review.sample()["image_id"].astype(str)))
+        return list(scope)
+
+    def _ensure_nuclei(self, image_id: str):
+        """Images whose cells were saved before MACs and MICs were counted: count them now."""
+        f = self.main.ws.root / "images" / image_id / "nuclei.csv"
+        cf = f.with_name("cells.tif")
+        if f.exists() or not cf.exists():
+            return
+        import tifffile
+
+        d = self.image_data(image_id)
+        self.main.ws.save_cells(d.path, tifffile.imread(cf), d.pixel_um, None, d.projection, self.main._cells_cfg())
+
+    def show_cells(self):
+        ids = self.cell_image_ids()
+        for iid in ids:
+            try:
+                self._ensure_nuclei(iid)
+            except Exception:  # noqa: BLE001
+                pass
+        self.cells = self.review.cells_queue(ids)
+        self._fill_cells()
+
+    def _fill_cells(self):
+        box = QWidget()
+        bl = QVBoxLayout(box)
+        n = len(self.cells)
+        lo, hi = self.cell_page * CELL_PAGE, min((self.cell_page + 1) * CELL_PAGE, n)
+        for i in range(lo, hi):
+            try:
+                bl.addWidget(CellRow(self, self.cells.iloc[i]))
+            except Exception as e:  # noqa: BLE001
+                bl.addWidget(QLabel(f"cell {self.cells.iloc[i].get('cell')} of {self.cells.iloc[i].get('image_id')}: {e}"))
+        bl.addStretch(1)
+        self.cell_area.setWidget(box)
+        self.cell_label.setText(f"Cells {lo + 1}-{hi} of {n}" if n else "No saved cells in these images: find cells first.")
+
+    def turn_cells(self, d):
+        pages = max(int(np.ceil(len(self.cells) / CELL_PAGE)), 1)
+        self.cell_page = min(max(self.cell_page + d, 0), pages - 1)
+        self._fill_cells()
+
+    def cell_picture(self, row: pd.Series):
+        import tifffile
+
+        from ..review_pictures import cell_tile
+
+        iid = str(row["image_id"])
+        d = self.image_data(iid)
+        folder = self.main.ws.root / "images" / iid
+        labels = tifffile.imread(folder / "cells.tif")
+        nuc = pd.read_csv(folder / "nuclei.csv") if (folder / "nuclei.csv").exists() else None
+        marks = pd.read_csv(folder / "marks_cells.csv") if (folder / "marks_cells.csv").exists() else None
+        return cell_tile(d.projection, labels, int(row["cell"]), d.pixel_um, nuc, marks, d.mac(self.main._cells_cfg()))
+
+    def fix_cell(self, row: CellRow):
+        """Open the image with its cells, select the cell's number for painting and centre on it."""
+        main = self.main
+        d = self.image_data(str(row.row["image_id"]))
+        if main.path is None or Path(main.path).resolve() != Path(d.path).resolve():
+            main.load(d.path)
+        layer = main._layer("Cells")
+        if layer is None:
+            return self.status.setText("This image has no saved cells.")
+        layer.selected_label = int(row.row["cell"])
+        layer.mode = "paint"
+        main.viewer.layers.selection.active = layer
+        _, py, px = main._scale()
+        main.viewer.camera.center = (main.viewer.camera.center[0], (float(row.row["y"]) - 0.5) * py,
+                                     (float(row.row["x"]) - 0.5) * px)
+        self.status.setText(f"Painting cell {int(row.row['cell'])} in the viewer (0 erases). Then 'Save fixed outline'.")
+
+    def save_cell_fix(self, row: CellRow):
+        main = self.main
+        d = self.image_data(str(row.row["image_id"]))
+        if main.path is None or Path(main.path).resolve() != Path(d.path).resolve() or main._layer("Cells") is None:
+            row.o_done.setChecked(False)
+            return self.status.setText("Open the cell with 'Fix in viewer' first.")
+        main.save_cells()
+        row.set("outline", "fixed")
+        self.show_cells()
+
+    # -------------------------------------------------------------- sample and outputs
+    def make_sample_dialog(self):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Make a review sample")
+        form = QFormLayout(dlg)
+        n, seed, cap = QSpinBox(), QSpinBox(), QSpinBox()
+        n.setRange(10, 100000)
+        n.setValue(300)
+        seed.setRange(0, 10**6)
+        cap.setRange(1, 1000)
+        cap.setValue(10)
+        form.addRow("EBs", n)
+        form.addRow("At most per image", cap)
+        form.addRow("Random seed", seed)
+        note = QLabel("Spread evenly over the groups the images are in (strain, replicate), or their folders. "
+                      "Making a new sample replaces the old list; reviews already done are kept.")
+        note.setWordWrap(True)
+        form.addRow(note)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(dlg.accept)
+        bb.rejected.connect(dlg.reject)
+        form.addRow(bb)
+        if dlg.exec_() != QDialog.Accepted:
+            return None
+        return self.make_sample(n.value(), seed.value(), cap.value())
+
+    def make_sample(self, n=300, seed=0, max_per_image=10):
+        try:
+            s = make_sample(self.main.ws, n, seed, max_per_image, reviewer=self.review.reviewer)
+        except ValueError as e:
+            self.status.setText(str(e))
+            return None
+        self.scope.setCurrentIndex(0)
+        self.reload()
+        per = s["stratum"].value_counts().sort_index()
+        self.status.setText(f"Sample of {len(s)} EBs: " + ", ".join(f"{k} {v}" for k, v in per.items()) + ".")
+        return s
+
+    def export_labels(self, dst: str | None = None):
+        if dst is None:
+            dst, _ = QFileDialog.getSaveFileName(self, "Answer key for ebmn tune", str(self.review.dir / "labels.csv"),
+                                                 "CSV (*.csv)")
+            if not dst:
+                return None
+        try:
+            p = self.review.export_labels(dst)
+        except ValueError as e:
+            self.status.setText(str(e))
+            return None
+        self.status.setText(f"Saved {p}. Use it with: ebmn tune fijidtacc --labels \"{p}\"")
+        return p
+
+    def save_tables(self):
+        r = self.review.reviewed_results()
+        c = self.review.reviewed_cells()
+        self.status.setText(f"Saved results/reviewed_results.csv ({len(r)} EBs) and results/reviewed_cells.csv "
+                            f"({len(c)} cells). " + self.review.summary_text())
+        return r, c

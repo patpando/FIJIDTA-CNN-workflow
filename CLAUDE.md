@@ -62,6 +62,12 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
   macronuclei (a mating pair = 2 cells); `assign` (mark -> cell, µm to edge), `cell_table` (EBs marked / good
   per cell, flags). Saved per image as `cells.tif` + `cells.csv`; `groups.compare_cells` gives EBs per cell
   by group. Users fix outlines on the napari *Cells* labels layer. Look-only: never touches FIJIDTAcc.
+- `ebmn/review.py`: hand review stored beside FIJIDTAcc's tables (never changes them): per EB quality G/B,
+  MIC check, selection (ok / threshold / redrawn); per cell keep, outline, MAC/MIC counts. `review/ebs.csv`,
+  `cells.csv`, append-only `audit_log.csv` (reviewer, time, old -> new); `make_sample` (random, even over
+  group strata, capped per image, seeded); `export_labels` = `ebmn tune --labels` answer key. Pictures in
+  `ebmn/review_pictures.py` (PIL), window in `ebmn/ui/review.py`. `cells.nuclei` counts MACs and MICs
+  (MIC = brightest DoG spot on the MAC edge vs the MAC's texture) and flags EBs over a MAC (never excluded).
 - `ebmn/psf.py`: PSF (calculated widefield model or measured bead) and Richardson-Lucy deconvolution.
   Deconvolved DAPI is always an *extra* variant (`results_deconvolved.csv`); raw stays the default
   and is what the golden test locks.
@@ -107,6 +113,7 @@ ebmn tune fijidtacc --tables results/*.csv --images data/ -o tune_out --jobs 8
 ebmn ui [stack.tif]                     # napari app; tests need a display (xvfb-run on Linux)
 ebmn to-zarr data/ zarr/                # optional one-time OME-Zarr copy (pip install -e ".[bigdata]")
 ebmn cells data/ -w ebmn_output         # outline cells, EBs per cell
+ebmn review sample|labels|tables|summary -w ebmn_output   # review sample, tune answer key
 ebmn package ebmn_output                # zip a workspace (no raw images, no .pth)
 ebmn deconvolve data/ decon/ --na 1.3 --immersion oil && ebmn measure decon/ out/ --deconvolved
 ```

@@ -19,11 +19,14 @@ output, one subfolder per image, so a run can be resumed, shared or zipped::
         dapi_deconvolved.tif, psf.tif   the deconvolved DAPI and its PSF, only with "Keep deconvolved stacks"
         results_deconvolved.csv    FIJIDTAcc on the deconvolved data, logs in fijidtacc_deconvolved/
         cells.tif                  cell outlines (label image: 0 = no cell, 1..n = cells), see ebmn.cells
-        cells.csv                  one row per cell: size, EBs marked, EBs FIJIDTAcc rated good, flag
-        marks_cells.csv            every mark with its cell and distance to the cell's edge
+        cells.csv                  one row per cell: size, EBs marked, EBs FIJIDTAcc rated good, flag, MACs, MICs
+        nuclei.csv                 every macronucleus and micronucleus found (estimates; corrected in the review)
+        marks_cells.csv            every mark with its cell, distance to the cell's edge, and whether it is over a MAC
       results/all_results.csv      every image's FIJIDTAcc rows, with ``image_id`` and ``data`` (raw/deconvolved)
       results/summary.csv          per image and data: EBs measured, G/B/S, mean area and intensity
       results/all_cells.csv        every image's cells (cells.csv with ``image_id``): EBs per cell
+      results/reviewed_*.csv       results and cells with the hand review (see ebmn.review)
+      review/                      the hand review: ebs.csv, cells.csv, audit_log.csv, sample.csv, labels.csv
       results/compare_*.csv        group comparisons you exported (per group, and every EB with its group)
       results/fijidtacc_runs/      FIJIDTAcc's logs (and EB images, if kept) from batch measuring, one folder per Fiji run
       training/training_set.csv    reviewed marks + deleted suggestions for ebmn train
@@ -270,10 +273,16 @@ class Workspace:
         results = self.load_results(image_path)
         table = cells_mod.cell_table(labels, pixel_um, marks, results, dapi, cfg)
         table.to_csv(d / "cells.csv", index=False)
+        if "nuclei" in table.attrs:
+            table.attrs["nuclei"].to_csv(d / "nuclei.csv", index=False)
         s = cells_mod.settings(cfg)
         if marks is not None:
-            cells_mod.assign(marks, labels, pixel_um, edge_warn_um=s["edge_warn_um"]).to_csv(
-                d / "marks_cells.csv", index=False)
+            mc = cells_mod.assign(marks, labels, pixel_um, edge_warn_um=s["edge_warn_um"])
+            if table.attrs.get("mac_mask") is not None:
+                mc = cells_mod.mac_distance(mc, table.attrs["mac_mask"], pixel_um)
+                mc["cell_note"] = ["; ".join(x for x in (str(n), "over MAC" if o else "") if x)
+                                   for n, o in zip(mc["cell_note"].fillna(""), mc["over_mac"])]
+            mc.to_csv(d / "marks_cells.csv", index=False)
         sm = cells_mod.summary(table)
         self.update(image_path, n_cells=sm["cells"], ebs_per_cell=round(sm["ebs_per_cell"], 3))
         if collect:
