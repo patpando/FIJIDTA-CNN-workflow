@@ -161,3 +161,44 @@ def test_old_table_route(tmp_path):
     assert res.folder == tmp_path / "old_mixed_model"
     tab = res.table().set_index("group")
     assert tab.loc["KObig", "p_dunnett"] < 0.05
+
+
+def test_strain_names_with_dash_and_comma(tmp_path):
+    """emmeans wraps levels like Twi2-6KO or Twi2-6,8KO in parentheses; the summary and report must still find them,
+    and a Dunnett p of exactly 0 prints as < 0.0001 (lab run 2026-12-18)."""
+    assert mixed.clean_contrast("(Twi2-6,8KO) / SB210", ["Twi2-6,8KO", "SB210"], "SB210") == "Twi2-6,8KO / SB210"
+    assert mixed.clean_contrast("(WT / rep 1) / (S B)", ["WT / rep 1", "S B"], "S B") == "WT / rep 1 / S B"
+    assert mixed.clean_contrast("(a-b) / (c-d)") == "a-b / c-d"
+    groups = ["SB210", "Twi2-6,8KO", "Twi2-6KO", "Twi7,8KO"]
+    means = pd.DataFrame({"group": groups, "response": [1.0, 3.1, 1.4, 1.1], "EBs": 50, "cells": 20, "images": 5})
+    dun = pd.DataFrame({"contrast": ["(Twi2-6,8KO) / SB210", "(Twi2-6KO) / SB210", "(Twi7,8KO) / SB210"],
+                        "ratio": [3.13, 1.38, 1.05], "SE": 0.1, "lower": [2.54, 1.11, 0.85],
+                        "upper": [3.87, 1.70, 1.30], "z.ratio": 1.0, "p.value": [0.0, 0.0008, 0.9]})
+    dall = dun.assign(model="gamma_cell")[["model", "contrast", "p.value"]]
+    diag = pd.DataFrame({"check": ["dispersion"], "p_value": [0.5], "ok": [True], "meaning": ["fine"]})
+    models = pd.DataFrame({"model": ["gamma_cell"], "AIC": [1.0], "dAIC": [0.0], "converged": [True], "chosen": [True]})
+    res = mixed.MixedResult(folder=tmp_path, control="SB210", measure="Area", random="cell", dunnett=dun,
+                            group_means=means, models=models, dunnett_all=dall, diagnostics=diag,
+                            random_effects=None, cells_dunnett=dun.copy(),
+                            cells_means=means.rename(columns={"response": "EBs_per_cell"}))
+    tab = res.table().set_index("group")
+    assert tab.loc["Twi2-6,8KO", "ratio"] == pytest.approx(3.13) and tab.loc["Twi2-6,8KO", "p_dunnett"] == 0
+    assert tab.loc["Twi2-6KO", "upper"] == pytest.approx(1.70) and tab.loc["Twi2-6KO", "p_dunnett_per_cell"] == 0.0008
+    assert tab[["ratio", "p_dunnett"]].drop(index="SB210").notna().all().all()
+    md = mixed.report(res)
+    assert "| Twi2-6,8KO | 50 | 20 | 5 | 3.1 | 3.13 (2.54-3.87) | < 0.0001 |" in md
+    assert "| Twi2-6KO | 50 | 20 | 5 | 1.4 | 1.38 (1.11-1.70) | 0.0008 |" in md
+    assert "(Twi" not in md and "n/a" not in md and "| 0.0000 |" not in md
+
+
+@needs_r
+def test_r_model_with_lab_strain_names(tmp_path):
+    names = {"Control": "SB210", "KObig": "Twi2-6,8KO", "KOsame": "Twi2-6KO"}
+    ebs = made_up_ebs()
+    ebs["group"] = ebs["group"].map(names)
+    t, info = mixed.eb_table(ebs, "Area")
+    res = mixed.run(t, "SB210", tmp_path / "m", nsim=100, info=info)
+    tab = res.table().set_index("group")
+    assert tab.loc["Twi2-6,8KO", "p_dunnett"] < 0.01 and tab.loc["Twi2-6KO", ["ratio", "p_dunnett"]].notna().all()
+    assert set(res.dunnett["contrast"]) == {"Twi2-6,8KO / SB210", "Twi2-6KO / SB210"}
+    assert "(Twi" not in res.report_md.read_text()
