@@ -217,7 +217,9 @@ macronuclei (MACs) and micronuclei (MICs) are counted as well; an EB lying over 
    next EB), **M** / **N** if the channel-3 signal is / is not a mitotic MIC, **O** if the outline is
    right. If it is not, click **Fix…**: change the threshold and watch the outline, or **Draw it in
    the viewer** with the brush, then use it. Tick *hide FIJIDTAcc's call* to judge blind.
-3. **Cells tab.** Keep or exclude each cell, fix its outline (**Fix in viewer**, paint, **Save fixed
+3. **Cells tab.** Each cell is shown on DAPI and DIC (tick more channels and pick colours at the top;
+   the key explains the marks: yellow circle MIC, yellow dashed MAC, red cross mitotic MIC, blue cross EB).
+   Keep or exclude each cell, fix its outline (**Fix in viewer**, paint, **Save fixed
    outline**), and correct the MAC and MIC counts if the circles are wrong.
 4. **Export answer key (ebmn tune)** for tuning, and **Save reviewed tables** for statistics
    (`results/reviewed_results.csv`, `results/reviewed_cells.csv`). Every click is saved at once with

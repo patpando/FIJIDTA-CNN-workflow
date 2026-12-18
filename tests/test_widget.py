@@ -909,6 +909,13 @@ def test_review_window_ebs(widget, tmp_path, qtbot):
     assert len(win.rows) == 2 and all(isinstance(r, EBRow) for r in win.rows)
     assert not win.rows[0].mic_row.isHidden() and "MIC check" in win.rows[1].title.text()
     assert win.rows[0].pic.pixmap().width() > 600  # measured slice, z slices, ch3
+    assert sorted(win._channel_widgets) == [1, 2, 3, 4] and not win._channel_widgets[2][0].isEnabled()
+    assert win._channel_widgets[1][0].isChecked() and win._channel_widgets[3][0].isChecked()  # DIC + MIC check
+    w0 = win.rows[0].pic.pixmap().width()
+    win._channel_widgets[1][0].setChecked(False)  # no DIC tile
+    assert win.rows[0].pic.pixmap().width() < w0 and widget.ws.settings["review_channels"] == [3]
+    win._channel_widgets[3][1].setCurrentText("yellow")
+    assert widget.ws.settings["review_colors"]["3"] == "yellow"
     win.reviewer.setText("Patrick")
     win._reviewer_changed()
     win._key("quality", "B")          # first EB: G -> B, moves on

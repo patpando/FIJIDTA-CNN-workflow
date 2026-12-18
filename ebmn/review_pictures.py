@@ -24,7 +24,25 @@ MEASURED = (255, 216, 74)
 FLAG = (255, 107, 107)
 OK = (95, 208, 104)
 CELL = (230, 120, 230)
+MIC_COLOR = (255, 216, 74)    # micronucleus: yellow circle; macronucleus: yellow dashed outline
+EB_COLOR = (80, 160, 255)     # EB mark: blue cross
+MITOTIC = (255, 60, 60)       # mitotic MIC (signal in the MIC channel): red cross
 INTENSITY = "Intensity (a.u.)"
+# the key the review window shows (symbol, colour, meaning)
+CELL_KEY = [("○", MIC_COLOR, "MIC"), ("┄", MIC_COLOR, "MAC"), ("✚", MITOTIC, "mitotic MIC"),
+            ("✚", EB_COLOR, "EB"), ("━", CELL, "cell outline")]
+EB_KEY = [("━", OUTLINE, "FIJIDTAcc's selection (dotted on the other slices)"), ("━", FIXED, "fixed selection"),
+          ("▢", MEASURED, "measured slice"), ("┄", (160, 160, 160), "FIJIDTAcc's box")]
+
+
+def rgb(color) -> tuple[int, int, int]:
+    """A colour name ('cyan', 'gray'), hex or RGB tuple as 0-255 RGB."""
+    if isinstance(color, (tuple, list)) and len(color) == 3 and max(color) > 1:
+        return tuple(int(c) for c in color)
+    from matplotlib.colors import to_rgb
+
+    name = {"gray": "white", "grey": "white", "transmitted": "white"}.get(str(color).lower(), color)
+    return tuple(int(round(255 * c)) for c in to_rgb(name))
 
 
 _FONTS: dict = {}
@@ -133,9 +151,12 @@ def _box(stack_, z: int, cx: int, cy: int, half: int) -> np.ndarray:
 def eb_strip(dapi, row: pd.Series, pixel_um: float, cfg: dict | None = None, z_um: float | None = None,
              check_stack=None, check_channel: int | None = None, ratio: float | None = None,
              mask: np.ndarray | None = None, context_um: float = 12.0, main_px: int = 176, z_px: int = 84,
-             z_cols: int | None = None) -> Image.Image:
+             z_cols: int | None = None, extra: list[dict] | None = None, dapi_color="white",
+             extra_px: int = 140) -> Image.Image:
     """The review row of one EB (see the module doc). ``mask``: a fixed selection (box-sized) to draw instead
-    of FIJIDTAcc's (in blue). ``check_stack``: the MIC channel (Z, Y, X), ``ratio`` its value at this EB."""
+    of FIJIDTAcc's (in blue). ``check_stack``: the MIC channel (Z, Y, X), ``ratio`` its value at this EB.
+    ``extra``: more channels at the measured slice, each ``{"stack", "label", "color", "ratio", "flag"}``
+    (the MIC channel can be one of them instead of ``check_stack``). ``dapi_color``: the DAPI tiles' colour."""
     from .explain import eb_view
 
     v = eb_view(dapi, row, pixel_um, cfg, z_um)
@@ -154,7 +175,8 @@ def eb_strip(dapi, row: pd.Series, pixel_um: float, cfg: dict | None = None, z_u
     big = np.zeros(ctx.shape, bool)
     o = half_c - half
     big[o:o + n, o:o + n] = sel
-    main = _gray(ctx, lo, hi, main_px)
+    dtint = rgb(dapi_color)
+    main = _gray(ctx, lo, hi, main_px, dtint)
     _outline(main, big, color)
     d = ImageDraw.Draw(main)
     if o > 0:  # FIJIDTAcc's box, dotted
@@ -173,7 +195,7 @@ def eb_strip(dapi, row: pd.Series, pixel_um: float, cfg: dict | None = None, z_u
     zgrid = Image.new("RGB", (cols * (z_px + gap), rows_ * (z_px + gap)), BG)
     user = int(float(row.get("User Slice", v.slice)))
     for i, (k, b) in enumerate(slices):
-        t = _gray(b, lo, hi, z_px)
+        t = _gray(b, lo, hi, z_px, dtint)
         _outline(t, sel, color, dotted=k != v.slice)
         dz = ImageDraw.Draw(t)
         if k == v.slice:
@@ -183,25 +205,30 @@ def eb_strip(dapi, row: pd.Series, pixel_um: float, cfg: dict | None = None, z_u
             _scale_bar(t, _nice_um(n * pixel_um), pixel_um, n, size=9)
         zgrid.paste(t, ((i % cols) * (z_px + gap), (i // cols) * (z_px + gap)))
 
-    parts = [main, zgrid, intensity_bar(max(main_px, zgrid.size[1]), lo, hi)]
+    parts = [main, zgrid, intensity_bar(max(main_px, zgrid.size[1]), lo, hi, dtint)]
 
-    # the MIC channel at the same spot, same slice
+    # other channels at the same spot, same slice (the MIC channel with its ratio)
+    extra = list(extra or [])
     if check_stack is not None:
-        b = _box(check_stack, v.slice, cx, cy, half)
+        flagged = ratio is not None and np.isfinite(ratio) and str(row.get("MIC check", "")).startswith("MIC")
+        extra.insert(0, {"stack": check_stack, "label": f"ch{check_channel or ''}", "color": (255, 120, 255),
+                         "ratio": ratio, "flag": flagged})
+    for ch in extra:
+        b = _box(ch["stack"], v.slice, cx, cy, half)
         clo, chi = float(np.percentile(b, 1)), float(b.max())
         if not chi > clo:
             chi = clo + 1
-        tint = (255, 120, 255)
-        t = _gray(b, clo, chi, main_px, tint)
+        tint = rgb(ch.get("color", "white"))
+        t = _gray(b, clo, chi, extra_px, tint)
         _outline(t, sel, color)
         dt = ImageDraw.Draw(t)
-        flagged = ratio is not None and np.isfinite(ratio) and str(row.get("MIC check", "")).startswith("MIC")
-        label = f"ch{check_channel or ''} z{v.slice}" + (f"  ×{ratio:.1f}" if ratio is not None and np.isfinite(ratio) else "")
-        _text(dt, (4, 3), label, FLAG if flagged else FG)
-        if flagged:
-            dt.rectangle([0, 0, main_px - 1, main_px - 1], outline=FLAG, width=2)
+        r = ch.get("ratio")
+        label = f"{ch.get('label', '')} z{v.slice}" + (f"  ×{r:.1f}" if r is not None and np.isfinite(r) else "")
+        _text(dt, (4, 3), label, FLAG if ch.get("flag") else FG)
+        if ch.get("flag"):
+            dt.rectangle([0, 0, extra_px - 1, extra_px - 1], outline=FLAG, width=2)
         _scale_bar(t, _nice_um(n * pixel_um), pixel_um, n)
-        parts += [t, intensity_bar(main_px, clo, chi, tint)]
+        parts += [t, intensity_bar(extra_px, clo, chi, tint)]
 
     H = max(p.size[1] for p in parts)
     W = sum(p.size[0] for p in parts) + 8 * (len(parts) - 1)
@@ -215,10 +242,11 @@ def eb_strip(dapi, row: pd.Series, pixel_um: float, cfg: dict | None = None, z_u
 
 def cell_tile(proj: np.ndarray, labels: np.ndarray, cell: int, pixel_um: float, nuclei: pd.DataFrame | None = None,
               marks: pd.DataFrame | None = None, mac: np.ndarray | None = None, size: int = 200,
-              margin_um: float = 3.0) -> Image.Image:
-    """One cell on the DAPI max projection: its outline (magenta; neighbours dimmer), macronuclei (MAC) and
-    micronuclei (yellow circles; grey = at an EB mark, not counted), EB marks (cyan crosses, red over a MAC),
-    a scale bar and an intensity bar."""
+              margin_um: float = 3.0, extra: list[dict] | None = None, dapi_color="white") -> Image.Image:
+    """One cell, one panel per channel (DAPI max projection first, then ``extra``: ``{"image", "label",
+    "color"}``, e.g. DIC), each with the cell's outline (magenta; neighbours dimmer), the macronucleus
+    (yellow dashed), the counted micronuclei (yellow circles), EB marks (blue crosses; red = a mitotic MIC,
+    ``marks["mitotic"]``), a scale bar and an intensity bar. Spots not counted are not drawn."""
     m = labels == cell
     if not m.any():
         return Image.new("RGB", (size, size), BG)
@@ -231,43 +259,52 @@ def cell_tile(proj: np.ndarray, labels: np.ndarray, cell: int, pixel_um: float, 
     H, W = labels.shape
     yi = np.clip(np.arange(y0, y0 + side), 0, H - 1)
     xi = np.clip(np.arange(x0, x0 + side), 0, W - 1)
-    crop = np.asarray(proj, float)[np.ix_(yi, xi)]
     lab = labels[np.ix_(yi, xi)]
-    lo, hi = float(np.percentile(crop, 1)), float(crop.max())
-    tile = _gray(crop, lo, hi, size)
-    tile = Image.fromarray(np.asarray(tile)).resize((size, size), Image.BILINEAR)
-    other = (lab > 0) & (lab != cell)
-    _outline(tile, other, (110, 70, 110))
-    _outline(tile, lab == cell, CELL)
-    if mac is not None:
-        _outline(tile, mac[np.ix_(yi, xi)] & (lab == cell), (120, 120, 120), dotted=True)
     s = size / side
-    d = ImageDraw.Draw(tile)
 
     def at(x, y):
-        return (float(x) - 0.5 - x0 + 0.5) * s, (float(y) - 0.5 - y0 + 0.5) * s
+        return (float(x) - x0) * s, (float(y) - y0) * s
 
-    if nuclei is not None and len(nuclei):
-        for r in nuclei[nuclei["cell"] == cell].itertuples():
-            X, Y = at(r.x, r.y)
-            if r.kind == "MAC":
-                _text(d, (X - 12, Y - 6), "MAC", (200, 200, 200), size=10)
-            else:
+    panels = [{"image": proj, "label": "DAPI", "color": dapi_color}] + list(extra or [])
+    tiles = []
+    for k, p in enumerate(panels):
+        crop = np.asarray(p["image"], float)[np.ix_(yi, xi)]
+        lo, hi = float(np.percentile(crop, 1)), float(crop.max())
+        if not hi > lo:
+            hi = lo + 1
+        tint = rgb(p.get("color", "white"))
+        tile = Image.fromarray(np.asarray(_gray(crop, lo, hi, side, tint))).resize((size, size), Image.BILINEAR)
+        _outline(tile, (lab > 0) & (lab != cell), (110, 70, 110))
+        _outline(tile, lab == cell, CELL)
+        if mac is not None:
+            _outline(tile, mac[np.ix_(yi, xi)] & (lab == cell), MIC_COLOR, dotted=True)
+        d = ImageDraw.Draw(tile)
+        if nuclei is not None and len(nuclei):
+            mic = nuclei[(nuclei["kind"] == "MIC") & (nuclei["cell"] == cell)
+                         & nuclei["counted"].astype(str).str.lower().isin(["true", "1"])]
+            for r in mic.itertuples():
+                X, Y = at(r.x, r.y)
                 rr = 1.2 / pixel_um * s
-                counted = str(r.counted).lower() in ("true", "1")
-                d.ellipse([X - rr, Y - rr, X + rr, Y + rr], outline=MEASURED if counted else (150, 150, 150), width=2)
-    if marks is not None and len(marks):
-        over = marks["over_mac"].astype(str).str.lower().isin(["true", "1"]) if "over_mac" in marks else pd.Series(False, index=marks.index)
-        for (x, y), o in zip(marks[["x", "y"]].to_numpy(float), over):
-            X, Y = at(x, y)
-            if 0 <= X < size and 0 <= Y < size:
-                c = FLAG if o else (106, 220, 255)
-                d.line([X - 5, Y, X + 5, Y], fill=c, width=2)
-                d.line([X, Y - 5, X, Y + 5], fill=c, width=2)
-    _text(d, (4, 3), f"cell {cell}", CELL)
-    _scale_bar(tile, _nice_um(side * pixel_um), pixel_um, side)
-    bar = intensity_bar(size, lo, hi)
-    out = Image.new("RGB", (size + 6 + bar.size[0], size), BG)
-    out.paste(tile, (0, 0))
-    out.paste(bar, (size + 6, 0))
+                d.ellipse([X - rr, Y - rr, X + rr, Y + rr], outline=MIC_COLOR, width=2)
+        if marks is not None and len(marks):
+            mit = (marks["mitotic"].astype(str).str.lower().isin(["true", "1"]) if "mitotic" in marks
+                   else pd.Series(False, index=marks.index))
+            for (x, y), mt in zip(marks[["x", "y"]].to_numpy(float), mit):
+                X, Y = at(x, y)
+                if 0 <= X < size and 0 <= Y < size:
+                    c = MITOTIC if mt else EB_COLOR
+                    d.line([X - 5, Y, X + 5, Y], fill=c, width=2)
+                    d.line([X, Y - 5, X, Y + 5], fill=c, width=2)
+        _text(d, (4, 3), f"cell {cell}" if k == 0 else str(p.get("label", "")), CELL if k == 0 else FG)
+        _scale_bar(tile, _nice_um(side * pixel_um), pixel_um, side)
+        bar = intensity_bar(size, lo, hi, tint)
+        both = Image.new("RGB", (size + 6 + bar.size[0], size), BG)
+        both.paste(tile, (0, 0))
+        both.paste(bar, (size + 6, 0))
+        tiles.append(both)
+    out = Image.new("RGB", (sum(t.size[0] for t in tiles) + 8 * (len(tiles) - 1), size), BG)
+    x = 0
+    for t in tiles:
+        out.paste(t, (x, 0))
+        x += t.size[0] + 8
     return out

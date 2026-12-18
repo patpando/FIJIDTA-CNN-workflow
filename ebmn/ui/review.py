@@ -21,13 +21,23 @@ import pandas as pd
 from qtpy.QtCore import Qt
 from qtpy.QtGui import QImage, QKeySequence, QPixmap
 from qtpy.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
+    QCheckBox, QComboBox, QGroupBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
     QLabel, QLineEdit, QPushButton, QScrollArea, QShortcut, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from .. import stack
 from ..review import MIC, QUALITY, Review, make_sample
+from ..review_pictures import CELL_KEY, EB_KEY
 
+
+def _key_label(key) -> QLabel:
+    """The colour key: symbol in its colour, then what it means."""
+    parts = [f"<span style='color:rgb{c}; font-weight:bold'>{sym}</span> {what}" for sym, c, what in key]
+    lab = QLabel("Key: " + " &nbsp; ".join(parts))
+    lab.setTextFormat(Qt.RichText)
+    return lab
+
+COLORS = ["gray", "cyan", "magenta", "yellow", "red", "green", "blue", "white"]
 EB_PAGE = 5
 CELL_PAGE = 6
 EDIT_LAYER = "EB selection (edit)"
@@ -82,8 +92,31 @@ class ImageData:
             col = f"Ch{self.check_channel} ratio"
             if col in c and "Mark" in c:
                 self.ratios = dict(zip(c["Mark"].astype(int), c[col].astype(float)))
+        self.n_channels = si.shape[1]
+        self.dapi_channel = ch
+        self._stacks = {ch: self.dapi}
+        self._planes = {}
         self._proj = None
         self._mac = None
+
+    def stack(self, c: int):
+        if c not in self._stacks:
+            self._stacks[c] = stack.lazy_dapi(self.path, c)
+        return self._stacks[c]
+
+    def cell_plane(self, c: int, transmitted: bool):
+        """A 2D picture of channel ``c`` for the cell rows: DIC's sharpest slice (most contrast), or the max
+        projection of a fluorescence channel."""
+        if c not in self._planes:
+            st = self.stack(c)
+            if transmitted:
+                sd = [float(np.asarray(st[z], np.float32).std()) for z in range(st.shape[0])]
+                self._planes[c] = np.asarray(st[int(np.argmax(sd))], np.float32)
+            else:
+                from ..cells import projection
+
+                self._planes[c] = projection(st, "max")
+        return self._planes[c]
 
     @property
     def projection(self):
@@ -470,6 +503,11 @@ class ReviewWindow(QWidget):
         self.status = QLabel()
         self.status.setWordWrap(True)
         lay.addWidget(self.status)
+        self.channel_box = QGroupBox("Channels shown (tick) and their colours")
+        self.channel_row = QHBoxLayout(self.channel_box)
+        self.channel_row.setContentsMargins(6, 2, 6, 2)
+        self._channel_widgets: dict[int, tuple] = {}
+        lay.addWidget(self.channel_box)
 
         self.tabs = QTabWidget()
         lay.addWidget(self.tabs, 1)
@@ -487,6 +525,7 @@ class ReviewWindow(QWidget):
         pager.addStretch(1)
         pager.addWidget(QLabel("Keys: G / B quality · M / N MIC or not · O selection OK · ↑ ↓ move"))
         wl.addLayout(pager)
+        wl.addWidget(_key_label(EB_KEY))
         self.eb_area = QScrollArea()
         self.eb_area.setWidgetResizable(True)
         wl.addWidget(self.eb_area, 1)
@@ -502,6 +541,7 @@ class ReviewWindow(QWidget):
         self.cell_label = QLabel()
         pager.addWidget(self.cell_label)
         pager.addStretch(1)
+        pager.addWidget(_key_label(CELL_KEY))
         wl.addLayout(pager)
         self.cell_area = QScrollArea()
         self.cell_area.setWidgetResizable(True)
@@ -552,8 +592,106 @@ class ReviewWindow(QWidget):
 
             thr = float(st["threshold"])
             mask = reselect(d.dapi, row, d.pixel_um, thr, self.cfg, d.z_um)[0]
-        return eb_strip(d.dapi, row, d.pixel_um, self.cfg, d.z_um,
-                        d.check if checks else None, d.check_channel, d.ratios.get(mark), mask=mask)
+        extra = []
+        if checks:
+            for c in self.shown_channels(d):
+                is_check = c == d.check_channel
+                r = d.ratios.get(mark) if is_check else None
+                flag = is_check and str(row.get("MIC check", "")).startswith("MIC")
+                extra.append({"stack": d.stack(c), "label": self.channel_label(c), "color": self.color(c),
+                              "ratio": r, "flag": flag})
+        return eb_strip(d.dapi, row, d.pixel_um, self.cfg, d.z_um, mask=mask, extra=extra,
+                        dapi_color=self.color(d.dapi_channel))
+
+    # -------------------------------------------------------------- channels and colours
+    def _first_image(self) -> ImageData | None:
+        ids = list(dict.fromkeys(self.queue["image_id"].astype(str))) if len(self.queue) else self.cell_image_ids()
+        for iid in ids[:1]:
+            try:
+                return self.image_data(iid)
+            except Exception:  # noqa: BLE001
+                return None
+        return None
+
+    def is_transmitted(self, c: int, n: int) -> bool:
+        from ..channels import is_transmitted
+
+        name = self.main.channel_names().get(c, "")
+        return is_transmitted(name) or (c == 1 and not name and n >= 3)  # Lee lab: channel 1 is DIC
+
+    def channel_label(self, c: int) -> str:
+        name = self.main.channel_names().get(c, "")
+        return f"ch{c}" + (f" {name}" if name else "")
+
+    def _default_channels(self, d: ImageData) -> list[int]:
+        out = [c for c in range(1, d.n_channels + 1) if c != d.dapi_channel and self.is_transmitted(c, d.n_channels)]
+        if d.check_channel:
+            out.insert(0, d.check_channel)
+        return out
+
+    def shown_channels(self, d: ImageData) -> list[int]:
+        saved = self.main.ws.settings.get("review_channels")
+        chosen = [int(c) for c in saved] if saved is not None else self._default_channels(d)
+        chosen = [c for c in chosen if c != d.dapi_channel and c <= d.n_channels]
+        if d.check_channel in chosen:  # the MIC channel first
+            chosen = [d.check_channel] + [c for c in chosen if c != d.check_channel]
+        return chosen
+
+    def color(self, c: int) -> str:
+        saved = self.main.ws.settings.get("review_colors") or {}
+        if str(c) in saved:
+            return saved[str(c)]
+        d = self._first_image()
+        n = d.n_channels if d else int(self.main.info.get("n_channels", 1) or 1)
+        if d is not None and c == d.dapi_channel:
+            return "gray"
+        if self.is_transmitted(c, n):
+            return "gray"
+        if d is not None and c == d.check_channel:
+            return "magenta"
+        return {1: "yellow", 3: "magenta", 4: "yellow"}.get(c, "green")
+
+    def _build_channels(self):
+        while self.channel_row.count():
+            w = self.channel_row.takeAt(0).widget()
+            if w is not None:
+                w.deleteLater()
+        self._channel_widgets = {}
+        d = self._first_image()
+        if d is None:
+            self.channel_box.setVisible(False)
+            return
+        self.channel_box.setVisible(True)
+        shown = set(self.shown_channels(d))
+        for c in range(1, d.n_channels + 1):
+            box = QCheckBox(self.channel_label(c) + (" (DAPI)" if c == d.dapi_channel else
+                                                     " (DIC)" if self.is_transmitted(c, d.n_channels) and
+                                                     not self.main.channel_names().get(c) else
+                                                     " (MIC check)" if c == d.check_channel else ""))
+            box.setChecked(c == d.dapi_channel or c in shown)
+            box.setEnabled(c != d.dapi_channel)
+            box.toggled.connect(lambda _on: self._channels_changed())
+            col = QComboBox()
+            for name in COLORS:
+                col.addItem(name)
+            cur = self.color(c)
+            if col.findText(cur) < 0:
+                col.addItem(cur)
+            col.setCurrentText(cur)
+            col.currentTextChanged.connect(lambda _t: self._channels_changed())
+            self.channel_row.addWidget(box)
+            self.channel_row.addWidget(col)
+            self._channel_widgets[c] = (box, col)
+        self.channel_row.addStretch(1)
+
+    def _channels_changed(self):
+        d = self._first_image()
+        shown = [c for c, (b, _) in self._channel_widgets.items() if b.isChecked() and (d is None or c != d.dapi_channel)]
+        colors = {str(c): col.currentText() for c, (_, col) in self._channel_widgets.items()}
+        self.main.ws.save_settings(review_channels=shown, review_colors=colors)
+        self._fill_rows()
+        if self.tabs.currentIndex() == 1:
+            self._fill_cells()
 
     def _reviewer_changed(self):
         self.review.reviewer = self.reviewer.text()
@@ -575,6 +713,7 @@ class ReviewWindow(QWidget):
             self._fill_rows()
             return
         self.queue = self.review.queue(scope)
+        self._build_channels()
         if self.only_open.isChecked() and len(self.queue):
             self.queue = self.queue[~self.queue["Quality review"].isin(QUALITY)].reset_index(drop=True)
         self.page = 0
@@ -626,6 +765,7 @@ class ReviewWindow(QWidget):
         self.current = k
         self.rows[k].set_current(True)
         self.eb_area.ensureWidgetVisible(self.rows[k])
+        self.eb_area.horizontalScrollBar().setValue(0)  # a wide row must not scroll its pictures out of view
 
     def next_open(self):
         rev = Review(self.main.ws).with_reviews(self.queue) if len(self.queue) else self.queue
@@ -713,7 +853,27 @@ class ReviewWindow(QWidget):
         labels = tifffile.imread(folder / "cells.tif")
         nuc = pd.read_csv(folder / "nuclei.csv") if (folder / "nuclei.csv").exists() else None
         marks = pd.read_csv(folder / "marks_cells.csv") if (folder / "marks_cells.csv").exists() else None
-        return cell_tile(d.projection, labels, int(row["cell"]), d.pixel_um, nuc, marks, d.mac(self.main._cells_cfg()))
+        if marks is not None and len(marks):
+            marks["mitotic"] = self._mitotic(iid, marks)
+        extra = [{"image": d.cell_plane(c, self.is_transmitted(c, d.n_channels)), "label": self.channel_label(c),
+                  "color": self.color(c)}
+                 for c in sorted(self.shown_channels(d), key=lambda c: not self.is_transmitted(c, d.n_channels))]
+        return cell_tile(d.projection, labels, int(row["cell"]), d.pixel_um, nuc, marks, d.mac(self.main._cells_cfg()),
+                         extra=extra, dapi_color=self.color(d.dapi_channel))
+
+    def _mitotic(self, image_id: str, marks: pd.DataFrame) -> list[bool]:
+        """Which marks are mitotic MICs: the MIC check flagged them (and the reviewer did not say 'not MIC'),
+        or the reviewer said 'MIC'."""
+        res = self.review._image_results(image_id)
+        if res.empty or not {"User X", "User Y"} <= set(res):
+            return [False] * len(marks)
+        res.insert(0, "image_id", image_id)
+        t = self.review.with_reviews(res)
+        auto = t["MIC check"].astype(str).str.startswith("MIC") if "MIC check" in t else pd.Series(False, index=t.index)
+        mit = (t["MIC review"] == "MIC") | (auto & (t["MIC review"] != "not MIC"))
+        key = lambda x, y: [f"{float(a):.1f},{float(b):.1f}" for a, b in zip(x, y)]  # noqa: E731
+        hits = {k for k, m in zip(key(t["User X"], t["User Y"]), mit) if m}
+        return [k in hits for k in key(marks["x"], marks["y"])]
 
     def fix_cell(self, row: CellRow):
         """Open the image with its cells, select the cell's number for painting and centre on it."""

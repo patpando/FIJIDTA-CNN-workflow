@@ -36,8 +36,9 @@ DAPI the MIC is a small round spot on the edge of the MAC, brighter than the MAC
 as a peak of a difference of Gaussians (0.4 µm minus 1.2 µm: spot-sized things stand out, the MAC's
 smooth body does not) within ``mic_zone_um`` of a MAC. The spot's height is divided by the MAC's
 brightness (``contrast``) and compared with the MAC's own texture (the median of its other spots,
-leaving out the two highest): the brightest spot is the MIC at ``mic_top_ratio`` times the texture,
-another one (a dividing MIC: two spots) at ``mic_extra_ratio``. On the lab's 40x images the MIC was the
+leaving out the two highest): the brightest spot is the MIC at ``mic_top_ratio`` times the texture.
+A second spot (a dividing MIC) is not guessed at: the reviewer sets the count (``mic_extra_ratio``
+turns guessing on). On the lab's 40x images the MIC was the
 brightest spot of all 30 MACs looked at, 1.4-5x the texture; texture spots were up to 1.7x. EBs can sit on a MAC
 too: a spot within ``mic_eb_um`` of an EB mark is listed (``note``: at an EB mark) but not counted
 as a MIC, and the EB gets ``over MAC`` (it is not left out; the review decides). The counts are
@@ -65,7 +66,7 @@ DEFAULTS = {
     "mic_zone_um": 1.5,         # how far outside the macronucleus a MIC is looked for
     "mic_min_contrast": 0.12,   # spot height (difference of Gaussians) / the MAC's brightness, at least
     "mic_top_ratio": 1.35,      # a MAC's brightest spot is its MIC if this many times the MAC's texture spots
-    "mic_extra_ratio": 1.8,     # another spot (a dividing MIC) needs this many times
+    "mic_extra_ratio": None,    # count a 2nd spot (dividing MIC) at this many times; None = never (no guesses)
     "mic_separation_um": 1.0,   # two spots closer than this are one
     "mic_eb_um": 1.0,           # a spot this close to an EB mark is that EB, not counted as a MIC
 }
@@ -227,7 +228,7 @@ def nuclei(dapi, pixel_um: float, labels: np.ndarray | None = None, marks: pd.Da
             for i, ((y, x), c) in enumerate(zip(pk, v)):
                 ratio = c / texture if texture and np.isfinite(texture) else np.inf
                 need = s["mic_top_ratio"] if i == 0 else s["mic_extra_ratio"]
-                if c < s["mic_min_contrast"] or ratio < need:
+                if need is None or c < s["mic_min_contrast"] or ratio < need:
                     continue
                 px_, py_ = x + 0.5, y + 0.5
                 d_eb = np.hypot(ebs[:, 0] - px_, ebs[:, 1] - py_).min() * pixel_um if len(ebs) else np.inf

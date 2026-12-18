@@ -184,7 +184,8 @@ group and count. Settings (in µm) are under `cells:` in `configs/base.yaml`; co
 **MACs and MICs.** Each cell's macronuclei (DAPI blobs over 30 µm²) and micronuclei are counted too
 (`nuclei.csv`, one row each). In DAPI the MIC is a small round spot on the MAC's edge, brighter than
 the MAC around it: it is found as the MAC's brightest spot (a difference of Gaussians), counted when it
-stands 1.35× above the MAC's own texture (a second one, a dividing MIC, at 1.8×). On the lab's 40x
+stands 1.35× above the MAC's own texture. Only that one is counted: a second spot (a dividing MIC)
+is not guessed at, you set the count in the review. On the lab's 40x
 images it picked the MIC on all 30 MACs looked at. EBs can lie over a MAC: such an EB is flagged
 (`over MAC` in `marks_cells.csv`, `ebs_over_mac` per cell), never left out, and a spot at an EB mark is
 not counted as a MIC. The counts are estimates: check and correct them in the review.
@@ -200,9 +201,14 @@ saved with your name and the time. FIJIDTAcc's tables are never changed: the rev
   **Quality** G / B (keys G, B; moves on to the next EB), **MIC check** MIC / not MIC (keys M, N) and
   **Selection** OK (key O) or **Fix…**: a new threshold (FIJIDTAcc's rules, recomputed live) or draw the
   outline in the viewer. A fixed selection keeps its own area and mean. *hide FIJIDTAcc's call* judges blind.
-- **Cells**, one row each: the outline, MACs, MICs (yellow circles; grey = at an EB mark) and the EB
-  marks (red = over a MAC). Keep or exclude the cell, **Fix in viewer** / **Save fixed outline**, and
+- **Cells**, one row each: the outline, MAC, MIC and EB marks on DAPI and DIC (and any other channel
+  you tick). EBs over a MAC are named in the row (flagged, not left out). Keep or exclude the cell, **Fix in viewer** / **Save fixed outline**, and
   correct the MAC and MIC counts.
+- **Channels shown** (top of the window): tick the channels to show beside DAPI and pick each one's
+  colour (DIC and the MIC channel by default). EB rows show them at the measured slice; cell rows show
+  DIC's sharpest slice and the max projection of fluorescence channels. Each tab has a colour key:
+  yellow circle = MIC, yellow dashed = MAC, red cross = mitotic MIC (flagged by the MIC check, or you
+  said MIC), blue cross = EB.
 - **Make sample…** draws a random review sample (300 EBs by default) spread evenly over the groups the
   images are in (strain / replicate), at most 10 per image, with a saved seed. Reviewing a fair sample
   gives an answer key for tuning and an error rate to report, without reviewing every EB.
