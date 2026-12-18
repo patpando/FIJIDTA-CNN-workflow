@@ -375,18 +375,25 @@ def methods_text(res: MixedResult) -> str:
 # ---------------------------------------------------------------------- the two ways in
 def from_workspace(ws, groups, paths: list[str], control: str | None = None, data: str = "raw",
                    good_only: bool = True, measure: str = "Area", random: str = "cell",
-                   folder: str | Path | None = None, **kw) -> MixedResult:
+                   folder: str | Path | None = None, reviewed: bool = True, **kw) -> MixedResult:
     """Ticked groups of a workspace (as in Compare groups): each EB gets the cell it is in from the
-    image's ``cells.tif``; ``control`` defaults to the reference (first) group."""
+    image's ``cells.tif``; ``control`` defaults to the reference (first) group. With ``reviewed`` (default)
+    the hand review counts: reviewed G/B calls, re-drawn areas, cells kept or excluded
+    (:func:`ebmn.stats.reviewed_inputs`); with no review saved this is FIJIDTAcc's own table."""
     from .groups import compare, compare_cells
 
-    _, ebs = compare(ws.all_results(), groups, paths, data=data, good_only=good_only, measure=measure)
+    if reviewed:
+        from .stats import reviewed_inputs
+
+        results, cells = reviewed_inputs(ws)
+    else:
+        results, cells = ws.all_results(), ws.all_cells()
+    _, ebs = compare(results, groups, paths, data=data, good_only=good_only, measure=measure)
     if not len(ebs):
         raise ValueError("no measured EBs in these groups")
     ebs = ebs.copy()
     ebs["cell"] = cells_of_points(ebs, workspace_labels(ws))
     table, info = eb_table(ebs, measure)
-    cells = ws.all_cells()
     ct = None
     if len(cells):
         _, cl = compare_cells(cells, groups, paths, count="ebs_good" if good_only else "ebs_marked")

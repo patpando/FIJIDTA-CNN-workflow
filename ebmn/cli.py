@@ -62,6 +62,11 @@ def main(argv: list[str] | None = None) -> int:
                     help="table: regular expression whose first ( ) is the group in each Label (default: 2nd part)")
     st.add_argument("--sheet", default="0", help="table: Excel sheet name or number")
     st.add_argument("--nsim", type=int, default=500, help="simulations for the residual checks")
+    st.add_argument("--classic", action="store_true",
+                    help="workspace: also Welch t-test + Mann-Whitney U (Holm) and the strain animation; "
+                         "R optional (results/stats/)")
+    st.add_argument("--not-reviewed", action="store_true",
+                    help="workspace: use FIJIDTAcc's calls, ignoring the hand review")
     st.add_argument("-o", "--out", help="output folder")
 
     t = sub.add_parser("train", help="train a new CNN from a training-set CSV (see ebmn.train)")
@@ -224,8 +229,17 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
             if a.control and a.control not in paths:
                 paths = [a.control] + paths
+            if a.classic:
+                from . import stats
+
+                r = stats.run_all(ws, g, paths, control=a.control, measure=a.measure, random=a.random,
+                                  folder=a.out, data=a.data, reviewed=not a.not_reviewed, nsim=a.nsim)
+                print(r.report_md.read_text())
+                print(f"Report, tables and animations in {r.folder}")
+                return 0
             res = mixed.from_workspace(ws, g, paths, control=a.control, data=a.data, good_only=not a.all_ebs,
-                                       measure=a.measure, random=a.random, folder=a.out, nsim=a.nsim)
+                                       measure=a.measure, random=a.random, folder=a.out, nsim=a.nsim,
+                                       reviewed=not a.not_reviewed)
         else:
             if not a.control:
                 print("Give the control group, e.g. --control SB210", file=sys.stderr)

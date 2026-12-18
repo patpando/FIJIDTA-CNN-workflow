@@ -240,6 +240,11 @@ shows the model checks. `results/mixed_model/.../report.md` has everything, incl
 paragraph. Choose *imaging date and cell* (or *imaging date, image and cell*) when strains were imaged on different days. Older
 results in a spreadsheet: `ebmn stats old.xlsx --control SB210 -w "<output folder>"`.
 
+**After the hand review:** **All stats + animation** (or **Statistics…** in the review window) uses
+your reviewed calls and runs the mixed model, a Welch t-test and Mann-Whitney U per cell (Holm), and EBs
+per cell, then shows the EBs dropping from strain bins into the plot with the p-values. Report the mixed
+model; the classic tests are for comparison. The marks and methods are explained in `docs/METHODS.md`.
+
 ![Compare groups: groups made from the file names, mean EB area per strain and p against WT](images/08_compare_groups.png)
 
 ![EB gallery by group: each strain's images (lettered) and EB tiles tagged with image and mark](images/09_eb_gallery_by_group.png)

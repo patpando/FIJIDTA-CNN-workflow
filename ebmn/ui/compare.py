@@ -182,6 +182,12 @@ class CompareWindow(QWidget):
         self.mixed_btn.setToolTip("<p style='white-space:normal'>Runs in R (glmmTMB, emmeans). Needs cells "
                                   "outlined (Cells box) in the images. Writes a report, tables and model checks "
                                   "to results/mixed_model/.</p>")
+        self.stats_btn = self._button(row, "All stats + animation", lambda: self.run_stats())
+        self.stats_btn.setToolTip("<p style='white-space:normal'>Uses your hand review (reviewed G/B, fixed "
+                                  "areas, cells kept or excluded). Mixed model (if R is installed) plus Welch "
+                                  "t-test and Mann-Whitney U vs the reference, per EB and per cell, Holm-corrected; "
+                                  "EBs per cell too. Shows the EBs dropping from strain bins into the plot. Writes "
+                                  "report.md, classic_tests.csv and the GIFs to results/stats/.</p>")
         ml.addLayout(row)
         self.mixed_table = QTableWidget(0, len(MIXED_COLUMNS))
         self.mixed_table.setHorizontalHeaderLabels([c[1] for c in MIXED_COLUMNS])
@@ -192,6 +198,7 @@ class CompareWindow(QWidget):
         ml.addWidget(self.mixed_note)
         rl.addWidget(mb)
         self.mixed = None
+        self.stats = None
         split.addWidget(right)
         split.setSizes([380, 600])
 
@@ -497,6 +504,62 @@ class CompareWindow(QWidget):
         self.mixed_note.setText("Running the mixed model in R…")
         self.main._start_job("Mixed model", run, self._mixed_done, indeterminate=True)
         return None
+
+    def run_stats(self, wait: bool = False, animation: bool = True):
+        """Mixed model + classic tests + animation on the ticked groups, using the hand review."""
+        g = self.groups
+        if g is None or len(g.held) < 2:
+            self.mixed_note.setText("Tick at least two groups; the first is the reference (control).")
+            return None
+        from .. import stats
+
+        ws, paths = self.ws, list(g.held)
+        kw = dict(data=self.data.currentText(), measure=self.measure.currentData(),
+                  random=self.random.currentData(), animation=animation)
+
+        def run(progress=None):
+            try:
+                return stats.run_all(ws, g, paths, **kw)
+            except Exception as e:  # noqa: BLE001 - shown in the window
+                return e
+
+        if wait:
+            return self._stats_done(run())
+        self.mixed_note.setText("Running the statistics (the mixed model runs in R)…")
+        self.main._start_job("Statistics", run, self._stats_done, indeterminate=True)
+        return None
+
+    def _stats_done(self, res):
+        if isinstance(res, Exception):
+            self.mixed_note.setText(f"Statistics failed: {res}")
+            return res
+        self.stats = res
+        if res.mixed is not None:
+            self._mixed_done(res.mixed)
+        c = res.classic
+        lines = []
+        for g in pd.unique(c["group"]):
+            parts = []
+            for unit, name in (("cell mean", "per cell"), ("cell count", "EBs per cell")):
+                for test, short in (("Welch t-test", "t"), ("Mann-Whitney U", "MWU")):
+                    x = c[(c["group"] == g) & (c["unit"] == unit) & (c["test"] == test)]
+                    if len(x):
+                        parts.append(f"{short} {name} p={_fmt(x['p_holm'].iloc[0])}")
+            lines.append(f"{g}: " + ", ".join(parts))
+        head = (self.mixed_note.text() + "\n") if res.mixed is not None else (
+            f"Mixed model not run: {res.mixed_error}\n" if res.mixed_error else "")
+        self.mixed_note.setText(head + "Classic tests vs " + res.control + " (Holm): " + "; ".join(lines)
+                                + f". Report: {res.report_md}")
+        for key, title, cap in (
+                ("cells", "EBs per cell by strain", "Each dot is one cell (cells with no EB count). "
+                 "Line = median, box = middle half. p-values vs the reference: mixed model (Dunnett), t-test, MWU."),
+                ("EB", f"Good EBs by strain: {res.measure}", "Each dot is one Good EB (your reviewed calls). "
+                 "They start in one bin per strain, then drop to their value. Line = median, box = middle half. "
+                 "p-values vs the reference: mixed model (Dunnett, the one to report), and t-test / MWU on cell means "
+                 "(Holm). Every test is in report.md.")):
+            if key in res.gifs:
+                self.main._media(res.gifs[key], title, cap)
+        return res
 
     def _mixed_done(self, res):
         from ..mixed import RNotAvailable

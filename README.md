@@ -270,6 +270,18 @@ ebmn stats old_results.xlsx --control SB210 -w "<output folder>"   # cells from 
 ebmn stats old_results.xlsx --control SB210                       # the sheet has a Cell column
 ```
 
+**All stats + animation** (next to *Run mixed model*, or **Statistics…** in the review window) runs
+the mixed model plus a Welch t-test and Mann-Whitney U against the reference (per EB, per cell mean and
+EBs per cell; Holm-corrected), on the *reviewed* calls (your G/B, fixed areas, cells kept or excluded;
+the mixed model uses them too, `--not-reviewed` to skip). It plays an animation: every Good EB starts in
+a bin per strain, drops to its value, and the median, box and p-values appear. Everything goes to
+`results/stats/<measure>_raw/` (`report.md`, `classic_tests.csv`, the GIFs). What every mark and test
+means: [docs/METHODS.md](docs/METHODS.md).
+
+```
+ebmn stats "<output folder>" --classic                           # mixed model + t-test + MWU + animation
+```
+
 ## Train the CNN
 
 Every reviewed image can teach the CNN. **5. Add this image to the training set**: EBs FIJIDTAcc

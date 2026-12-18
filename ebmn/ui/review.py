@@ -581,6 +581,11 @@ class ReviewWindow(QWidget):
                      "results/reviewed_cells.csv (cells with final counts, EBs good by the reviewed calls).")
         b.clicked.connect(lambda _c=False: self.save_tables())
         top.addWidget(b)
+        b = QPushButton("Statistics…")
+        b.setToolTip("Opens Compare groups: tick the strains (control first), then 'All stats + animation'. "
+                     "The statistics use this review.")
+        b.clicked.connect(lambda _c=False: self.main.open_compare())
+        top.addWidget(b)
         lay.addLayout(top)
         self.status = QLabel()
         self.status.setWordWrap(True)

@@ -74,6 +74,10 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
   checks written out in the R script (only glmmTMB + emmeans needed). Each EB's cell = `cells.tif` at
   `User X/Y`; cell id = `image_id:cell`. Also reads old results spreadsheets (header row found under
   notes, group from Label). R is optional: `RNotAvailable` explains the install; R tests skip without it.
+- `ebmn/stats.py`: statistics after review: `reviewed_inputs` (review applied to results and cells), Welch t-test
+  + Mann-Whitney U per EB / per cell mean / EBs per cell with Holm, the mixed model via `mixed.from_workspace`
+  (which also uses the review by default), the strain-bins-to-plot GIF, `report.md`. Compare window *All stats +
+  animation*, `ebmn stats ws --classic`. Methods for researchers: `docs/METHODS.md`.
 - `ebmn/psf.py`: PSF (calculated widefield model or measured bead) and Richardson-Lucy deconvolution.
   Deconvolved DAPI is always an *extra* variant (`results_deconvolved.csv`); raw stays the default
   and is what the golden test locks.
@@ -121,6 +125,7 @@ ebmn to-zarr data/ zarr/                # optional one-time OME-Zarr copy (pip i
 ebmn cells data/ -w ebmn_output         # outline cells, EBs per cell
 ebmn review sample|labels|tables|summary -w ebmn_output   # review sample, tune answer key
 ebmn stats ebmn_output                  # mixed model + Dunnett (needs R: glmmTMB, emmeans)
+ebmn stats ebmn_output --classic        # + t-test, Mann-Whitney U, animation (results/stats/)
 ebmn package ebmn_output                # zip a workspace (no raw images, no .pth)
 ebmn deconvolve data/ decon/ --na 1.3 --immersion oil && ebmn measure decon/ out/ --deconvolved
 ```
