@@ -275,7 +275,8 @@ the mixed model plus a Welch t-test and Mann-Whitney U against the reference (pe
 EBs per cell; Holm-corrected), on the *reviewed* calls (your G/B, fixed areas, cells kept or excluded;
 the mixed model uses them too, `--not-reviewed` to skip). It plays an animation: every Good EB starts in
 a bin per strain, drops to its value, and the median, box and p-values appear. Everything goes to
-`results/stats/<measure>_raw/` (`report.md`, `classic_tests.csv`, the GIFs). What every mark and test
+`results/stats/<measure>_raw/` (`report.md`, `classic_tests.csv`, the GIFs, and `graphs/`: strip plots
+and per-strain histograms as 300 dpi PNG + SVG; **Save graphs…** copies them anywhere). What every mark and test
 means: [docs/METHODS.md](docs/METHODS.md).
 
 ```

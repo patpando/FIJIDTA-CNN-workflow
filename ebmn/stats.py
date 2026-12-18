@@ -215,6 +215,8 @@ def animate(values: pd.DataFrame, path: str | Path, groups: list[str] | None = N
         ax.axhline(top * 1.09, color="0.85", lw=0.8)
         ax.set_title(title, fontsize=10)
         cap = "line = median, box = middle half (25-75%)"
+        if pvalues:
+            cap += "; t-test, MWU " + ("on counts per cell" if integer else "on cell means") + " (Holm)"
         if thinned:
             cap += f"; {max_dots} random dots shown per strain, stats use all"
         fig.text(0.5, 0.01, cap, ha="center", fontsize=7, color="0.35")
@@ -231,6 +233,102 @@ def animate(values: pd.DataFrame, path: str | Path, groups: list[str] | None = N
     return path
 
 
+# ---------------------------------------------------------------------- still graphs
+def _save(fig, stem: Path, formats=("png", "svg")) -> list[Path]:
+    out = []
+    for fmt in formats:
+        f = stem.with_suffix(f".{fmt}")
+        fig.savefig(f, dpi=300, bbox_inches="tight")
+        out.append(f)
+    return out
+
+
+def strip_plot(values: pd.DataFrame, stem: str | Path, groups: list[str] | None = None, value: str = "value",
+               group: str = "group", ylabel: str = "Area (µm²)", title: str = "", pvalues: dict | None = None,
+               seed: int = 0, integer: bool = False, formats=("png", "svg")) -> list[Path]:
+    """The animation's last frame as a still graph for papers: every point, median line, 25-75% box,
+    n per strain and the p-value text. Saved as ``stem.png`` (300 dpi) and ``stem.svg`` (editable)."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    rng = np.random.default_rng(seed)
+    v = values.dropna(subset=[value])
+    groups = groups or list(pd.unique(v[group]))
+    fig, ax = plt.subplots(figsize=(1.6 + 1.8 * len(groups), 4.2))
+    top = 0.0
+    for i, g in enumerate(groups):
+        a = v.loc[v[group] == g, value].astype(float).to_numpy()
+        if not len(a):
+            continue
+        top = max(top, float(a.max()))
+        jit = 0.28 if integer else 0.2
+        ax.scatter(i + rng.uniform(-jit, jit, len(a)), a + (rng.uniform(-0.18, 0.18, len(a)) if integer else 0),
+                   s=10 if len(a) > 300 else 16, color=PALETTE[i % len(PALETTE)], alpha=0.7, lw=0)
+        q1, med, q3 = np.percentile(a, [25, 50, 75])
+        ax.add_patch(plt.Rectangle((i - 0.3, q1), 0.6, max(q3 - q1, 1e-9), fill=False, lw=1.5, ec="black"))
+        ax.plot([i - 0.34, i + 0.34], [med, med], color="black", lw=2.5)
+    for i, g in enumerate(groups):
+        if pvalues and g in pvalues:
+            ax.text(i, top * 1.04, pvalues[g], ha="center", va="bottom", fontsize=7.5)
+    n = {g: int((v[group] == g).sum()) for g in groups}
+    ax.set_xticks(range(len(groups)), [f"{g}\nn = {n[g]}" for g in groups])
+    ax.set_xlim(-0.6, len(groups) - 0.4)
+    ax.set_ylim(0, top * 1.3 if top else 1)
+    ax.set_ylabel(ylabel)
+    ax.set_title(title, fontsize=10)
+    ax.spines[["top", "right"]].set_visible(False)
+    note = "line = median, box = middle half (25-75%)"
+    if pvalues:
+        note += ("; p vs control: mixed model (Dunnett), t-test and MWU " +
+                 ("on counts per cell" if integer else "on cell means") + " (Holm)")
+    fig.text(0.5, -0.02, note, ha="center", fontsize=7, color="0.35")
+    Path(stem).parent.mkdir(parents=True, exist_ok=True)
+    out = _save(fig, Path(stem), formats)
+    plt.close(fig)
+    return out
+
+
+def histogram(values: pd.DataFrame, stem: str | Path, groups: list[str] | None = None, value: str = "value",
+              group: str = "group", xlabel: str = "Area (µm²)", title: str = "", integer: bool = False,
+              density: bool = True, formats=("png", "svg")) -> list[Path]:
+    """One histogram per strain, stacked with the same bins and x axis (shape of the distribution: the
+    long right tail is why the mixed model uses a Gamma family). Y = share of that strain's points, so
+    strains with different n compare; dashed line = median."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    v = values.dropna(subset=[value])
+    groups = groups or list(pd.unique(v[group]))
+    allv = v[value].astype(float).to_numpy()
+    if integer:
+        bins = np.arange(-0.5, (allv.max() if len(allv) else 0) + 1.5, 1)
+    else:
+        hi = float(np.nanpercentile(allv, 99.5)) if len(allv) else 1.0
+        bins = np.linspace(0, hi, 31)
+    fig, axes = plt.subplots(len(groups), 1, figsize=(5.5, 1.1 + 1.25 * len(groups)), sharex=True, squeeze=False)
+    for i, (g, ax) in enumerate(zip(groups, axes[:, 0])):
+        a = v.loc[v[group] == g, value].astype(float).to_numpy()
+        a = np.clip(a, bins[0], bins[-1])
+        w = np.full(len(a), 100.0 / len(a)) if (density and len(a)) else None
+        ax.hist(a, bins=bins, weights=w, color=PALETTE[i % len(PALETTE)], alpha=0.85, ec="white", lw=0.4)
+        if len(a):
+            ax.axvline(np.median(a), color="black", ls="--", lw=1)
+        ax.text(0.98, 0.85, f"{g} (n = {len(a)})", transform=ax.transAxes, ha="right", va="top", fontsize=8.5)
+        ax.set_ylabel("% of " + ("cells" if integer else "EBs"), fontsize=8)
+        ax.spines[["top", "right"]].set_visible(False)
+    axes[-1, 0].set_xlabel(xlabel + ("" if integer else " (top 0.5% shown in the last bin)"))
+    axes[0, 0].set_title(title, fontsize=10)
+    fig.tight_layout()
+    Path(stem).parent.mkdir(parents=True, exist_ok=True)
+    out = _save(fig, Path(stem), formats)
+    plt.close(fig)
+    return out
+
+
 # ---------------------------------------------------------------------- everything at once
 @dataclass
 class StatsResult:
@@ -240,6 +338,7 @@ class StatsResult:
     classic: pd.DataFrame
     summary: pd.DataFrame
     gifs: dict = field(default_factory=dict)
+    graphs: list = field(default_factory=list)
     mixed: object | None = None
     mixed_error: str = ""
     info: dict = field(default_factory=dict)
@@ -263,12 +362,21 @@ def _label(r: StatsResult, g: str, unit: str) -> str:
         if len(row) and col in row and pd.notna(row[col].iloc[0]):
             lines.append(f"mixed model p = {_fmt_p(row[col].iloc[0])}")
     first = "cell count" if unit == "cell count" else "cell mean"
-    per = "" if unit == "cell count" else " (cell means)"
+    per = ""
     for test, short in (("Welch t-test", "t-test"), ("Mann-Whitney U", "MWU")):
         x = c[(c["group"] == g) & (c["test"] == test) & (c["unit"] == first)]
         if len(x):
             lines.append(f"{short}{per} p = {_fmt_p(x['p_holm'].iloc[0])}")
     return "\n".join(lines)
+
+
+def save_graphs(res: StatsResult, dst: str | Path) -> list[Path]:
+    """Copy every graph (PNG, SVG) and animation (GIF) of ``res`` to the folder ``dst``."""
+    import shutil
+
+    dst = Path(dst)
+    dst.mkdir(parents=True, exist_ok=True)
+    return [Path(shutil.copy(f, dst / Path(f).name)) for f in [*res.graphs, *res.gifs.values()]]
 
 
 def run_all(ws, groups, paths: list[str], control: str | None = None, measure: str = "Area",
@@ -319,8 +427,21 @@ def run_all(ws, groups, paths: list[str], control: str | None = None, measure: s
         except Exception as e:  # noqa: BLE001 - classic tests still stand; the reason goes in the report
             res.mixed_error = str(e)
 
+    order = [names.get(p, p) for p in paths]
+    ylab = UNITS.get(measure, measure)
+    lab_eb = {g: _label(res, g, "EB") for g in order if g != ctrl_name}
+    lab_c = {g: _label(res, g, "cell count") for g in order if g != ctrl_name}
+    gdir = folder / "graphs"
+    res.graphs += strip_plot(per_eb, gdir / f"{measure}_by_strain", order, ylabel=ylab,
+                             title=f"Good EBs: {measure} (vs {ctrl_name})", pvalues=lab_eb)
+    res.graphs += histogram(per_eb, gdir / f"{measure}_histogram", order, xlabel=ylab,
+                            title=f"Good EBs: {measure} by strain")
+    if len(ct):
+        res.graphs += strip_plot(ct, gdir / "ebs_per_cell_by_strain", order, ylabel="EBs per cell",
+                                 title=f"EBs per cell (vs {ctrl_name})", pvalues=lab_c, integer=True)
+        res.graphs += histogram(ct, gdir / "ebs_per_cell_histogram", order, xlabel="EBs per cell",
+                                title="EBs per cell by strain", integer=True)
     if animation:
-        order = [names.get(p, p) for p in paths]
         lab = {g: _label(res, g, "EB") for g in order if g != ctrl_name}
         res.gifs["EB"] = animate(per_eb, folder / f"{measure}.gif", order, ylabel=UNITS.get(measure, measure),
                                  title=f"Good EBs: {measure} by strain (vs {ctrl_name})", pvalues=lab)
@@ -362,5 +483,7 @@ def report(r: StatsResult) -> str:
             f"- Good EBs (reviewed calls): {i.get('EBs', 0)}; in a cell: {i.get('used', 0)}; "
             f"no cells outlined in their image: {i.get('no_cells_outlined', 0)}; outside every cell: {i.get('in_no_cell', 0)}.",
             f"- Cells counted for EBs per cell: {i.get('cells', 0)} (flagged cells out unless kept in review).",
+            "", "Graphs (300 dpi PNG + editable SVG) are in `graphs/`: strip plots with p-values and histograms "
+            "per strain. Animations: the `.gif` files.",
             "", "Methods: see docs/METHODS.md in the ebmn repository.", ""]
     return "\n".join(out)

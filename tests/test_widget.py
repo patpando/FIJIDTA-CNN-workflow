@@ -421,7 +421,9 @@ def test_groups_and_compare_window(widget, tmp_path, qtbot):
     res = win.run_stats(wait=True)
     assert not isinstance(res, Exception), res
     assert "Classic tests vs WT" in win.mixed_note.text() and res.gifs["EB"].exists()
-    assert widget._media_dialog.windowTitle().startswith("Good EBs by strain")
+    assert "histogram" in widget._media_dialog.windowTitle()
+    saved = win.save_graphs(str(tmp_path / "graphs"))
+    assert any(f.suffix == ".svg" for f in saved) and any(f.suffix == ".gif" for f in saved)
 
     # strains side by side: overviews and EB tiles tagged by image (needs a pixel size)
     widget.ws.save_settings(image_defaults={"pixel_um": 0.17})

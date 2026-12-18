@@ -188,6 +188,10 @@ class CompareWindow(QWidget):
                                   "t-test and Mann-Whitney U vs the reference, per EB and per cell, Holm-corrected; "
                                   "EBs per cell too. Shows the EBs dropping from strain bins into the plot. Writes "
                                   "report.md, classic_tests.csv and the GIFs to results/stats/.</p>")
+        self.save_graphs_btn = self._button(row, "Save graphs…", lambda: self.save_graphs())
+        self.save_graphs_btn.setToolTip("Copy the graphs (300 dpi PNG and editable SVG: strip plots with p-values, "
+                                        "histograms) and the animations to a folder you choose.")
+        self.save_graphs_btn.setEnabled(False)
         ml.addLayout(row)
         self.mixed_table = QTableWidget(0, len(MIXED_COLUMNS))
         self.mixed_table.setHorizontalHeaderLabels([c[1] for c in MIXED_COLUMNS])
@@ -534,6 +538,7 @@ class CompareWindow(QWidget):
             self.mixed_note.setText(f"Statistics failed: {res}")
             return res
         self.stats = res
+        self.save_graphs_btn.setEnabled(True)
         if res.mixed is not None:
             self._mixed_done(res.mixed)
         c = res.classic
@@ -559,7 +564,27 @@ class CompareWindow(QWidget):
                  "(Holm). Every test is in report.md.")):
             if key in res.gifs:
                 self.main._media(res.gifs[key], title, cap)
+        hist = [f for f in res.graphs if f.name.endswith("_histogram.png")]
+        if hist:
+            self.main._media(hist[0], f"{res.measure}: histogram per strain",
+                             "One panel per strain, same bins; y = % of that strain's EBs, dashed line = median. "
+                             "The long right tail is why the mixed model uses a Gamma family. Save graphs… copies "
+                             "every graph as PNG and SVG.")
         return res
+
+    def save_graphs(self, dst: str | None = None):
+        """Copy the last statistics run's graphs and animations to a folder."""
+        if self.stats is None:
+            return None
+        if not dst:
+            dst = QFileDialog.getExistingDirectory(self, "Save graphs to", str(self.stats.folder))
+            if not dst:
+                return None
+        from .. import stats
+
+        files = stats.save_graphs(self.stats, dst)
+        self.mixed_note.setText(f"Saved {len(files)} graphs and animations to {dst}")
+        return files
 
     def _mixed_done(self, res):
         from ..mixed import RNotAvailable

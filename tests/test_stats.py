@@ -76,6 +76,9 @@ def test_run_all_without_r(tmp_path):
     big = r.classic[(r.classic["group"] == "KObig") & (r.classic["unit"] == "EB")]
     assert (big["p_holm"] < 0.05).all()
     assert r.gifs["EB"].exists() and r.gifs["cells"].exists() and "Classic tests" in r.report_md.read_text()
+    names = {f.name for f in r.graphs}
+    assert {"Area_histogram.png", "Area_histogram.svg", "ebs_per_cell_by_strain.png"} <= names
+    assert len(stats.save_graphs(r, tmp_path / "out")) == len(r.graphs) + 2
 
 
 @needs_r

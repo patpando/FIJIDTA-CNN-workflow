@@ -102,6 +102,31 @@ Then the median (thick line) and middle half (box, 25-75%) appear with the p-val
 mixed model (Dunnett), t-test and Mann-Whitney U on cell means (Holm). Above 400 EBs per strain a random
 400 are drawn; the statistics always use all.
 
+**Still graphs** (`results/stats/<measure>_raw/graphs/`, or **Save graphs…** in Compare groups): the
+strip plot with the same p-values, and a histogram per strain (same bins, y = % of that strain's EBs or
+cells, dashed line = median). Each is saved as a 300 dpi PNG and an editable SVG.
+
+### The mixed model, line by line
+
+The reviewer's R code and what ebmn feeds it. `ebs.csv` (written next to the results) has one row per
+Good EB that sits in a cell:
+
+| group | image_id | cell_id | value | batch |
+|---|---|---|---|---|
+| SB210 | 20210501_SB210_pos_0 | 20210501_SB210_pos_0:3 | 1.12 | 20210501 |
+
+```r
+df$group <- relevel(factor(df$group), ref = "SB210")  # strain; SB210 is the baseline every strain is compared to
+model <- glmmTMB(value ~ group + (1 | cell_id),        # EB area = strain effect + a shift shared by EBs of one cell
+                 family = Gamma(link = "log"), data = df)  # positive, right-skewed; effects multiply
+emmeans(model, trt.vs.ctrl ~ group, type = "response")  # each strain / SB210 as a ratio, Dunnett-adjusted p
+```
+
+`cell_id` is `image:cell` because cell numbers restart in every image (cell 3 of two images are two
+cells). The log link means the model works on log(area), so strain effects are ratios: a ratio of 1.5
+is 50% larger EBs than SB210. `(1 | cell_id)` gives every cell its own small up-or-down shift, so 8
+EBs from one cell count as related rather than as 8 independent pieces of evidence.
+
 ## 5. Files
 
 | file | what |
@@ -111,5 +136,5 @@ mixed model (Dunnett), t-test and Mann-Whitney U on cell means (Holm). Above 400
 | `results/all_cells.csv`, `reviewed_cells.csv` | one row per cell (EBs, MACs, MICs, flags, review) |
 | `images/<image>/nuclei.csv` | every MAC and MIC found |
 | `review/audit_log.csv` | every review change |
-| `results/stats/<measure>_raw/report.md` | all tests in one page; `classic_tests.csv`; the GIFs |
+| `results/stats/<measure>_raw/report.md` | all tests in one page; `classic_tests.csv`; the GIFs; `graphs/` (PNG + SVG) |
 | `results/stats/<measure>_raw/mixed_model/` | model tables, `diagnostics.png`, its own report |
