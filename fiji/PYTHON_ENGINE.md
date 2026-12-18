@@ -12,7 +12,7 @@ plus the fixes in `HEADLESS_FIXES.md`) function by function, as described in Pat
 (WWU, Lee lab), *Developing FIJIDTAcc* and *Selection Quality Assessment and Watershed Separation*,
 methods figures 14 to 20:
 
-1. **First circle**: from the user's mark, the derivative threshold (DTA) on 8 lines, `0.785` rad
+1. **First circle**: from the user's mark, the derivative threshold (DTA) on 8 lines, `PI / 4` rad
    apart (kept at three decimals, not pi/4, as decided for the macro), 0.85 µm wide. The mean
    distance to the steepest drop is the radius, at least 0.5 µm.
 2. **HIP per slice**: on the slices within 9 µm around the marked slice (9 slices at 1 µm), the
@@ -49,13 +49,15 @@ ImageJ's code, not look-alikes:
   `<mean>W<width>H<height>` per-slice entries.
 - Functions read the caller's variables; assignments stay local.
 
+- A box cut by the image edge keeps its analysis centre on the HIP (`Box.mid`, the macro's `boxCX` / `boxCY`).
+
 ## Checked against ImageJ
 
 Step-by-step code side by side and the per-EB comparison: [docs/MACRO_VS_PYTHON.md](../docs/MACRO_VS_PYTHON.md)
 (`scripts/compare_engines.py`). On the golden and stress sets, all 151 EBs have the same quality,
 the same values at the table's 3 decimals, and the same final selection pixel for pixel.
 
-- Golden case `lee_lab_40x` (23 EBs): identical final table (21/23 G, mean good area 5.0431 µm²)
+- Golden case `lee_lab_40x` (23 EBs): identical final table (21/23 G, mean good area 5.0431 µm² with the 0.785 angle; 5.0126 µm² since the exact PI / 4 angle, both engines identical)
   for marks saved in Fiji and marks re-saved by ebmn; checked by `tests/golden/test_golden.py`.
   Of the 136 columns of the full table (per-slice values too), one cell differs (below).
 - Stress set: 128 extra marks on the golden stacks (random local maxima, image edges, first and

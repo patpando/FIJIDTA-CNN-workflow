@@ -47,7 +47,7 @@ def _settings(cfg: dict | None) -> dict:
 def dta_lines(box: np.ndarray, pixel_um: float, box_um: float = 8.5, line_um: float = 0.85,
               start: tuple[float, float] | None = None):
     """FIJIDTAcc's derivative threshold analysis (``DerivativeThresh`` + ``derivative``): 8 lines from
-    the box centre at 0.785 rad steps (the first points left), each box/2 long and ``line_um`` wide;
+    the box centre at PI / 4 rad steps (the first points left), each box/2 long and ``line_um`` wide;
     on each profile the steepest drop (central difference) before the slope turns flat or up, and the
     intensity there. ``start`` (x, y in box coordinates, ImageJ style: pixel i spans i..i+1) moves the
     lines' start off the centre, e.g. to the user's click for the first pass. Returns (lines, mean of the
@@ -59,7 +59,7 @@ def dta_lines(box: np.ndarray, pixel_um: float, box_um: float = 8.5, line_um: fl
     half = int(round(line_um / pixel_um)) // 2
     out = []
     for i in range(8):
-        ang = 0.785 * i
+        ang = np.pi / 4 * i
         dx, dy = -np.cos(ang), -np.sin(ang)
         t = np.arange(L + 1)
         prof = np.zeros(len(t))

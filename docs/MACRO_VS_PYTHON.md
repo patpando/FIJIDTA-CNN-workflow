@@ -34,7 +34,7 @@ differing pixels).
 | --- | --- | --- |
 | EB box around a point | [`makeSquare`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L381) | [`Engine.box`](../ebmn/fijidtacc.py#L154) |
 | Circle of a radius in µm | [`makeSmallCirc`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L392) | [`Engine.circle_points`](../ebmn/fijidtacc.py#L164), [`ijport.oval_mask`](../ebmn/ijport.py#L153) |
-| Line profile (8 lines, 0.785 rad apart) | `makeLine` + `getProfile` ([L474](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L474)) | [`_line_ends`](../ebmn/fijidtacc.py#L65), [`ijport.line_profile`](../ebmn/ijport.py#L122) |
+| Line profile (8 lines, PI / 4 rad apart) | `makeLine` + `getProfile` ([L474](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L474)) | [`_line_ends`](../ebmn/fijidtacc.py#L65), [`ijport.line_profile`](../ebmn/ijport.py#L122) |
 | Steepest drop on a line | [`derivative`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L694), [`dropOff`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L719) | [`_steepest_drop`](../ebmn/fijidtacc.py#L75) |
 | DTA threshold (mean of the 8 drops) | [`DerivativeThresh`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L455) | [`dta`](../ebmn/fijidtacc.py#L92) + [`Engine.get_area`](../ebmn/fijidtacc.py#L224) |
 | First circle (pass 1, from the mark) | [`makeDerivativeCircle`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L746), [`firstCircle`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L798) | [`Engine.first_circle`](../ebmn/fijidtacc.py#L170) |
