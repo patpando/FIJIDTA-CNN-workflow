@@ -458,6 +458,11 @@ class CellRow(QFrame):
         for b in (self.o_ok, self.o_fix, self.o_done):
             r.addWidget(b)
         side.addLayout(r)
+        self.add_btn = QPushButton("Add missed EB here…")
+        self.add_btn.setToolTip("Mark an EB in this cell that has no blue cross (opens the viewer in add mode).")
+        self.add_btn.clicked.connect(lambda _c=False: self.win.add_eb(str(self.row["image_id"]), float(self.row["x"]),
+                                                                      float(self.row["y"])))
+        side.addWidget(self.add_btn)
         r = QHBoxLayout()
         self.macs, self.mics = QSpinBox(), QSpinBox()
         for lab, sp, field in (("MACs", self.macs, "macronuclei"), ("MICs", self.mics, "micronuclei")):
@@ -532,6 +537,7 @@ class ReviewWindow(QWidget):
         self.resize(1320, 900)
         self._data: dict[str, ImageData] = {}
         self.queue = pd.DataFrame()
+        self._added_from: dict[str, int] = {}
         self.cells = pd.DataFrame()
         self.page = 0
         self.cell_page = 0
@@ -874,6 +880,17 @@ class ReviewWindow(QWidget):
         title.setTextFormat(Qt.RichText)
         top.addWidget(title)
         top.addStretch(1)
+        add = QPushButton("Add missed EB…")
+        add.setToolTip("An EB nobody marked: opens the image in the viewer with the EB marks layer in add mode. "
+                       "Click the EB (on its brightest slice), then 'Measure added EBs'.")
+        add.clicked.connect(lambda _c=False: self.add_eb(iid))
+        top.addWidget(add)
+        meas = QPushButton("Measure added EBs")
+        meas.setToolTip("Saves the marks and measures the image again with FIJIDTAcc. Marks keep their numbers "
+                        "(new ones come last), so reviews stay attached; new EBs are logged as added in review "
+                        "and counted in their cells.")
+        meas.clicked.connect(lambda _c=False: self.measure_added(iid))
+        top.addWidget(meas)
         btn = QPushButton("Hide overview" if self.show_overview else "Show overview")
         top.addWidget(btn)
         lay.addLayout(top)
@@ -1130,6 +1147,55 @@ class ReviewWindow(QWidget):
         main.viewer.camera.center = (main.viewer.camera.center[0], (float(row.row["y"]) - 0.5) * py,
                                      (float(row.row["x"]) - 0.5) * px)
         self.status.setText(f"Painting cell {int(row.row['cell'])} in the viewer (0 erases). Then 'Save fixed outline'.")
+
+    def add_eb(self, iid: str, x: float | None = None, y: float | None = None):
+        """Open the image in the viewer with the EB marks layer in add mode (centred on x, y: ImageJ px)."""
+        from .widget import MARKS
+
+        main = self.main
+        d = self.image_data(iid)
+        if main.path is None or Path(main.path).resolve() != Path(d.path).resolve():
+            main.load(d.path)
+        layer = main._layer(MARKS)
+        if layer is None:
+            return self.status.setText("This image has no EB marks layer.")
+        self._added_from[iid] = len(main.marks())
+        main.viewer.layers.selection.active = layer
+        layer.mode = "add"
+        if x is not None and y is not None:
+            _, py, px = main._scale()
+            main.viewer.camera.center = (main.viewer.camera.center[0], (y - 0.5) * py, (x - 0.5) * px)
+        self.status.setText(f"{iid}: click each missed EB in the viewer (on its brightest slice), then "
+                            "'Measure added EBs'. Existing marks keep their numbers.")
+
+    def measure_added(self, iid: str):
+        """Measure the image again with the new marks; log the new EBs and recount the cells."""
+        main = self.main
+        d = self.image_data(iid)
+        if main.path is None or Path(main.path).resolve() != Path(d.path).resolve():
+            return self.status.setText("Click 'Add missed EB…' first, then mark the EB in the viewer.")
+        before = self._added_from.get(iid)
+        n = len(main.marks())
+        if before is None or n <= before:
+            return self.status.setText("No new marks on this image yet: click the EB in the viewer first.")
+        main._then = lambda: self._after_added(iid, before, n)
+        main.measure()
+        if main._job is None:  # it said why it could not measure; nothing queued
+            main._then = None
+
+    def _after_added(self, iid: str, before: int, n: int):
+        from .widget import CELLS
+
+        for mark in range(before + 1, n + 1):
+            self.review.set_eb(iid, mark, "note", "added in review")
+        if self.main._layer(CELLS) is not None:
+            self.main.save_cells()  # recount EBs per cell with the new marks and results
+        self._data.pop(iid, None)
+        self._added_from.pop(iid, None)
+        self.reload()
+        self.show_cells()
+        self.status.setText(f"{iid}: measured {n - before} added EB(s) (marks {before + 1}-{n}); they are in the "
+                            "audit log and counted in their cells.")
 
     def save_cell_fix(self, row: CellRow):
         main = self.main

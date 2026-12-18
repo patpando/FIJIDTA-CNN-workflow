@@ -227,6 +227,10 @@ saved with your name and the time. FIJIDTAcc's tables are never changed: the rev
   by the reviewed calls). The status line says how often FIJIDTAcc agreed with you (and Cohen's kappa).
 - Every change goes into `review/audit_log.csv` (time, reviewer, what, old → new), so a paper can say
   how many calls were changed by hand.
+- **A missed EB** (a spot with no blue cross): **Add missed EB here…** on its cell (or **Add missed EB…**
+  above the image) opens the viewer with the marks layer in add mode; click the EB, then **Measure added
+  EBs**. The image is measured again with the new marks last, so every earlier mark keeps its number and
+  its review; the new EBs are logged as "added in review" and counted in their cells.
 
 Command line: `ebmn review sample|labels|tables|summary -w "<output folder>"`.
 

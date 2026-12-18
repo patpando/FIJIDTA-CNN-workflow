@@ -1590,7 +1590,14 @@ class EBMNWidget(QWidget):
             self._preview_dialog = None
         if not table.empty and (self.make_gallery.isChecked() or self.explain_all.isChecked()):
             every = self.explain_all.isChecked()
-            self._then = lambda: self.make_eb_pictures(every_eb=every)
+            before = self._then  # a step someone queued after this measurement (e.g. the review window) runs first
+
+            def then():
+                if before is not None:
+                    before()
+                self.make_eb_pictures(every_eb=every)
+
+            self._then = then
 
     def show_results(self, table: pd.DataFrame, save: bool = True, variant: str = "raw"):
         self.results = table

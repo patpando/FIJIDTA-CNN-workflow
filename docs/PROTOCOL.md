@@ -225,7 +225,8 @@ macronuclei (MACs) and micronuclei (MICs) are counted as well; an EB lying over 
    the key explains the marks: yellow circle MIC, yellow dashed MAC, red cross mitotic MIC, blue cross EB).
    **Markers…** changes the marker colours, shapes and sizes.
    Keep or exclude each cell, fix its outline (**Fix in viewer**, paint, **Save fixed
-   outline**), and correct the MAC and MIC counts if the circles are wrong.
+   outline**), and correct the MAC and MIC counts if the circles are wrong. An EB without a blue cross
+   was never marked: **Add missed EB here…**, click it in the viewer, then **Measure added EBs**.
 4. **Export answer key (ebmn tune)** for tuning, and **Save reviewed tables** for statistics
    (`results/reviewed_results.csv`, `results/reviewed_cells.csv`). Every click is saved at once with
    your name and the time in `review/audit_log.csv`.

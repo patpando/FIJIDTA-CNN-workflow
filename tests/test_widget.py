@@ -1022,3 +1022,32 @@ def test_review_window_cells(widget, tmp_path, qtbot):
     assert r.cell(iid, c1)["outline"] == "fixed"
     q = r.cells_queue([iid]).set_index("cell")
     assert not bool(q.loc[c0, "counted"]) and q.loc[c0, "micronuclei_final"] == 2
+
+
+def test_review_add_missed_eb(widget, marked_stack, qtbot):
+    """An EB nobody marked: add it from the review window, measure again, logged and kept numbering."""
+    from ebmn.review import Review
+
+    widget.load(str(marked_stack))
+    widget.fiji.setText("")
+    widget.measure()
+    qtbot.waitUntil(lambda: widget._job is None, timeout=60000)
+    iid = widget.ws.image_id(marked_stack)
+    before = widget.ws.load_results(marked_stack)
+    assert len(before) == 2
+    win = widget.open_review()
+    win.measure_added(iid)  # nothing added yet: says so
+    assert "No new marks" in win.status.text()
+    win.add_eb(iid, 20.0, 20.0)
+    marks = widget.viewer.layers[MARKS]
+    assert marks.mode == "add"
+    new = marks.data[0].copy()
+    new[1:] = new[1:] + 6  # a few pixels away from mark 1
+    marks.data = np.vstack([marks.data, new[None]])
+    win.measure_added(iid)
+    qtbot.waitUntil(lambda: widget._job is None, timeout=60000)
+    after = widget.ws.load_results(marked_stack)
+    assert len(after) == 3, widget.status.text()
+    assert (after["User X"].iloc[:2].to_numpy() == before["User X"].to_numpy()).all()  # numbers kept
+    assert Review(widget.ws).eb(iid, 3)["note"] == "added in review"
+    assert "added EB" in win.status.text()
