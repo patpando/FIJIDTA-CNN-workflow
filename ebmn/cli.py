@@ -1,4 +1,4 @@
-"""Command line entry point: ``ebmn detect`` / ``measure`` / ``train`` / ``tune`` / ``ui`` / ``to-zarr`` / ``package``."""
+"""Command line entry point: ``ebmn detect`` / ``measure`` / ``cells`` / ``train`` / ``tune`` / ``ui`` / ``to-zarr`` / ``package``."""
 
 from __future__ import annotations
 
@@ -35,6 +35,17 @@ def main(argv: list[str] | None = None) -> int:
                    help="also keep FIJIDTAcc's EB images (image stacks and masks come from Fiji)")
     m.add_argument("--deconvolved", action="store_true",
                    help="stacks come from ebmn deconvolve: don't flag saturation (it is judged on raw data)")
+
+    ce = sub.add_parser("cells", help="outline cells and count EBs per cell (saved in a workspace)")
+    ce.add_argument("images", help="TIFF file or folder (subfolders included)")
+    ce.add_argument("-w", "--workspace", default="ebmn_output", help="workspace folder (default ebmn_output)")
+    ce.add_argument("-c", "--config", default="tetrahymena_eb_40x",
+                    help="preset name, or body/objective/microscope such as mn/63x/confocal")
+    ce.add_argument("--channel", type=int, help="DAPI channel (default: config image.dapi_channel)")
+    ce.add_argument("--outline", choices=["dapi", "fluorescence", "dic"], help="what the cells are outlined on")
+    ce.add_argument("--outline-channel", type=int, help="1-based channel for --outline fluorescence / dic")
+    ce.add_argument("--pixel-um", type=float, help="pixel size, for files that have none")
+    ce.add_argument("--keep", action="store_true", help="keep outlines already saved (e.g. fixed by hand)")
 
     t = sub.add_parser("train", help="train a new CNN from a training-set CSV (see ebmn.train)")
     t.add_argument("training_csv")
@@ -120,6 +131,36 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(r.stdout)
         sys.stderr.write(r.stderr)
         return r.returncode
+    elif a.cmd == "cells":
+        from pathlib import Path
+
+        from . import cells, stack
+        from .batch import cells_images
+        from .workspace import Workspace
+
+        cfg = load_config(a.config)
+        cs = cfg.setdefault("cells", {})
+        if a.outline:
+            cs["outline"] = a.outline
+        if a.outline_channel:
+            cs["outline_channel"] = a.outline_channel
+        ch = a.channel or int(cfg["image"]["dapi_channel"])
+        src = Path(a.images)
+        files = [src] if src.is_file() else list(stack.list_images(src))
+        ws = Workspace(a.workspace, data_dir=src if src.is_dir() else src.parent, config=a.config)
+
+        def pixel_um(p):
+            return a.pixel_um or ws.image_info(p).get("pixel_um") or stack.stack_info(p).pixel_um
+
+        rep = cells_images(ws, files, cfg, ch, pixel_um, keep=a.keep)
+        allc = ws.all_cells()
+        for iid in rep.done:
+            t = allc[allc["image_id"] == iid]
+            sm = cells.summary(t)
+            print(f"{iid}: {len(t)} cells ({sm['cells_flagged']} flagged), "
+                  f"{sm['ebs_per_cell']:.2f} EBs per cell, {sm['pct_cells_with_eb']:.0f}% with an EB")
+        print(rep.text("Outlined cells in"))
+        print(f"Cells saved in {ws.root} (results/all_cells.csv)")
     elif a.cmd == "train":
         from .train import read_training_set, train
 

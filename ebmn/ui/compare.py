@@ -17,7 +17,7 @@ from qtpy.QtWidgets import (
     QTableWidgetItem, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from ..groups import RULE_PRESETS, Groups, compare, leaf
+from ..groups import RULE_PRESETS, Groups, compare, compare_cells, leaf
 
 PATH_ROLE = Qt.UserRole
 KIND_ROLE = Qt.UserRole + 1
@@ -26,7 +26,9 @@ MEASURES = {"Area": "Area µm²", "Mean": "Mean intensity", "IntDen": "Integrate
 COLUMNS = [("group", "Group"), ("images", "Images"), ("images_measured", "Measured"),
            ("EBs_measured", "EBs"), ("pct_good", "% good"), ("EBs_per_image", "EBs / image"),
            ("n_{m}", "n"), ("mean_{m}", "Mean"), ("sd_{m}", "SD"), ("sem_{m}", "SEM"),
-           ("median_{m}", "Median"), ("p_vs_first", "p vs reference")]
+           ("median_{m}", "Median"), ("p_vs_first", "p vs reference"),
+           ("cells", "Cells"), ("EBs_per_cell", "EBs / cell"), ("sem_EBs_per_cell", "SEM / cell"),
+           ("pct_cells_with_EB", "% cells with EB"), ("p_cells_vs_first", "p / cell vs reference")]
 
 
 class CompareWindow(QWidget):
@@ -376,13 +378,18 @@ class CompareWindow(QWidget):
         g = self.groups
         self.table.setRowCount(0)
         if g is None:
-            self.summary = self.ebs = pd.DataFrame()
+            self.summary = self.ebs = self.cells = pd.DataFrame()
             return
         results = self.ws.all_results() if not self._recollect else self.ws.collect_results()
         self._recollect = False
         m = self.measure.currentData()
+        cells = self.ws.all_cells() if not recollect else self.ws.collect_cells()
         self.summary, self.ebs = compare(results, g, list(g.held), data=self.data.currentText(),
-                                         good_only=self.which.currentData(), measure=m)
+                                         good_only=self.which.currentData(), measure=m,
+                                         cells=cells if len(cells) else None)
+        self.cells = compare_cells(cells, g, list(g.held),
+                                   count="ebs_good" if self.which.currentData() else "ebs_marked")[1] \
+            if len(cells) else pd.DataFrame()
         self.table.setRowCount(len(self.summary))
         for i, row in self.summary.iterrows():
             for j, (key, _) in enumerate(COLUMNS):
@@ -394,7 +401,9 @@ class CompareWindow(QWidget):
         else:
             self.note.setText(f"{MEASURES[m]} of {'good' if self.which.currentData() else 'all measured'} EBs, "
                               f"{self.data.currentText()} data, EBs pooled per group. p: two-sided Mann-Whitney U "
-                              f"against the reference ({g.held[0]}, first row). Export for per-image or other statistics.")
+                              f"against the reference ({g.held[0]}, first row). EBs / cell: every cell outlined under Cells counts, "
+                              f"also cells with none; cells cut by the image edge or flagged are left out. Export for "
+                              f"per-image or other statistics.")
 
     def group_gallery(self):
         """Held groups side by side: overviews of each image with its EBs, and EB tiles tagged by image."""
@@ -433,7 +442,8 @@ class CompareWindow(QWidget):
         return dst
 
     def export(self, dst: str | None = None) -> Path | None:
-        """Write ``compare_summary.csv`` (one row per group) and ``compare_ebs.csv`` (every EB with its group)."""
+        """Write ``compare_summary.csv`` (one row per group), ``compare_ebs.csv`` (every EB with its group)
+        and, when cells were outlined, ``compare_cells.csv`` (every cell with its group and EB count)."""
         if self.summary.empty:
             self.note.setText("Nothing to export: tick groups that have measured images.")
             return None
@@ -448,7 +458,12 @@ class CompareWindow(QWidget):
         self.summary.to_csv(dst, index=False)
         ebs = dst.with_name(f"{stem}_ebs.csv")
         self.ebs.to_csv(ebs, index=False)
-        self.note.setText(f"Wrote {dst.name} and {ebs.name} in {dst.parent}")
+        written = [dst.name, ebs.name]
+        if getattr(self, "cells", None) is not None and len(self.cells):
+            cf = dst.with_name(f"{stem}_cells.csv")
+            self.cells.to_csv(cf, index=False)
+            written.append(cf.name)
+        self.note.setText(f"Wrote {', '.join(written)} in {dst.parent}")
         return dst
 
 

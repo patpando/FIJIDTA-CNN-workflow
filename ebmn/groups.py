@@ -229,7 +229,8 @@ def _quality(t: pd.DataFrame) -> pd.Series:
 
 
 def compare(results: pd.DataFrame, groups: Groups, paths: list[str], data: str = "raw",
-            good_only: bool = True, measure: str = "Area") -> tuple[pd.DataFrame, pd.DataFrame]:
+            good_only: bool = True, measure: str = "Area",
+            cells: pd.DataFrame | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Compare groups on FIJIDTAcc results.
 
     ``results`` is ``Workspace.collect_results()`` (``results/all_results.csv``). Returns
@@ -237,6 +238,9 @@ def compare(results: pd.DataFrame, groups: Groups, paths: list[str], data: str =
     ``measure`` is a FIJIDTAcc column (``Area``, ``Mean``, ``circularity``, ...); with
     ``good_only`` only EBs FIJIDTAcc rated G are used for it. Each group after the first gets a
     two-sided Mann-Whitney U p-value against the first one (EBs pooled across images).
+
+    With ``cells`` (``Workspace.all_cells()``) each group also gets its EBs per cell: see
+    :func:`compare_cells` (columns ``cells``, ``EBs_per_cell``, ``pct_cells_with_EB``, ...).
     """
     from scipy.stats import mannwhitneyu
 
@@ -275,4 +279,55 @@ def compare(results: pd.DataFrame, groups: Groups, paths: list[str], data: str =
         frames.append(e)
     summary = pd.DataFrame(rows)
     ebs = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+    if cells is not None and len(summary):
+        cs, _ = compare_cells(cells, groups, paths, count="ebs_good" if good_only else "ebs_marked")
+        summary = summary.merge(cs.drop(columns=["images"]), on="group", how="left")
     return summary, ebs
+
+
+def compare_cells(cells: pd.DataFrame, groups: Groups, paths: list[str], count: str = "ebs_good",
+                  include_flagged: bool = False) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """EBs per cell by group. ``cells`` is ``Workspace.all_cells()`` (one row per cell, with
+    ``image_id``); every cell counts, also those with no EB. ``count``: ``ebs_good`` (EBs FIJIDTAcc
+    rated G; images not measured yet fall back to their marks) or ``ebs_marked``. Flagged cells
+    (cut by the image edge, merged, ...) are left out unless ``include_flagged``. Returns
+    ``(summary, cells)``: per group the cells, mean / SD / SEM / median EBs per cell, % of cells with
+    an EB and a two-sided Mann-Whitney U p-value against the first group; and every cell used, with
+    its ``group`` and ``EBs`` (the count used)."""
+    from scipy.stats import mannwhitneyu
+
+    c = cells if cells is not None and len(cells) else pd.DataFrame(columns=["image_id", "cell", "flag",
+                                                                               "ebs_marked", "ebs_good"])
+    c = c.copy()
+    c["flag"] = c["flag"].fillna("").astype(str) if "flag" in c else ""
+    good = pd.to_numeric(c["ebs_good"], errors="coerce") if "ebs_good" in c else pd.Series(np.nan, index=c.index)
+    marked = pd.to_numeric(c["ebs_marked"], errors="coerce") if "ebs_marked" in c else pd.Series(np.nan, index=c.index)
+    c["EBs"] = good.fillna(marked) if count == "ebs_good" else marked
+    c["counted"] = np.where(good.notna() & (count == "ebs_good"), "good (FIJIDTAcc)", "marked")
+    rows, frames, first = [], [], None
+    for path in paths:
+        ids = groups.images(path)
+        t = c[c["image_id"].isin(ids)]
+        flagged = int((t["flag"] != "").sum())
+        if not include_flagged:
+            t = t[t["flag"] == ""]
+        v = t["EBs"].dropna().astype(float)
+        n = len(v)
+        row = {"group": path, "images": len(ids), "images_with_cells": int(t["image_id"].nunique()) if n else 0,
+               "cells": n, "cells_flagged_out": flagged if not include_flagged else 0,
+               "EBs_per_cell": float(v.mean()) if n else math.nan,
+               "sd_EBs_per_cell": float(v.std(ddof=1)) if n > 1 else math.nan,
+               "sem_EBs_per_cell": float(v.std(ddof=1) / np.sqrt(n)) if n > 1 else math.nan,
+               "median_EBs_per_cell": float(v.median()) if n else math.nan,
+               "pct_cells_with_EB": float(100.0 * (v > 0).mean()) if n else math.nan,
+               "max_EBs_in_a_cell": int(v.max()) if n else 0,
+               "p_cells_vs_first": math.nan}
+        if first is None:
+            first = v
+        elif n and len(first):
+            row["p_cells_vs_first"] = float(mannwhitneyu(first, v, alternative="two-sided").pvalue)
+        rows.append(row)
+        e = t.copy()
+        e.insert(0, "group", path)
+        frames.append(e)
+    return pd.DataFrame(rows), (pd.concat(frames, ignore_index=True) if frames else pd.DataFrame())

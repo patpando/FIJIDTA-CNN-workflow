@@ -54,6 +54,43 @@ class BatchReport:
         return "; ".join(parts) + "."
 
 
+def cells_images(ws: Workspace, paths, cfg: dict, channel: int, pixel_um, keep: bool = True,
+                 progress=no_progress) -> BatchReport:
+    """Outline the cells of each image and count its EBs per cell (``ebmn.cells``), saved as
+    ``cells.tif`` / ``cells.csv``. ``pixel_um(path)`` gives the pixel size (None: skipped). With
+    ``keep``, images whose cells were already saved (maybe fixed by hand) are left alone."""
+    from . import cells
+
+    paths = list(paths)
+    rep = BatchReport()
+    s = cells.settings(cfg)
+    for i, p in enumerate(paths):
+        progress(i, len(paths))
+        iid = ws.image_id(p)
+        if keep and ws.cells_path(p).exists():
+            rep.skipped[iid] = "cells already saved"
+            continue
+        try:
+            px = pixel_um(p)
+            if not px:
+                rep.skipped[iid] = "pixel size unknown"
+                continue
+            dapi = stack.lazy_dapi(p, channel) if stack.stack_info(p).gigabytes > 1.0 else stack.read_dapi(p, channel)
+            other = (stack.read_dapi(p, int(s["outline_channel"]))
+                     if s["outline"] != "dapi" and s["outline_channel"] else None)
+            labels = cells.find_cells(dapi, px, cfg, other)
+            marks = ws.load_marks(p)
+            if marks is None:
+                marks = stack.read_marks(p)
+            ws.save_cells(p, labels, px, marks, dapi, cfg, collect=False)
+            rep.done.append(iid)
+        except Exception as e:  # noqa: BLE001 - one bad file must not stop a batch
+            rep.failed[iid] = str(e)
+    progress(len(paths), len(paths))
+    ws.collect_cells()
+    return rep
+
+
 def detect_images(ws: Workspace, paths, weights, cfg: dict, channel: int, progress=no_progress) -> BatchReport:
     """CNN candidates for each image, saved as ``candidates.csv`` (marks are not touched)."""
     from .detect_cnn import detect_image, load_model, settings_for

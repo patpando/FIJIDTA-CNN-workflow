@@ -152,6 +152,34 @@ A blue bar at the top shows progress of long steps, with **Cancel**. **Save prem
 gives a file FIJIDTAcc opens as usual; `marks_rois.zip` in the output folder loads into Fiji's
 ROI Manager.
 
+## Cells: EBs per cell
+
+Statistics need EBs **per cell**: one cell can hold several EBs, many hold none, and each cell is one
+observation. The *Cells (EBs per cell)* box outlines the cells and counts the EBs in each:
+
+1. **Find cells** outlines the cells on the DAPI channel stretched until the faint glow of the
+   cytoplasm shows (uneven background removed, log scale; the layer *Cells: DAPI stretched* shows
+   it). The cutoff sits 80% of the way from the background to Otsu's threshold, so dim cells are not
+   cut short. Touching cells are split at their macronuclei, one per cell: each cell of a mating pair
+   counts on its own. *Outline on* can instead use another channel (autofluorescence, or DIC by its
+   texture); on the lab's images DAPI gave the best outlines.
+2. **Fix** them on the *Cells* layer (outlines only, so the EBs stay visible): the brush paints the
+   selected cell number, the bucket recolours a whole cell (e.g. to merge two), 0 erases, a new
+   number makes a new cell. Each cell shows `cell: n EB`; ⚑ marks a flagged cell.
+3. **Save cells + count EBs** saves the outlines (`cells.tif`) and one row per cell (`cells.csv`):
+   size, macronuclei, EBs marked and, once measured, EBs FIJIDTAcc rated good. Saving marks or
+   measuring again recounts them; the outlines stay. `marks_cells.csv` lists each mark with its cell
+   and distance to the cell's edge (closer than 1.5 µm: `near cell edge`, check which cell it is in).
+
+**Find cells in batch** does step 1 and 3 for the selected images (images whose cells were saved,
+maybe fixed by hand, are kept). Flagged cells (cut by the image edge, no or 2+ macronuclei, more than
+1.6× or less than 0.5× the image's median cell) are listed but left out of the statistics. In
+**Compare groups** each group gets its cells, EBs per cell (mean, SEM, median; good EBs, or marks
+for images not measured yet), % of cells with an EB and a Mann-Whitney p against the reference, all
+cells included, also those with no EB. **Export CSV** adds `compare_cells.csv`: every cell with its
+group and count. Settings (in µm) are under `cells:` in `configs/base.yaml`; command line:
+`ebmn cells "<data folder>" -w "<output folder>"`.
+
 ## Train the CNN
 
 Every reviewed image can teach the CNN. **5. Add this image to the training set**: EBs FIJIDTAcc
@@ -225,7 +253,7 @@ captions live in `ebmn/ui/help.py` (`LEARN`).
 <table>
 <tr>
 <td width="50%" valign="top"><img src="ebmn/ui/explainers/fluorescence.gif" width="400" alt="Fluorescence and DAPI"><br><b>1. Fluorescence and DAPI.</b> DAPI sits in AT-rich DNA, absorbs UV (~358 nm) and emits blue (~461 nm); a dichroic mirror and filters send only that blue light to the camera, so DNA glows on a dark background.</td>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/dyes_antibodies.gif" width="400" alt="DAPI vs antibody staining"><br><b>2. DAPI vs antibody staining.</b> DAPI is a small dye that binds DNA itself, so every bit of DNA glows. An antibody stain finds one target (e.g. pH3S10 on mitotic chromosomes): the primary antibody binds it, and secondary antibodies carrying fluorophores bind the primary and amplify the signal. Both intensities are in a.u.; only DAPI's follows the amount of DNA.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/dyes_antibodies.gif" width="400" alt="DAPI vs antibody staining"><br><b>2. DAPI vs antibody staining.</b> DAPI is a small dye that binds to DNA itself, making it a great indicator for the amount and location of the DNA. An antibody stain finds one target (e.g. pH3S10 on mitotic chromosomes): the primary antibody binds it, and secondary antibodies carrying fluorophores bind the primary and amplify the signal. Both intensities are in a.u.; only DAPI's follows the amount of DNA.</td>
 </tr>
 <tr>
 <td width="50%" valign="top"><img src="ebmn/ui/explainers/magnification.gif" width="400" alt="Magnification and NA"><br><b>3. Magnification and NA: pixel size and sharpness.</b> Magnification decides how big each pixel is (camera pixel ÷ magnification, e.g. 6.5 µm ÷ 40 = 0.16 µm); NA decides how sharp the picture is. Both are printed on the objective.</td>
@@ -342,8 +370,11 @@ ebmn_output/
     candidates.csv             the CNN's last suggestions and which weights made them
     results.csv                FIJIDTAcc table
     fijidtacc/                 everything FIJIDTAcc wrote, plus its log
+    cells.tif, cells.csv       cell outlines (label image) and one row per cell: EBs marked / good
+    marks_cells.csv            every mark with its cell and distance to the cell's edge
   results/all_results.csv      all FIJIDTAcc rows with an image_id column (for stats)
   results/summary.csv          per image: measured, good/bad/saturated, mean area and intensity
+  results/all_cells.csv        every image's cells (EBs per cell, cells with none)
   results/compare_*.csv        group comparisons you exported
   results/fijidtacc_runs/      FIJIDTAcc's logs (and EB images, if kept) from batch measuring
   training/training_set.csv    what "Add to training set" collected
@@ -360,7 +391,8 @@ Long steps (deconvolution, CNN, FIJIDTAcc, training) show a blue bar at the top 
 progress, elapsed time and **Cancel**. Cancel stops the step (and Fiji) and saves nothing from it.
 
 **Package outputs (.zip)** (or `ebmn package ebmn_output`) zips the workspace for sharing or the
-thesis archive: no raw stacks, and no `.pth` unless you add `--weights`.
+thesis archive: no raw stacks, and no `.pth` unless you add `--weights` (cell outlines, `cells.tif`,
+are included: they are small and may hold your fixes).
 
 ## Tips
 
@@ -406,6 +438,7 @@ ebmn ui [stack.tif]                                            # the app
 ebmn detect "<folder>" -o points.csv --workspace "<folder>/ebmn_output"   # CNN candidates
 ebmn measure "<premarked folder>" out/                         # FIJIDTAcc (Python engine)
 ebmn measure "<premarked folder>" out/ --engine fiji --fiji "<Fiji launcher>"  # the macro in Fiji
+ebmn cells "<data folder>" -w "<output folder>"                # outline cells, EBs per cell
 ebmn train "<output folder>/training/training_set.csv" -o my_cnn.pth
 ebmn tune fijidtacc --tables results/*.csv --images data/ -o tune_out   # settings vs your G/B calls
 ebmn package "<output folder>"                                 # zip, no raw images or .pth

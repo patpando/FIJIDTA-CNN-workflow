@@ -849,3 +849,38 @@ def test_measure_all_marked_runs_the_mic_check(widget, tmp_path, qtbot):
     assert t["MIC check"].astype(str).str.startswith("MIC").sum() == 1
     s = pd.read_csv(widget.ws.results_dir / "summary.csv")
     assert int(s["mitotic_MIC"].iloc[0]) == 1
+
+
+def test_cells_find_fix_save(widget, tmp_path, qtbot):
+    """Find cells, fix one by hand on the Cells layer, save: EBs per cell, reloaded with the image."""
+    from ebmn.ui.widget import CELL_COUNTS, CELLS
+    from test_cells import PX, made_up_cells
+
+    dapi, pts, truth = made_up_cells()
+    data = tmp_path / "data"
+    data.mkdir()
+    img = data / "cells.tif"
+    tifffile.imwrite(img, dapi[:, None], imagej=True, resolution=(1 / PX, 1 / PX),
+                     metadata={"axes": "ZCYX", "unit": "micron"})
+    widget.channel.setValue(1)
+    widget.open_folder(str(data))
+    widget.load(str(img))
+    widget.ws.save_marks(img, pts)
+    widget.load(str(img))
+    assert widget.cell_source.count() == 1  # one channel: DAPI only
+    widget.find_cells()
+    qtbot.waitUntil(lambda: widget._job is None and CELLS in widget.viewer.layers, timeout=60000)
+    lay = widget.viewer.layers[CELLS]
+    assert lay.data.max() == 3 and lay.scale[-1] == pytest.approx(PX)
+    texts = list(widget.viewer.layers[CELL_COUNTS].features["text"])
+    assert sorted(int(t.split(": ")[1].split()[0]) for t in texts) == [1, 1, 2]
+    # fix by hand: merge the pair (paint cell 2 as cell 1)
+    one, two = lay.data[70, 60], lay.data[70, 104]
+    d = lay.data.copy()
+    d[d == two] = one
+    lay.data = d
+    table = widget.save_cells()
+    assert len(table) == 2 and sorted(table["ebs_marked"]) == [1, 3]
+    assert "Saved 2 cells" in widget.cells_note.text()
+    widget.load(str(img))  # saved cells come back with the image
+    assert widget.viewer.layers[CELLS].data.max() == 2

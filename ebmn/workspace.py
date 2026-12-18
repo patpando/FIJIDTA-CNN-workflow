@@ -18,8 +18,12 @@ output, one subfolder per image, so a run can be resumed, shared or zipped::
         psf.json                   deconvolution settings, if you deconvolved (see ebmn.psf)
         dapi_deconvolved.tif, psf.tif   the deconvolved DAPI and its PSF, only with "Keep deconvolved stacks"
         results_deconvolved.csv    FIJIDTAcc on the deconvolved data, logs in fijidtacc_deconvolved/
+        cells.tif                  cell outlines (label image: 0 = no cell, 1..n = cells), see ebmn.cells
+        cells.csv                  one row per cell: size, EBs marked, EBs FIJIDTAcc rated good, flag
+        marks_cells.csv            every mark with its cell and distance to the cell's edge
       results/all_results.csv      every image's FIJIDTAcc rows, with ``image_id`` and ``data`` (raw/deconvolved)
       results/summary.csv          per image and data: EBs measured, G/B/S, mean area and intensity
+      results/all_cells.csv        every image's cells (cells.csv with ``image_id``): EBs per cell
       results/compare_*.csv        group comparisons you exported (per group, and every EB with its group)
       results/fijidtacc_runs/      FIJIDTAcc's logs (and EB images, if kept) from batch measuring, one folder per Fiji run
       training/training_set.csv    reviewed marks + deleted suggestions for ebmn train
@@ -143,6 +147,8 @@ class Workspace:
         elif (d / "marks_rois.zip").exists():
             (d / "marks_rois.zip").unlink()
         self.update(image_path, status="reviewed", n_marks=len(marks))
+        if (d / "cells.tif").exists():
+            self.refresh_cell_counts(image_path)
         return d / "marks.csv"
 
     def image_info(self, image_path) -> dict:
@@ -198,6 +204,8 @@ class Workspace:
             self.update(image_path, status="measured", n_measured=len(table), n_good=int((q == "G").sum()))
         else:
             self.update(image_path, status="measured")
+        if variant == "raw" and (d / "cells.tif").exists():
+            self.refresh_cell_counts(image_path, collect=collect)
         if collect:  # a batch collects once at the end instead
             self.collect_results()
         return f
@@ -236,6 +244,99 @@ class Workspace:
 
         f = self.deconvolved_path(image_path)
         return tifffile.imread(f) if f.exists() else None
+
+    # ------------------------------------------------------------------ cells (EBs per cell)
+    def cells_path(self, image_path) -> Path:
+        return self.root / "images" / self.image_id(image_path) / "cells.tif"
+
+    def save_cells(self, image_path, labels, pixel_um: float, marks: pd.DataFrame | None = None,
+                   dapi=None, cfg: dict | None = None, collect: bool = True) -> pd.DataFrame:
+        """Save one image's cell outlines (``cells.tif``), its cell table (``cells.csv``, counting the
+        marks and, if measured, FIJIDTAcc's good EBs) and every mark with its cell (``marks_cells.csv``)."""
+        import numpy as np
+        import tifffile
+
+        from . import cells as cells_mod
+
+        from skimage.segmentation import relabel_sequential
+
+        d = self.image_dir(image_path)
+        labels = relabel_sequential(np.asarray(labels).astype(np.int64))[0]  # cells 1..n, no gaps
+        tifffile.imwrite(d / "cells.tif", labels.astype("uint16" if labels.max() < 65536 else "uint32"),
+                         imagej=True, resolution=(1 / pixel_um, 1 / pixel_um), metadata={"unit": "micron"},
+                         compression="zlib")
+        if marks is None:
+            marks = self.load_marks(image_path)
+        results = self.load_results(image_path)
+        table = cells_mod.cell_table(labels, pixel_um, marks, results, dapi, cfg)
+        table.to_csv(d / "cells.csv", index=False)
+        s = cells_mod.settings(cfg)
+        if marks is not None:
+            cells_mod.assign(marks, labels, pixel_um, edge_warn_um=s["edge_warn_um"]).to_csv(
+                d / "marks_cells.csv", index=False)
+        sm = cells_mod.summary(table)
+        self.update(image_path, n_cells=sm["cells"], ebs_per_cell=round(sm["ebs_per_cell"], 3))
+        if collect:
+            self.collect_cells()
+        return table
+
+    def refresh_cell_counts(self, image_path, collect: bool = True) -> pd.DataFrame | None:
+        """Recount EBs per cell after the marks or FIJIDTAcc results changed (outlines and flags stay)."""
+        from . import cells as cells_mod
+
+        labels, table = self.load_cells(image_path)
+        if labels is None or table is None:
+            return None
+        new = cells_mod.cell_table(labels, 1.0, self.load_marks(image_path), self.load_results(image_path))
+        table = table.drop(columns=["ebs_marked", "ebs_good"], errors="ignore").merge(
+            new[["cell", "ebs_marked", "ebs_good"]], on="cell", how="left")
+        table = table[[c for c in cells_mod.CELL_COLUMNS if c in table] + [c for c in table if c not in cells_mod.CELL_COLUMNS]]
+        sm = cells_mod.summary(table)
+        self.update(image_path, n_cells=sm["cells"], ebs_per_cell=round(sm["ebs_per_cell"], 3))
+        d = self.image_dir(image_path)
+        table.to_csv(d / "cells.csv", index=False)
+        marks = self.load_marks(image_path)
+        if marks is not None and (d / "marks_cells.csv").exists():
+            cells_mod.assign(marks, labels, self._cells_pixel(image_path)).to_csv(d / "marks_cells.csv", index=False)
+        if collect:
+            self.collect_cells()
+        return table
+
+    def _cells_pixel(self, image_path) -> float:
+        """Pixel size stored in cells.tif (µm)."""
+        import tifffile
+
+        with tifffile.TiffFile(self.cells_path(image_path)) as tf:
+            xr = tf.pages[0].tags.get("XResolution")
+            num, den = xr.value if xr is not None else (1, 1)
+        return den / num if num else 1.0
+
+    def load_cells(self, image_path):
+        """``(labels, table)`` saved for this image, or ``(None, None)``."""
+        import tifffile
+
+        f = self.cells_path(image_path)
+        if not f.exists():
+            return None, None
+        t = f.with_name("cells.csv")
+        return tifffile.imread(f), (pd.read_csv(t) if t.exists() else None)
+
+    def collect_cells(self) -> pd.DataFrame:
+        """``results/all_cells.csv``: every image's cells, with ``image_id``."""
+        frames = []
+        for f in sorted((self.root / "images").glob("*/cells.csv")):
+            t = pd.read_csv(f)
+            t.insert(0, "image_id", f.parent.name)
+            frames.append(t)
+        self.results_dir.mkdir(parents=True, exist_ok=True)
+        allc = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+        if frames:
+            allc.to_csv(self.results_dir / "all_cells.csv", index=False)
+        return allc
+
+    def all_cells(self) -> pd.DataFrame:
+        f = self.results_dir / "all_cells.csv"
+        return pd.read_csv(f, dtype={"image_id": str}) if f.exists() else self.collect_cells()
 
     def mark_in_training(self, image_path):
         self.update(image_path, status="in_training")
@@ -325,7 +426,8 @@ class Workspace:
     # ------------------------------------------------------------------ packaging
     def package(self, dst: str | Path | None = None, include_weights: bool = False,
                 include_fiji_outputs: bool = True) -> Path:
-        """Zip the workspace for sharing or archiving. Raw stacks are never included.
+        """Zip the workspace for sharing or archiving. Raw stacks are never included (cell outlines,
+        ``cells.tif``, are: they are small and took work to fix).
 
         Weights (``.pth``) are left out unless ``include_weights``: they are big and belong in a
         GitHub Release or Hugging Face. Their ``.json`` cards are always included.
@@ -338,7 +440,7 @@ class Workspace:
                 rel = f.relative_to(self.root)
                 if not f.is_file() or rel.parts[0] == "exports":
                     continue
-                if (f.suffix.lower() in (".tif", ".tiff") and f.name != "psf.tif") or any(p.endswith(".zarr") for p in rel.parts):
+                if (f.suffix.lower() in (".tif", ".tiff") and f.name not in ("psf.tif", "cells.tif")) or any(p.endswith(".zarr") for p in rel.parts):
                     continue
                 if f.suffix == ".pth" and not include_weights:
                     continue
