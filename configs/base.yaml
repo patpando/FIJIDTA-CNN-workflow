@@ -45,6 +45,13 @@ cells:                     # which cell each EB is in (ebmn.cells); sizes in mic
   large_factor: 1.6        # flag cells bigger than this times the image's median cell
   small_factor: 0.5
   edge_warn_um: 1.5        # EBs closer than this to a cell's edge get "near cell edge"
+  mic_extra_ratio: 2.0     # a 2nd MIC spot on the same MAC's edge counts at 2x the MAC's texture
+  mitotic_search: true     # MICs away from the MAC too (a dividing MIC's daughters): 3-4 per cell possible
+  mitotic_min_contrast: 0.12   # such a spot: at least this fraction of the MAC's brightness
+  mitotic_noise_ratio: 25.0    # and this many times the cell's noise
 
 stats:                     # mixed model (ebmn.mixed); runs in R with glmmTMB and emmeans
   rscript: null            # path to Rscript if it is not on the PATH (or set EBMN_RSCRIPT)
+
+eb_stacks:                 # images/<id>/eb_stacks after measuring (ebmn.eb_stacks): ~0.3 MB per EB
+  save: true               # every EB's box (all slices, all channels) + selection mask, and a 50 µm view

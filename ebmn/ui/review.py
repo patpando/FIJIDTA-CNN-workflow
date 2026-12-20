@@ -121,6 +121,7 @@ COLORS = ["gray", "cyan", "magenta", "yellow", "red", "green", "blue", "white"]
 EB_PAGE = 5
 CELL_PAGE = 6
 EDIT_LAYER = "EB selection (edit)"
+DRAW_LAYER = "Draw cell outline"
 GOOD, BAD, ACCENT = "#5fd068", "#ff6b6b", "#6ab0ff"
 
 
@@ -152,37 +153,71 @@ def _set_checked(buttons, labels, value):
 
 
 class ImageData:
-    """What the pictures of one image need, read once: lazy DAPI and MIC channel, calibration, MIC ratios."""
+    """What the pictures of one image need, read once and kept while the image is on screen: each channel as a
+    :class:`ebmn.stack.PlaneReader` (a slice is read only when needed, the file stays open), the saved EB
+    stacks (:mod:`ebmn.eb_stacks`: the EB rows then need no read of the big image at all), the cell outlines,
+    nuclei and marks of the cell rows, calibration and MIC ratios."""
 
     def __init__(self, win, image_id: str, path: Path):
+        from .. import eb_stacks
+
         main = win.main
+        self.win = win
         self.image_id, self.path = image_id, path
         si = stack.stack_info(path)
         cal = main._calibration(si, path)
         self.pixel_um = cal["pixel_um"][0] or 1.0
         self.z_um = cal["z_um"][0]
         ch = main.channel.value()
-        self.dapi = stack.lazy_dapi(path, ch)
+        self.n_channels = si.shape[1]
+        self.dapi_channel = ch
+        self._stacks: dict[int, stack.PlaneReader] = {}
+        self.dapi = self.stack(ch)
         self.check_channel = win.check_channel(si.shape[1], ch)
-        self.check = stack.lazy_dapi(path, self.check_channel) if self.check_channel else None
-        f = main.ws.root / "images" / image_id / "channel_check.csv"
+        self.check = self.stack(self.check_channel) if self.check_channel else None
+        self.folder = main.ws.root / "images" / image_id
+        f = self.folder / "channel_check.csv"
         self.ratios = {}
         if f.exists() and self.check_channel:
             c = pd.read_csv(f)
             col = f"Ch{self.check_channel} ratio"
             if col in c and "Mark" in c:
                 self.ratios = dict(zip(c["Mark"].astype(int), c[col].astype(float)))
-        self.n_channels = si.shape[1]
-        self.dapi_channel = ch
-        self._stacks = {ch: self.dapi}
+        self.saved = eb_stacks.Saved.of(self.folder / eb_stacks.DIR)
+        self._crops: dict = {}
         self._planes = {}
         self._proj = None
         self._mac = None
+        self._cells = None
+        self.mitotic_cache = None
 
     def stack(self, c: int):
         if c not in self._stacks:
-            self._stacks[c] = stack.lazy_dapi(self.path, c)
+            self._stacks[c] = stack.PlaneReader(self.path, c)
         return self._stacks[c]
+
+    def crop(self, row: pd.Series):
+        """This EB's saved crops (or None: measured before EB stacks were saved, or measured again since)."""
+        if self.saved is None:
+            return None
+        k = int(row["Mark"])
+        if k not in self._crops:
+            try:
+                self._crops[k] = self.saved.crop(row)
+            except Exception:  # noqa: BLE001 - a damaged file: read the big image instead
+                self._crops[k] = None
+        return self._crops[k]
+
+    def for_row(self, row: pd.Series, c: int):
+        """Channel ``c`` for one EB row: its saved crops when there are some, else the whole channel."""
+        crop = self.crop(row)
+        return stack.CropStack(self.stack(c), crop, c) if crop is not None else self.stack(c)
+
+    def reload_saved(self):
+        from .. import eb_stacks
+
+        self.saved = eb_stacks.Saved.of(self.folder / eb_stacks.DIR)
+        self._crops = {}
 
     def cell_plane(self, c: int, transmitted: bool):
         """A 2D picture of channel ``c`` for the cell rows: DIC's sharpest slice (most contrast), or the max
@@ -193,17 +228,13 @@ class ImageData:
                 sd = [float(np.asarray(st[z], np.float32).std()) for z in range(st.shape[0])]
                 self._planes[c] = np.asarray(st[int(np.argmax(sd))], np.float32)
             else:
-                from ..cells import projection
-
-                self._planes[c] = projection(st, "max")
+                self._planes[c] = np.asarray(st.max(), np.float32)
         return self._planes[c]
 
     @property
     def projection(self):
         if self._proj is None:
-            from ..cells import projection
-
-            self._proj = projection(self.dapi, "max")
+            self._proj = np.asarray(self.dapi.max(), np.float32)
         return self._proj
 
     def mac(self, cfg):
@@ -212,6 +243,26 @@ class ImageData:
 
             self._mac = macronuclei(self.projection, self.pixel_um, settings(cfg))
         return self._mac
+
+    def cells(self):
+        """(labels, nuclei, marks with cells) saved for this image, read once (None where missing)."""
+        if self._cells is None:
+            import tifffile
+
+            f = self.folder
+            labels = tifffile.imread(f / "cells.tif") if (f / "cells.tif").exists() else None
+            nuc = pd.read_csv(f / "nuclei.csv") if (f / "nuclei.csv").exists() else None
+            marks = pd.read_csv(f / "marks_cells.csv") if (f / "marks_cells.csv").exists() else None
+            self._cells = (labels, nuc, marks)
+        return self._cells
+
+    def cells_changed(self):
+        self._cells = None
+        self.mitotic_cache = None
+
+    def close(self):
+        for st in self._stacks.values():
+            st.close()
 
 
 class EBRow(QFrame):
@@ -258,6 +309,18 @@ class EBRow(QFrame):
         self.note.setPlaceholderText("note (optional)")
         self.note.editingFinished.connect(lambda: self.set("note", self.note.text(), advance=False))
         side.addWidget(self.note)
+        r = QHBoxLayout()
+        self.cell_btn = QPushButton("Its cell ▸")
+        self.cell_btn.setToolTip("Show this EB's cell on the Cells tab.")
+        self.cell_btn.clicked.connect(lambda _c=False: self.win.go_to_cell(str(self.row["image_id"]), self.cell))
+        self.cell_btn.setEnabled(self.cell is not None)
+        r.addWidget(self.cell_btn)
+        self.stack_btn = QPushButton("Saved stack…")
+        self.stack_btn.setToolTip("Open this EB's saved stack (every slice and channel, and FIJIDTAcc's selection "
+                                  "mask) in its own viewer.")
+        self.stack_btn.clicked.connect(lambda _c=False: self.win.open_eb_stack(self.row))
+        r.addWidget(self.stack_btn)
+        side.addLayout(r)
         side.addStretch(1)
         holder = QWidget()
         holder.setLayout(side)
@@ -269,6 +332,15 @@ class EBRow(QFrame):
     @property
     def key(self):
         return str(self.row["image_id"]), int(self.row["Mark"]), str(self.row.get("data", "raw"))
+
+    @property
+    def cell(self) -> int | None:
+        c = self.row.get("cell")
+        return int(float(c)) if c is not None and pd.notna(c) and float(c) > 0 else None
+
+    def mousePressEvent(self, ev):  # noqa: N802 - Qt name
+        self.win.select_eb(self)
+        super().mousePressEvent(ev)
 
     def set(self, field, value, advance=True, **extra):
         iid, mark, data = self.key
@@ -301,7 +373,13 @@ class EBRow(QFrame):
         cell = r.get("cell")
         where = (f" · cell {int(cell)}" if pd.notna(cell) and float(cell) > 0 else " · in no cell" if pd.notna(cell) else "")
         over = str(r.get("over_mac", "")).lower() in ("true", "1")
-        over_txt = f" · <b style='color:#f0a030'>over a MAC</b>" if over else ""
+        over_txt = " · <b style='color:#f0a030'>over a MAC</b>" if over else ""
+        crop = None
+        try:
+            crop = self.win.image_data(iid).crop(r) if data == "raw" else None
+        except Exception:  # noqa: BLE001
+            pass
+        self.stack_btn.setEnabled(crop is not None)
         fixed = ""
         if sel in ("threshold", "redrawn"):
             fixed = f"<br>Fixed ({sel}): {float(st['area_um2']):.2f} µm²" if st.get("area_um2", "") != "" else ""
@@ -312,8 +390,9 @@ class EBRow(QFrame):
         if draw:
             self.pic.setPixmap(to_pixmap(self.win.strip(self.row)))
 
-    def set_current(self, on: bool):
-        self.setStyleSheet(f"EBRow {{ border: 2px solid {ACCENT}; }}" if on else "")
+    def set_current(self, on: bool, linked: bool = False):
+        self.setStyleSheet(f"EBRow {{ border: 2px solid {ACCENT}; }}" if on else
+                           f"EBRow {{ border: 2px dashed {ACCENT}; }}" if linked else "")
 
 
 class SelectionDialog(QDialog):
@@ -458,11 +537,48 @@ class CellRow(QFrame):
         for b in (self.o_ok, self.o_fix, self.o_done):
             r.addWidget(b)
         side.addLayout(r)
+        # quick outline tools: each one saves at once and logs the edit (no painting needed)
+        r = QHBoxLayout()
+        flag = str(row.get("flag", "") or "")
+        self.split_btn = QPushButton("Split in 2")
+        self.split_btn.setToolTip("Two cells outlined as one: cut midway between its MACs (or through a MAC that is "
+                                  "two touching ones, or across the middle).")
+        if "large" in flag or "2+" in flag:
+            self.split_btn.setStyleSheet("QPushButton { background-color: #f0a030; color: black; font-weight: bold; }")
+        self.split_btn.clicked.connect(lambda _c=False: self.win.edit_cell(self, "split"))
+        r.addWidget(self.split_btn)
+        self.merge_with = QComboBox()
+        self.merge_with.setToolTip("Neighbouring cells: pick one and click Merge (two halves of one cell).")
+        r.addWidget(self.merge_with)
+        b = QPushButton("Merge")
+        b.clicked.connect(lambda _c=False: self.win.edit_cell(self, "merge", other=self.merge_with.currentData()))
+        r.addWidget(b)
+        side.addLayout(r)
+        r = QHBoxLayout()
+        for text, what, tip in (("Grow", "grow", "1 µm bigger, into the background only"),
+                                ("Shrink", "shrink", "1 µm smaller"),
+                                ("Redraw…", "redraw", "Click around the cell in the viewer (polygon), then 'Use drawn'"),
+                                ("Delete", "delete", "Not a cell: remove the outline")):
+            b = QPushButton(text)
+            b.setToolTip(tip)
+            b.clicked.connect(lambda _c=False, w=what: self.win.edit_cell(self, w))
+            r.addWidget(b)
+        self.use_drawn = QPushButton("Use drawn")
+        self.use_drawn.setEnabled(False)
+        self.use_drawn.clicked.connect(lambda _c=False: self.win.edit_cell(self, "polygon"))
+        r.addWidget(self.use_drawn)
+        side.addLayout(r)
+        self.ebs_btn = QPushButton("Its EBs ▸")
+        self.ebs_btn.setToolTip("Show the EBs in this cell on the EBs tab.")
+        self.ebs_btn.clicked.connect(lambda _c=False: self.win.go_to_ebs(str(self.row["image_id"]), int(self.row["cell"])))
         self.add_btn = QPushButton("Add missed EB here…")
         self.add_btn.setToolTip("Mark an EB in this cell that has no blue cross (opens the viewer in add mode).")
         self.add_btn.clicked.connect(lambda _c=False: self.win.add_eb(str(self.row["image_id"]), float(self.row["x"]),
                                                                       float(self.row["y"])))
-        side.addWidget(self.add_btn)
+        r = QHBoxLayout()
+        r.addWidget(self.ebs_btn)
+        r.addWidget(self.add_btn)
+        side.addLayout(r)
         r = QHBoxLayout()
         self.macs, self.mics = QSpinBox(), QSpinBox()
         for lab, sp, field in (("MACs", self.macs, "macronuclei"), ("MICs", self.mics, "micronuclei")):
@@ -479,7 +595,7 @@ class CellRow(QFrame):
         side.addStretch(1)
         holder = QWidget()
         holder.setLayout(side)
-        holder.setFixedWidth(420)
+        holder.setFixedWidth(440)
         lay.addWidget(holder)
         lay.addStretch(1)
         self.refresh(draw=True)
@@ -487,6 +603,13 @@ class CellRow(QFrame):
     @property
     def key(self):
         return str(self.row["image_id"]), int(self.row["cell"])
+
+    def mousePressEvent(self, ev):  # noqa: N802 - Qt name
+        self.win.select_cell(self)
+        super().mousePressEvent(ev)
+
+    def set_current(self, on: bool):
+        self.setStyleSheet(f"CellRow {{ border: 2px solid {ACCENT}; }}" if on else "")
 
     def set(self, field, value):
         iid, cell = self.key
@@ -524,7 +647,20 @@ class CellRow(QFrame):
             + (f" · over a MAC: {int(r['ebs_over_mac'])}" if pd.notna(r.get("ebs_over_mac")) and int(r["ebs_over_mac"]) else "")
             + (f"<br><b style='color:#f0a030'>⚑ {flag}</b>" if flag else "")
             + f"<br><span style='color:#aaa'>found: {r.get('macronuclei', '–')} MAC, {r.get('micronuclei', '–')} MIC</span>")
+        mitotic = r.get("mitotic_mics")
+        if pd.notna(mitotic) and str(mitotic) not in ("", "nan") and int(float(mitotic)):
+            self.title.setText(self.title.text() + f" <span style='color:#aaa'>({int(float(mitotic))} away from the MAC: mitotic)</span>")
+        n_ebs = int(r.get("ebs_marked", 0) or 0)
+        self.ebs_btn.setText(f"Its EBs ({n_ebs}) ▸")
+        self.ebs_btn.setEnabled(n_ebs > 0)
         if draw:
+            self.merge_with.clear()
+            labels = self.win.image_data(iid).cells()[0]
+            if labels is not None:
+                from ..cells import neighbours
+
+                for c in neighbours(labels, cell):
+                    self.merge_with.addItem(f"with cell {c}", c)
             self.pic.setPixmap(to_pixmap(self.win.cell_picture(self.row)))
 
 
@@ -543,6 +679,7 @@ class ReviewWindow(QWidget):
         self.cell_page = 0
         self.current = 0
         self.rows: list[EBRow] = []
+        self.cell_rows: list[CellRow] = []
         self.show_overview = True
         self._key_labels: list[tuple[QLabel, tuple]] = []
         try:
@@ -613,6 +750,12 @@ class ReviewWindow(QWidget):
             b = QPushButton(text)
             b.clicked.connect(lambda _c=False, s=slot: s())
             pager.addWidget(b)
+        b = QPushButton("✓ All good, next page")
+        b.setStyleSheet(f"QPushButton {{ background-color: {GOOD}; color: black; font-weight: bold; }}")
+        b.setToolTip("Every EB on this page: FIJIDTAcc's call and its selection are right (the MIC check too, "
+                     "where it flagged one). Calls you already made are kept. Logged as 'All good'. Then the next page.")
+        b.clicked.connect(lambda _c=False: self.all_good_ebs())
+        pager.addWidget(b)
         self.page_label = QLabel()
         pager.addWidget(self.page_label)
         pager.addStretch(1)
@@ -640,6 +783,12 @@ class ReviewWindow(QWidget):
             b = QPushButton(text)
             b.clicked.connect(lambda _c=False, d=d: self.turn_cells(d))
             pager.addWidget(b)
+        b = QPushButton("✓ All good, next image")
+        b.setStyleSheet(f"QPushButton {{ background-color: {GOOD}; color: black; font-weight: bold; }}")
+        b.setToolTip("Every cell of this image without a flag: keep it, outline OK. Flagged cells (orange) are left "
+                     "for you. Calls you already made are kept. Logged as 'All good'. Then the next image.")
+        b.clicked.connect(lambda _c=False: self.all_good_cells())
+        pager.addWidget(b)
         self.cell_label = QLabel()
         pager.addWidget(self.cell_label)
         pager.addStretch(1)
@@ -654,7 +803,8 @@ class ReviewWindow(QWidget):
         self.cell_area.setWidgetResizable(True)
         wl.addWidget(self.cell_area, 1)
         self.tabs.addTab(w, "Cells")
-        self.tabs.currentChanged.connect(lambda i: self.show_cells() if i == 1 else None)
+        self.focus: dict = {}  # what was picked last on either tab: {"image", "cell", "mark"}; the other tab follows
+        self.tabs.currentChanged.connect(self._tab_changed)
 
         for key, fn in (("G", lambda: self._key("quality", "G")), ("B", lambda: self._key("quality", "B")),
                         ("M", lambda: self._key("mic", "MIC")), ("N", lambda: self._key("mic", "not MIC")),
@@ -678,7 +828,7 @@ class ReviewWindow(QWidget):
     def image_data(self, image_id: str) -> ImageData:
         if image_id not in self._data:
             if len(self._data) > 4:
-                self._data.pop(next(iter(self._data)))
+                self._data.pop(next(iter(self._data))).close()
             path = self.review.image_path(image_id)
             if path is None:
                 raise FileNotFoundError(f"{image_id} is not in this workspace's manifest")
@@ -690,6 +840,9 @@ class ReviewWindow(QWidget):
 
         d = self.image_data(str(row["image_id"]))
         iid, mark, data = str(row["image_id"]), int(row["Mark"]), str(row.get("data", "raw"))
+        raw = data == "raw"  # saved EB stacks are of the raw image
+        dapi = d.for_row(row, d.dapi_channel) if raw else d.dapi
+        crop = d.crop(row) if raw else None
         st = self.review.eb(iid, mark, data) if mask is None else {}
         if st.get("selection") == "redrawn":
             got = self.review.load_selection(iid, mark, data)
@@ -698,17 +851,18 @@ class ReviewWindow(QWidget):
             from ..review import reselect
 
             thr = float(st["threshold"])
-            mask = reselect(d.dapi, row, d.pixel_um, thr, self.cfg, d.z_um)[0]
+            mask = reselect(dapi, row, d.pixel_um, thr, self.cfg, d.z_um)[0]
         extra = []
         if checks:
             for c in self.shown_channels(d):
                 is_check = c == d.check_channel
                 r = d.ratios.get(mark) if is_check else None
                 flag = is_check and str(row.get("MIC check", "")).startswith("MIC")
-                extra.append({"stack": d.stack(c), "label": self.channel_label(c), "color": self.color(c),
-                              "ratio": r, "flag": flag})
-        return eb_strip(d.dapi, row, d.pixel_um, self.cfg, d.z_um, mask=mask, extra=extra,
-                        dapi_color=self.color(d.dapi_channel), style=self.style())
+                extra.append({"stack": d.for_row(row, c) if raw else d.stack(c), "label": self.channel_label(c),
+                              "color": self.color(c), "ratio": r, "flag": flag})
+        return eb_strip(dapi, row, d.pixel_um, self.cfg, d.z_um, mask=mask, extra=extra,
+                        dapi_color=self.color(d.dapi_channel), style=self.style(),
+                        auto_mask=crop.mask if crop is not None else None)
 
     # -------------------------------------------------------------- channels and colours
     def _first_image(self) -> ImageData | None:
@@ -862,12 +1016,13 @@ class ReviewWindow(QWidget):
         """(image id, queue rows) per page: the queue split by image (in review order), at most EB_PAGE rows."""
         if not len(self.queue):
             return []
-        order = list(dict.fromkeys(self.queue["image_id"].astype(str)))
-        pages = []
-        for iid in order:
-            idx = [i for i in range(len(self.queue)) if str(self.queue.iloc[i]["image_id"]) == iid]
-            for k in range(0, len(idx), EB_PAGE):
-                pages.append((iid, idx[k:k + EB_PAGE]))
+        if getattr(self, "_pages_of", None) is not None and self._pages_of[0] is self.queue:
+            return self._pages_of[1]
+        by: dict[str, list[int]] = {}
+        for i, iid in enumerate(self.queue["image_id"].astype(str)):
+            by.setdefault(iid, []).append(i)
+        pages = [(iid, idx[k:k + EB_PAGE]) for iid, idx in by.items() for k in range(0, len(idx), EB_PAGE)]
+        self._pages_of = (self.queue, pages)
         return pages
 
     def _image_header(self, iid: str, part: str = "") -> QWidget:
@@ -891,6 +1046,16 @@ class ReviewWindow(QWidget):
                         "and counted in their cells.")
         meas.clicked.connect(lambda _c=False: self.measure_added(iid))
         top.addWidget(meas)
+        try:
+            has_stacks = self.image_data(iid).saved is not None
+        except Exception:  # noqa: BLE001
+            has_stacks = True
+        if not has_stacks and not self.review._image_results(iid).empty:
+            sv = QPushButton("Save EB stacks")
+            sv.setToolTip("Measured before EB stacks were saved: save every EB's box (all slices and channels) and "
+                          "FIJIDTAcc's selection mask now (images/<id>/eb_stacks). Review rows then load faster.")
+            sv.clicked.connect(lambda _c=False: self.save_eb_stacks(iid))
+            top.addWidget(sv)
         btn = QPushButton("Hide overview" if self.show_overview else "Show overview")
         top.addWidget(btn)
         lay.addLayout(top)
@@ -925,7 +1090,6 @@ class ReviewWindow(QWidget):
 
     def overview_picture(self, iid: str):
         """The whole image: every EB numbered and coloured by its call, cells, MACs and MICs, and the counts."""
-        import tifffile
 
         from ..review_pictures import overview
 
@@ -949,8 +1113,7 @@ class ReviewWindow(QWidget):
                 m = pd.read_csv(mf)
                 ebs = pd.DataFrame({"x": m["x"], "y": m["y"], "mark": range(1, len(m) + 1)})
                 title = f"{len(m)} EBs marked, not measured yet"
-        labels = tifffile.imread(folder / "cells.tif") if (folder / "cells.tif").exists() else None
-        nuc = pd.read_csv(folder / "nuclei.csv") if (folder / "nuclei.csv").exists() else None
+        labels, nuc, _ = d.cells()
         if labels is not None:
             cq = self.review.cells_queue([iid])
             kept = cq[cq["counted"].astype(bool)] if len(cq) else cq
@@ -1043,7 +1206,41 @@ class ReviewWindow(QWidget):
         return dlg
 
     def rows_changed(self):
-        self.status.setText(self.review.summary_text())
+        """Quick count of this list (the whole workspace summary reads every image's table: only on reload)."""
+        for d in self._data.values():
+            d.mitotic_cache = None
+        self.status.setText(self.quick_status())
+
+    def quick_status(self) -> str:
+        parts = []
+        if len(self.queue):
+            k = self.queue[["image_id", "Mark"]].astype({"image_id": str})
+            k["Mark"] = k["Mark"].astype(int)
+            r = self.review.ebs
+            done = pd.DataFrame({"image_id": r["image_id"].astype(str),
+                                 "Mark": pd.to_numeric(r["mark"], errors="coerce"), "q": r["quality"].astype(str),
+                                 "sel": r["selection"].astype(str), "mic": r["mic"].astype(str),
+                                 "data": r["data"].astype(str)})
+            done = done[(done["data"] == str(self.queue["data"].iloc[0])) & done["Mark"].notna()]
+            m = k.merge(done.astype({"Mark": int}), on=["image_id", "Mark"], how="left")
+            n_done = int(m["q"].isin(QUALITY).sum())
+            parts.append(f"EBs here: {n_done} of {len(k)} reviewed.")
+            auto = self.queue["Quality"].astype(str).to_numpy()
+            flips = int(((m["q"].isin(QUALITY)).to_numpy() & (m["q"].to_numpy() != auto)).sum())
+            if flips:
+                parts.append(f"{flips} call(s) changed.")
+            ok, fixed = int((m["sel"] == "ok").sum()), int(m["sel"].isin(["threshold", "redrawn"]).sum())
+            if ok or fixed:
+                parts.append(f"Selections: {ok} ok, {fixed} fixed.")
+            if m["mic"].isin(MIC).any():
+                parts.append(f"MIC check: {int((m['mic'] == 'MIC').sum())} confirmed, "
+                             f"{int((m['mic'] == 'not MIC').sum())} not a MIC.")
+        if len(self.cells):
+            c = self.review.cells
+            have = set(zip(c["image_id"].astype(str), pd.to_numeric(c["cell"], errors="coerce")))
+            n = sum((str(i), float(x)) in have for i, x in zip(self.cells["image_id"], self.cells["cell"]))
+            parts.append(f"Cells here: {n} of {len(self.cells)} reviewed.")
+        return " ".join(parts) or self.review.summary_text()
 
     # -------------------------------------------------------------- cells
     def cell_image_ids(self) -> list[str]:
@@ -1076,6 +1273,7 @@ class ReviewWindow(QWidget):
     def _fill_cells(self):
         box = QWidget()
         bl = QVBoxLayout(box)
+        self.cell_rows: list[CellRow] = []
         images = list(dict.fromkeys(self.cells["image_id"].astype(str))) if len(self.cells) else []
         self.cell_page = min(self.cell_page, max(len(images) - 1, 0))
         if images:
@@ -1084,7 +1282,9 @@ class ReviewWindow(QWidget):
             bl.addWidget(self._image_header(iid, f"· {len(rows)} cells"))
             for i in range(len(rows)):
                 try:
-                    bl.addWidget(CellRow(self, rows.iloc[i]))
+                    w = CellRow(self, rows.iloc[i])
+                    self.cell_rows.append(w)
+                    bl.addWidget(w)
                 except Exception as e:  # noqa: BLE001
                     bl.addWidget(QLabel(f"cell {rows.iloc[i].get('cell')} of {iid}: {e}"))
             self.cell_label.setText(f"Image {self.cell_page + 1} of {len(images)} · {len(self.cells)} cells in all")
@@ -1093,23 +1293,267 @@ class ReviewWindow(QWidget):
         bl.addStretch(1)
         self.cell_area.setWidget(box)
 
+    # -------------------------------------------------------------- the two tabs follow each other
+    def _tab_changed(self, i: int):
+        if i == 1:
+            self.show_cells()
+            f = self.focus
+            if f.get("image"):
+                self.go_to_cell(f["image"], f.get("cell"), switch=False)
+        elif self.focus.get("from") == "cell":
+            self.go_to_ebs(self.focus["image"], self.focus.get("cell"), switch=False)
+
+    def select_eb(self, row: "EBRow"):
+        if row in self.rows:
+            for r in self.rows:
+                r.set_current(False)
+            self.current = self.rows.index(row)
+            row.set_current(True)
+        iid, mark, _ = row.key
+        self.focus = {"image": iid, "cell": row.cell, "mark": mark, "from": "eb"}
+
+    def select_cell(self, row: "CellRow"):
+        for r in self.cell_rows:
+            r.set_current(r is row)
+        iid, cell = row.key
+        self.focus = {"image": iid, "cell": cell, "from": "cell"}
+
+    def go_to_cell(self, iid: str, cell: int | None, switch: bool = True):
+        """Cells tab at this image, the cell highlighted and scrolled to."""
+        if switch:
+            self.focus = {"image": iid, "cell": cell, "from": "eb"}
+            self.tabs.blockSignals(True)
+            self.tabs.setCurrentIndex(1)
+            self.tabs.blockSignals(False)
+            self.show_cells()
+        images = list(dict.fromkeys(self.cells["image_id"].astype(str))) if len(self.cells) else []
+        if iid not in images:
+            return self.status.setText(f"{iid} has no saved cells in this list.")
+        if images.index(iid) != self.cell_page:
+            self.cell_page = images.index(iid)
+            self._fill_cells()
+        for r in self.cell_rows:
+            on = cell is not None and r.key[1] == int(cell)
+            r.set_current(on)
+            if on:
+                self.cell_area.ensureWidgetVisible(r)
+                self.cell_area.horizontalScrollBar().setValue(0)
+
+    def go_to_ebs(self, iid: str, cell: int | None, switch: bool = True):
+        """EBs tab at the first EB of this image in ``cell``; that cell's EBs get a dashed frame."""
+        if switch:
+            self.focus = {"image": iid, "cell": cell, "from": "cell"}
+            self.tabs.blockSignals(True)
+            self.tabs.setCurrentIndex(0)
+            self.tabs.blockSignals(False)
+        pages = self._pages()
+        if not len(self.queue) or "cell" not in self.queue:
+            return self.status.setText("These EBs have no cells yet.")
+        q = self.queue
+        in_cell = (q["image_id"].astype(str) == iid) & (pd.to_numeric(q["cell"], errors="coerce") == (cell or -1))
+        hits = list(np.nonzero(in_cell.to_numpy())[0])
+        if not hits:
+            hits = list(np.nonzero((q["image_id"].astype(str) == iid).to_numpy())[0])
+            if not hits:
+                return self.status.setText(f"No EBs of {iid} in this list (change 'Review' to this image).")
+            self.status.setText(f"No EB in cell {cell} in this list; showing {iid}.")
+        for pi, (_, idx) in enumerate(pages):
+            if hits[0] in idx:
+                self.page, self.current = pi, idx.index(hits[0])
+                break
+        self._fill_rows()
+        page_idx = pages[self.page][1]
+        for k, r in enumerate(self.rows):
+            r.set_current(k == self.current, linked=page_idx[k] in hits)
+        if self.rows:
+            self.eb_area.ensureWidgetVisible(self.rows[self.current])
+
+    # -------------------------------------------------------------- All good
+    def all_good_ebs(self):
+        pages = self._pages()
+        if not pages:
+            return
+        idx = pages[self.page][1]
+        n = self.review.accept_ebs(self.queue.iloc[idx])
+        for r in self.rows:
+            r.refresh()
+        self.rows_changed()
+        msg = f"All good: {n} EB(s) confirmed on this page."
+        if self.page < len(pages) - 1:
+            self.turn(1)
+        self.status.setText(msg + " " + self.quick_status())
+
+    def all_good_cells(self):
+        images = list(dict.fromkeys(self.cells["image_id"].astype(str))) if len(self.cells) else []
+        if not images:
+            return
+        iid = images[self.cell_page]
+        n, left = self.review.accept_cells(self.cells[self.cells["image_id"].astype(str) == iid])
+        for r in self.cell_rows:
+            r.refresh()
+        msg = f"All good: {n} cell(s) of {iid} kept." + (f" {left} flagged cell(s) left for you." if left else "")
+        if left:  # stay: the flagged cells need a decision
+            self.status.setText(msg)
+            for r in self.cell_rows:
+                if str(r.row.get("flag", "") or "") not in ("", "nan") and not self.review.cell(*r.key).get("keep"):
+                    self.cell_area.ensureWidgetVisible(r)
+                    break
+            return
+        self.turn_cells(1)
+        self.status.setText(msg + " " + self.quick_status())
+
+    # -------------------------------------------------------------- cell outline tools
+    def edit_cell(self, row: "CellRow", what: str, other: int | None = None):
+        """grow / shrink / split / merge / delete / redraw (start drawing) / polygon (use the drawing):
+        cells.tif changed, the cell table recounted (cell numbers kept) and the edit logged."""
+        from .. import cells as cm
+
+        iid, cell = row.key
+        d = self.image_data(iid)
+        labels = d.cells()[0]
+        if labels is None:
+            return self.status.setText("This image has no saved cells.")
+        cfg = self.main._cells_cfg()
+        new, how = None, ""
+        if what == "redraw":
+            return self._start_drawing(row)
+        if what == "grow":
+            out = cm.grow(labels, cell, 1.0, d.pixel_um)
+        elif what == "shrink":
+            out = cm.shrink(labels, cell, 1.0, d.pixel_um)
+        elif what == "merge":
+            if not other:
+                return self.status.setText("No neighbouring cell to merge with.")
+            out = cm.merge(labels, cell, int(other))
+        elif what == "delete":
+            out = cm.delete(labels, cell)
+        elif what == "split":
+            out, new, how = cm.split(labels, cell, d.projection, d.pixel_um, cfg, mac=d.mac(cfg))
+        elif what == "polygon":
+            pts = self._drawn_polygon()
+            if pts is None:
+                return self.status.setText("Draw the outline in the viewer first (Redraw…).")
+            out = cm.polygon(labels, cell, pts)
+        else:
+            raise ValueError(what)
+        if np.array_equal(out, labels):
+            return self.status.setText(f"Cell {cell}: nothing changed.")
+        marks = self.main.ws.load_marks(d.path)
+        if marks is None:
+            try:
+                marks = stack.read_marks(d.path)
+            except Exception:  # noqa: BLE001
+                marks = None
+        self.main.ws.save_cells(d.path, out, d.pixel_um, marks, d.projection, cfg, relabel=False)
+        verb = {"grow": "grown", "shrink": "shrunk", "merge": "merged", "delete": "deleted", "split": "split",
+                "polygon": "redrawn"}[what]
+        self.review.cell_edited(iid, cell, verb, other=other, new=new)
+        d.cells_changed()
+        self._cells_saved(iid, d)
+        self.status.setText(f"Cell {cell} {verb}" + (f" ({how}; the other half is cell {new})" if new else "")
+                            + (f" with cell {other}" if what == "merge" else "") + ". Saved and recounted.")
+
+    def _cells_saved(self, iid: str, d: "ImageData"):
+        """After an outline edit: cell rows, the EBs' cells and the open viewer follow."""
+        self.cells = self.review.cells_queue(self.cell_image_ids())
+        self._fill_cells()
+        mc = self.main.ws.root / "images" / iid / "marks_cells.csv"
+        if len(self.queue) and mc.exists() and {"User X", "User Y"} <= set(self.queue):
+            m = pd.read_csv(mc)
+            key = lambda a, b: (np.round(a.astype(float), 1).astype(str) + "," + np.round(b.astype(float), 1).astype(str))  # noqa: E731
+            m = m.assign(_k=key(m["x"], m["y"])).drop_duplicates("_k").set_index("_k")
+            here = self.queue["image_id"].astype(str) == iid
+            k = key(self.queue.loc[here, "User X"], self.queue.loc[here, "User Y"])
+            self.queue.loc[here, "cell"] = k.map(m["cell"]).values
+        main = self.main
+        if main.path is not None and Path(main.path).resolve() == Path(d.path).resolve() and main._layer("Cells") is not None:
+            labels = d.cells()[0]
+            main._layer("Cells").data = labels.astype(np.int32)
+            main._update_cell_counts()
+
+    def _start_drawing(self, row: "CellRow"):
+        main = self.main
+        d = self.image_data(str(row.row["image_id"]))
+        if main.path is None or Path(main.path).resolve() != Path(d.path).resolve():
+            main.load(d.path)
+        if DRAW_LAYER in main.viewer.layers:
+            main.viewer.layers.remove(DRAW_LAYER)
+        layer = main.viewer.add_shapes(name=DRAW_LAYER, scale=main._scale()[1:], edge_color="yellow",
+                                       face_color="transparent", edge_width=0.4)
+        layer.mode = "add_polygon"
+        main.viewer.layers.selection.active = layer
+        _, py, px = main._scale()
+        main.viewer.camera.center = (main.viewer.camera.center[0], (float(row.row["y"]) - 0.5) * py,
+                                     (float(row.row["x"]) - 0.5) * px)
+        for r in self.cell_rows:
+            r.use_drawn.setEnabled(r is row)
+        self.status.setText(f"Cell {int(row.row['cell'])}: click around the cell in the viewer, double-click to close "
+                            "the outline, then 'Use drawn'.")
+
+    def _drawn_polygon(self):
+        main = self.main
+        layer = main.viewer.layers[DRAW_LAYER] if DRAW_LAYER in main.viewer.layers else None
+        if layer is None or not len(layer.data):
+            return None
+        pts = np.asarray(layer.data[-1])[:, -2:]  # (row, column) in pixels
+        main.viewer.layers.remove(DRAW_LAYER)
+        return pts
+
+    # -------------------------------------------------------------- saved EB stacks
+    def open_eb_stack(self, row: pd.Series):
+        """This EB's saved stack (every slice and channel) with FIJIDTAcc's selection, in its own small viewer."""
+        import napari
+
+        d = self.image_data(str(row["image_id"]))
+        crop = d.crop(row)
+        if crop is None:
+            return self.status.setText("No saved stack for this EB: measure the image again, or 'Save EB stacks'.")
+        z_um = d.z_um or 1.0
+        scale = (z_um, d.pixel_um, d.pixel_um)
+        v = napari.Viewer(title=f"EB {int(row['Mark'])} · {row['image_id']} (saved stack)", show=True)
+        data = crop.stack[:, :-1]  # (Z, C, n, n)
+        for c in range(data.shape[1]):
+            v.add_image(data[:, c], name=self.channel_label(c + 1), scale=scale, blending="additive",
+                        colormap=self.color(c + 1) if self.color(c + 1) in COLORS else "gray",
+                        visible=(c + 1) in ([d.dapi_channel] + self.shown_channels(d)[:1]))
+        mask = crop.stack[:, -1] > 0
+        lab = v.add_labels(mask.astype(np.uint8), name="FIJIDTAcc selection", scale=scale, opacity=0.5)
+        lab.contour = 1
+        v.dims.set_point(0, (int(crop.row["Slice"]) - 1) * z_um)
+        self._stack_viewers = getattr(self, "_stack_viewers", []) + [v]
+        return v
+
+    def save_eb_stacks(self, iid: str):
+        """EB stacks for an image measured before they were saved automatically."""
+        from .. import eb_stacks
+
+        d = self.image_data(iid)
+        res = self.review._image_results(iid)
+        if res.empty:
+            return self.status.setText(f"{iid} is not measured yet.")
+        cfg = {**self.main.cfg, "image": {**self.main.cfg["image"], "dapi_channel": d.dapi_channel}}
+        eb_stacks.save(d.path, res, self.main.ws.root / "images" / iid / eb_stacks.DIR, cfg, d.dapi_channel,
+                       pixel_um=d.pixel_um, z_um=d.z_um)
+        d.reload_saved()
+        self._fill_rows()
+        self.status.setText(f"Saved the EB stacks of {iid} ({len(res)} EBs).")
+
     def turn_cells(self, d):
         n = len(dict.fromkeys(self.cells["image_id"].astype(str))) if len(self.cells) else 1
         self.cell_page = min(max(self.cell_page + d, 0), max(n - 1, 0))
         self._fill_cells()
 
     def cell_picture(self, row: pd.Series):
-        import tifffile
 
         from ..review_pictures import cell_tile
 
         iid = str(row["image_id"])
         d = self.image_data(iid)
-        folder = self.main.ws.root / "images" / iid
-        labels = tifffile.imread(folder / "cells.tif")
-        nuc = pd.read_csv(folder / "nuclei.csv") if (folder / "nuclei.csv").exists() else None
-        marks = pd.read_csv(folder / "marks_cells.csv") if (folder / "marks_cells.csv").exists() else None
+        labels, nuc, marks = d.cells()
+        if labels is None:
+            raise FileNotFoundError("no saved cells")
         if marks is not None and len(marks):
+            marks = marks.copy()
             marks["mitotic"] = self._mitotic(iid, marks)
         extra = [{"image": d.cell_plane(c, self.is_transmitted(c, d.n_channels)), "label": self.channel_label(c),
                   "color": self.color(c)}
@@ -1120,15 +1564,20 @@ class ReviewWindow(QWidget):
     def _mitotic(self, image_id: str, marks: pd.DataFrame) -> list[bool]:
         """Which marks are mitotic MICs: the MIC check flagged them (and the reviewer did not say 'not MIC'),
         or the reviewer said 'MIC'."""
-        res = self.review._image_results(image_id)
-        if res.empty or not {"User X", "User Y"} <= set(res):
-            return [False] * len(marks)
-        res.insert(0, "image_id", image_id)
-        t = self.review.with_reviews(res)
-        auto = t["MIC check"].astype(str).str.startswith("MIC") if "MIC check" in t else pd.Series(False, index=t.index)
-        mit = (t["MIC review"] == "MIC") | (auto & (t["MIC review"] != "not MIC"))
         key = lambda x, y: [f"{float(a):.1f},{float(b):.1f}" for a, b in zip(x, y)]  # noqa: E731
-        hits = {k for k, m in zip(key(t["User X"], t["User Y"]), mit) if m}
+        d = self._data.get(image_id)
+        hits = d.mitotic_cache if d is not None else None
+        if hits is None:
+            res = self.review._image_results(image_id)
+            if res.empty or not {"User X", "User Y"} <= set(res):
+                return [False] * len(marks)
+            res.insert(0, "image_id", image_id)
+            t = self.review.with_reviews(res)
+            auto = t["MIC check"].astype(str).str.startswith("MIC") if "MIC check" in t else pd.Series(False, index=t.index)
+            mit = (t["MIC review"] == "MIC") | (auto & (t["MIC review"] != "not MIC"))
+            hits = {k for k, m in zip(key(t["User X"], t["User Y"]), mit) if m}
+            if d is not None:
+                d.mitotic_cache = hits
         return [k in hits for k in key(marks["x"], marks["y"])]
 
     def fix_cell(self, row: CellRow):
@@ -1203,9 +1652,13 @@ class ReviewWindow(QWidget):
         if main.path is None or Path(main.path).resolve() != Path(d.path).resolve() or main._layer("Cells") is None:
             row.o_done.setChecked(False)
             return self.status.setText("Open the cell with 'Fix in viewer' first.")
-        main.save_cells()
+        labels = np.asarray(main._layer("Cells").data)
+        main.save_marks()
+        cfg = main._cells_cfg()
+        main.ws.save_cells(d.path, labels, d.pixel_um, main.marks(), d.projection, cfg, relabel=False)  # numbers kept
         row.set("outline", "fixed")
-        self.show_cells()
+        d.cells_changed()
+        self._cells_saved(str(row.row["image_id"]), d)
 
     # -------------------------------------------------------------- sample and outputs
     def make_sample_dialog(self):

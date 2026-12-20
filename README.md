@@ -208,6 +208,23 @@ saved with your name and the time. FIJIDTAcc's tables are never changed: the rev
 - **Cells**, one row each: the outline, MAC, MIC and EB marks on DAPI and DIC (and any other channel
   you tick). EBs over a MAC are named in the row (flagged, not left out). Keep or exclude the cell, **Fix in viewer** / **Save fixed outline**, and
   correct the MAC and MIC counts.
+- **✓ All good** (EBs: this page; cells: this image) confirms every automatic call not reviewed yet, in
+  one click: EB call + selection OK (+ the MIC check where it flagged one); unflagged cells kept with
+  their outline OK. Flagged cells and saturated EBs are left for you; each change is logged as "All good".
+- **Cell tools**: **Split in 2** (midway between the cell's two MACs, through a MAC that is two touching
+  ones, or across the middle; orange on cells flagged *large* or *2+ macronuclei*), **Merge** with a
+  neighbour, **Grow** / **Shrink** 1 µm, **Redraw…** (polygon in the viewer, then **Use drawn**) and
+  **Delete**. Saved and recounted at once, logged, cell numbers kept.
+- **The tabs follow each other**: click an EB and the Cells tab opens at its cell (**Its cell ▸**); click a
+  cell and the EBs tab opens at its EBs (**Its EBs ▸**, dashed frames).
+- **Saved EB stacks**: measuring saves `images/<id>/eb_stacks/` (`ebmn/eb_stacks.py`): every EB's
+  8.5 µm box over all slices and channels with FIJIDTAcc's own selection mask and outline (one ImageJ
+  hyperstack per image, EBs as frames), the 50 µm view, and an index. EB rows are drawn from these small
+  files, not the big stack; **Saved stack…** opens one EB in its own viewer. Images measured before get a
+  **Save EB stacks** button. `eb_stacks: {save: false}` in the config turns it off.
+- **Mitotic MICs**: MICs are also looked for away from the MAC (a dividing MIC's daughters move apart,
+  so a cell can have 3-4), and EB marks the MIC check flagged count as MICs. `micronuclei` counts all,
+  `mitotic_mics` those that are not the MAC's own spot.
 - **Channels shown** (top of the window): tick the channels to show beside DAPI and pick each one's
   colour (DIC and the MIC channel by default). EB rows show them at the measured slice; cell rows show
   DIC's sharpest slice and the max projection of fluorescence channels. Each tab has a colour key:
@@ -222,9 +239,10 @@ saved with your name and the time. FIJIDTAcc's tables are never changed: the rev
   images are in (strain / replicate), at most 10 per image, with a saved seed. Reviewing a fair sample
   gives an answer key for tuning and an error rate to report, without reviewing every EB.
 - **Export answer key (ebmn tune)** writes `review/labels.csv` for `ebmn tune fijidtacc --labels`.
-  **Save reviewed tables** writes `results/reviewed_results.csv` (every EB with `Reviewed Quality`,
-  `Final Area`, `reviewed`) and `results/reviewed_cells.csv` (cells with the final counts and good EBs
-  by the reviewed calls). The status line says how often FIJIDTAcc agreed with you (and Cohen's kappa).
+  **Save reviewed tables** writes `results/reviewed_results.csv` (one row per EB: `Reviewed Quality`,
+  `Final Area`, `reviewed`, no per-slice columns) and `results/reviewed_cells.csv` (one row per cell:
+  final MAC / MIC counts, good EBs by the reviewed calls, `counted`, `reviewed`). Who reviewed what and
+  when stays in `review/ebs.csv`, `review/cells.csv` and the audit log. The status line says how often FIJIDTAcc agreed with you (and Cohen's kappa).
 - Every change goes into `review/audit_log.csv` (time, reviewer, what, old → new), so a paper can say
   how many calls were changed by hand.
 - **A missed EB** (a spot with no blue cross): **Add missed EB here…** on its cell (or **Add missed EB…**

@@ -249,13 +249,19 @@ class Workspace:
         return tifffile.imread(f) if f.exists() else None
 
     # ------------------------------------------------------------------ cells (EBs per cell)
+    def eb_stacks_dir(self, image_path) -> Path:
+        """``images/<id>/eb_stacks``: every EB's box over all slices and channels, its selection mask and a
+        50 µm view (:mod:`ebmn.eb_stacks`)."""
+        return self.root / "images" / self.image_id(image_path) / "eb_stacks"
+
     def cells_path(self, image_path) -> Path:
         return self.root / "images" / self.image_id(image_path) / "cells.tif"
 
     def save_cells(self, image_path, labels, pixel_um: float, marks: pd.DataFrame | None = None,
-                   dapi=None, cfg: dict | None = None, collect: bool = True) -> pd.DataFrame:
+                   dapi=None, cfg: dict | None = None, collect: bool = True, relabel: bool = True) -> pd.DataFrame:
         """Save one image's cell outlines (``cells.tif``), its cell table (``cells.csv``, counting the
-        marks and, if measured, FIJIDTAcc's good EBs) and every mark with its cell (``marks_cells.csv``)."""
+        marks and, if measured, FIJIDTAcc's good EBs) and every mark with its cell (``marks_cells.csv``).
+        ``relabel=False`` keeps the cell numbers (after a review edit, so reviews stay with their cells)."""
         import numpy as np
         import tifffile
 
@@ -264,7 +270,9 @@ class Workspace:
         from skimage.segmentation import relabel_sequential
 
         d = self.image_dir(image_path)
-        labels = relabel_sequential(np.asarray(labels).astype(np.int64))[0]  # cells 1..n, no gaps
+        labels = np.asarray(labels).astype(np.int64)
+        if relabel:
+            labels = relabel_sequential(labels)[0]  # cells 1..n, no gaps
         tifffile.imwrite(d / "cells.tif", labels.astype("uint16" if labels.max() < 65536 else "uint32"),
                          imagej=True, resolution=(1 / pixel_um, 1 / pixel_um), metadata={"unit": "micron"},
                          compression="zlib")

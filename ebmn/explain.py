@@ -109,6 +109,17 @@ def selection(box: np.ndarray, threshold: float, watershed: bool = False, pixel_
     return mask
 
 
+def stack_box(stack_, z: int, cx: int, cy: int, half: int) -> np.ndarray:
+    """``_box_at`` on slice ``z`` (0-based, clamped) of a (Z, Y, X) stack. A stack that keeps small saved
+    crops (:class:`ebmn.stack.CropStack`) answers from them without reading the big image."""
+    z = min(max(int(z), 0), stack_.shape[0] - 1)
+    if hasattr(stack_, "box"):
+        b = stack_.box(z, cx, cy, half)
+        if b is not None:
+            return np.asarray(b, float)
+    return _box_at(stack_[z], cx, cy, half)
+
+
 def _box_at(plane: np.ndarray, cx: int, cy: int, half: int) -> np.ndarray:
     """A (2·half)² box centred on (cx, cy), padded with the edge value where it leaves the image."""
     plane = np.asarray(plane)
@@ -140,7 +151,7 @@ def eb_view(dapi, row: pd.Series, pixel_um: float, cfg: dict | None = None, z_um
     cx, cy = int(float(row["Center X"])), int(float(row["Center Y"]))  # ImageJ pixel centres are +0.5
     z = int(row["Slice"])
     nz = dapi.shape[0]
-    box = _box_at(dapi[min(max(z - 1, 0), nz - 1)], cx, cy, half)
+    box = stack_box(dapi, z - 1, cx, cy, half)
     thr = float(row.get("EB Threshold", np.nan))
     if not np.isfinite(thr):
         thr = dta_lines(box, pixel_um, s["box_um"], s["line_width_um"])[1]
@@ -152,7 +163,7 @@ def eb_view(dapi, row: pd.Series, pixel_um: float, cfg: dict | None = None, z_um
     n_sl = int(np.floor(s["z_search_um"] / (z_um or 1.0)))
     flank = max((n_sl - 1 if n_sl % 2 == 0 else n_sl) // 2, 1)
     lo, hi = max(1, user - flank), min(nz, user + flank)
-    slices = [(k, _box_at(dapi[k - 1], cx, cy, half)) for k in range(lo, hi + 1)]
+    slices = [(k, stack_box(dapi, k - 1, cx, cy, half)) for k in range(lo, hi + 1)]
     return EBView(row, box, mask, thr, pixel_um, z, exact, slices)
 
 

@@ -1571,6 +1571,12 @@ class EBMNWidget(QWidget):
                 (dst / "fiji_log.txt").write_text(r.stdout + "\n" + r.stderr)
                 if mic is not None:  # mitotic micronuclei: a signal in the check channel = bad EB
                     table = mic(src, table)
+                if variant == "raw":  # every EB's box, slices, channels and selection mask (images/<id>/eb_stacks)
+                    from ..batch import save_eb_stacks
+
+                    why = save_eb_stacks(ws, src, table, cfg, calib)
+                    if why:
+                        print(why)
                 return table
             finally:
                 shutil.rmtree(work, ignore_errors=True)  # also after an error or Cancel

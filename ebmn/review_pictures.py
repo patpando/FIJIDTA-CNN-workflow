@@ -190,28 +190,29 @@ def intensity_bar(height: int, lo: float, hi: float, tint=(255, 255, 255), width
 
 
 def _box(stack_, z: int, cx: int, cy: int, half: int) -> np.ndarray:
-    from .explain import _box_at
+    from .explain import stack_box
 
-    nz = stack_.shape[0]
-    return np.asarray(_box_at(np.asarray(stack_[min(max(z - 1, 0), nz - 1)]), cx, cy, half), float)
+    return np.asarray(stack_box(stack_, z - 1, cx, cy, half), float)
 
 
 def eb_strip(dapi, row: pd.Series, pixel_um: float, cfg: dict | None = None, z_um: float | None = None,
              check_stack=None, check_channel: int | None = None, ratio: float | None = None,
              mask: np.ndarray | None = None, context_um: float = 12.0, main_px: int = 176, z_px: int = 84,
              z_cols: int | None = None, extra: list[dict] | None = None, dapi_color="white",
-             extra_px: int = 140, style: dict | None = None) -> Image.Image:
+             extra_px: int = 140, style: dict | None = None, auto_mask: np.ndarray | None = None) -> Image.Image:
     """The review row of one EB (see the module doc). ``mask``: a fixed selection (box-sized) to draw instead
     of FIJIDTAcc's (in blue). ``check_stack``: the MIC channel (Z, Y, X), ``ratio`` its value at this EB.
     ``extra``: more channels at the measured slice, each ``{"stack", "label", "color", "ratio", "flag"}``
-    (the MIC channel can be one of them instead of ``check_stack``). ``dapi_color``: the DAPI tiles' colour."""
+    (the MIC channel can be one of them instead of ``check_stack``). ``dapi_color``: the DAPI tiles' colour.
+    ``auto_mask``: FIJIDTAcc's own selection (from the saved EB stack) instead of one redrawn from its threshold."""
     from .explain import eb_view
 
     v = eb_view(dapi, row, pixel_um, cfg, z_um)
     n = v.box.shape[0]
     half = n // 2
     cx, cy = int(float(row["Center X"])), int(float(row["Center Y"]))
-    sel = np.asarray(mask, bool) if mask is not None else v.mask
+    sel = (np.asarray(mask, bool) if mask is not None else
+           np.asarray(auto_mask, bool) if auto_mask is not None and np.shape(auto_mask) == v.mask.shape else v.mask)
     st = style_of(style)
     spec = st["fixed"] if mask is not None else st["selection"]
     color, lw = rgb(spec["color"]), int(spec.get("width", 1))

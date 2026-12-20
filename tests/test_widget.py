@@ -1051,3 +1051,72 @@ def test_review_add_missed_eb(widget, marked_stack, qtbot):
     assert (after["User X"].iloc[:2].to_numpy() == before["User X"].to_numpy()).all()  # numbers kept
     assert Review(widget.ws).eb(iid, 3)["note"] == "added in review"
     assert "added EB" in win.status.text()
+
+
+def test_review_window_all_good_sync_cell_tools_and_saved_stacks(widget, tmp_path, qtbot):
+    """All good (EBs and cells), the two tabs following each other, split / merge in one click, saved EB stacks."""
+    from ebmn.review import Review
+    from ebmn.ui.review import CellRow
+    from test_cells import PX, made_up_cells
+
+    dapi, pts, truth = made_up_cells()
+    data = tmp_path / "data"
+    data.mkdir()
+    img = data / "cells.tif"
+    tifffile.imwrite(img, dapi[:, None], imagej=True, resolution=(1 / PX, 1 / PX),
+                     metadata={"axes": "ZCYX", "unit": "micron", "spacing": 1.0})
+    widget.channel.setValue(1)
+    widget.open_folder(str(data))
+    widget.load(str(img))
+    widget.ws.save_marks(img, pts)
+    widget.load(str(img))
+    widget.measure()
+    qtbot.waitUntil(lambda: widget._job is None, timeout=60000)
+    iid = widget.ws.image_id(img)
+    assert (widget.ws.eb_stacks_dir(img) / "eb_index.csv").exists()  # saved when measuring
+    widget.find_cells()
+    qtbot.waitUntil(lambda: widget._job is None and "Cells" in widget.viewer.layers, timeout=60000)
+    widget.save_cells()
+
+    win = widget.open_review()
+    win.scope.setCurrentIndex(win.scope.findData("image"))
+    assert len(win.rows) == 4 and win.image_data(iid).saved is not None
+    assert win.rows[0].stack_btn.isEnabled()
+    v = win.open_eb_stack(win.rows[0].row)
+    assert "FIJIDTAcc selection" in v.layers and v.layers["FIJIDTAcc selection"].data.max() == 1
+    v.close()
+    # EB -> its cell on the Cells tab
+    eb = win.rows[0]
+    win.select_eb(eb)
+    win.tabs.setCurrentIndex(1)
+    cur = [r for r in win.cell_rows if "solid" in r.styleSheet()]
+    assert len(cur) == 1 and cur[0].key[1] == eb.cell
+    # cell -> its EBs on the EBs tab
+    other = next(r for r in win.cell_rows if r.key[1] != eb.cell and int(r.row["ebs_marked"]))
+    win.go_to_ebs(iid, other.key[1])
+    assert win.tabs.currentIndex() == 0 and win.rows[win.current].cell == other.key[1]
+    # All good: EBs
+    win.all_good_ebs()
+    r = Review(widget.ws)
+    assert all(r.eb(iid, k).get("selection") == "ok" for k in range(1, 5))
+    assert (r.audit_log()["note"] == "All good").sum() >= 8
+    # All good: cells (no flags here: all kept)
+    win.tabs.setCurrentIndex(1)
+    win.all_good_cells()
+    r = Review(widget.ws)
+    assert all(r.cell(iid, c).get("keep") == "keep" for c in (1, 2, 3))
+    # merge the pair in one click, then split it again
+    rows = win.cell_area.widget().findChildren(CellRow)
+    pair = next(x for x in rows if x.merge_with.count())
+    a, b = pair.key[1], pair.merge_with.currentData()
+    win.edit_cell(pair, "merge", other=b)
+    labels = tifffile.imread(widget.ws.image_dir(img) / "cells.tif")
+    assert b not in np.unique(labels) and len(win.cells) == 2
+    assert Review(widget.ws).cell(iid, a)["outline"] == "fixed" and Review(widget.ws).cell(iid, b) == {}
+    merged = next(x for x in win.cell_rows if x.key[1] == a)
+    win.edit_cell(merged, "split")
+    labels = tifffile.imread(widget.ws.image_dir(img) / "cells.tif")
+    assert len(np.unique(labels)) == 4 and "MACs" in win.status.text()
+    assert widget.viewer.layers["Cells"].data.max() == labels.max()  # the open viewer follows
+    log = Review(widget.ws).audit_log()
+    assert log.loc[log["field"] == "edit", "new"].tolist() == ["merged", "split"]

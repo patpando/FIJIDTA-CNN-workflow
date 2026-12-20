@@ -64,10 +64,18 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
   by group. Users fix outlines on the napari *Cells* labels layer. Look-only: never touches FIJIDTAcc.
 - `ebmn/review.py`: hand review stored beside FIJIDTAcc's tables (never changes them): per EB quality G/B,
   MIC check, selection (ok / threshold / redrawn); per cell keep, outline, MAC/MIC counts. `review/ebs.csv`,
-  `cells.csv`, append-only `audit_log.csv` (reviewer, time, old -> new); `make_sample` (random, even over
+  `cells.csv` (counts as `macs`/`mics`), append-only `audit_log.csv` (reviewer, time, old -> new; "All good" =
+  `accept_ebs`/`accept_cells`, edits = field `edit`); `results/reviewed_*.csv` are slim (`slim_results`/`slim_cells`); `make_sample` (random, even over
   group strata, capped per image, seeded); `export_labels` = `ebmn tune --labels` answer key. Pictures in
   `ebmn/review_pictures.py` (PIL), window in `ebmn/ui/review.py`. `cells.nuclei` counts MACs and MICs
   (MIC = brightest DoG spot on the MAC edge vs the MAC's texture) and flags EBs over a MAC (never excluded).
+- `ebmn/eb_stacks.py`: after each measurement (batch and single, raw only) every EB's box over all slices and
+  channels + FIJIDTAcc's selection mask (the Python engine's `measure_box` again: same selection as the table, also
+  for Fiji tables) + the 50 µm view, in `images/<id>/eb_stacks/` (one ImageJ hyperstack per image, zlib). The review
+  reads EB rows from them (`stack.CropStack`, `explain.stack_box`); `stack.PlaneReader` reads big stacks slice by
+  slice with the file kept open. Cell tools (`cells.split/merge/grow/shrink/polygon/delete`) keep cell numbers
+  (`save_cells(relabel=False)`) so reviews stay attached. Mitotic MICs: `cells._mitotic` (whole cell) +
+  MIC-check-flagged marks; `micronuclei` = all, `mitotic_mics` = not the MAC's own spot.
 - `ebmn/mixed.py` + `ebmn/mixed_model.R`: statistics a reviewer asked for. Gamma(log) GLMM
   `measure ~ group + (1 | cell)` (optionally image, imaging date) in R via glmmTMB, Dunnett vs the
   control with emmeans `trt.vs.ctrl`; EBs per cell as nbinom2 GLMM; DHARMa-style simulated-residual
