@@ -53,10 +53,11 @@ KEEP = ("keep", "exclude")
 OUTLINE = ("ok", "fixed")
 EB_COLUMNS = ["image_id", "data", "mark", "user_x", "user_y", "user_slice", "quality", "mic", "selection",
               "threshold", "area_um2", "mean", "note", "reviewer", "updated"]
-CELL_COLUMNS = ["image_id", "cell", "keep", "outline", "macronuclei", "micronuclei", "note", "reviewer", "updated"]
+CELL_COLUMNS = ["image_id", "cell", "keep", "outline", "macs", "mics", "note", "reviewer", "updated"]
+CELL_ALIASES = {"macronuclei": "macs", "micronuclei": "mics"}  # field names the API also takes (older files)
 LOG_COLUMNS = ["time", "reviewer", "image_id", "object", "id", "field", "old", "new", "note"]
 EB_FIELDS = {"quality": QUALITY, "mic": MIC, "selection": SELECTION, "note": None}
-CELL_FIELDS = {"keep": KEEP, "outline": OUTLINE, "macronuclei": None, "micronuclei": None, "note": None}
+CELL_FIELDS = {"keep": KEEP, "outline": OUTLINE, "macs": None, "mics": None, "note": None}
 
 
 def _now() -> str:
@@ -149,11 +150,12 @@ class Review:
         self.dir.mkdir(parents=True, exist_ok=True)
         self._reviewer = reviewer
         self.ebs = self._read("ebs.csv", EB_COLUMNS)
-        self.cells = self._read("cells.csv", CELL_COLUMNS)
+        self.cells = self._read("cells.csv", CELL_COLUMNS, CELL_ALIASES)
 
-    def _read(self, name, cols) -> pd.DataFrame:
+    def _read(self, name, cols, aliases: dict | None = None) -> pd.DataFrame:
         f = self.dir / name
         t = pd.read_csv(f, dtype=str, keep_default_na=False) if f.exists() else pd.DataFrame(columns=cols)
+        t = t.rename(columns={k: v for k, v in (aliases or {}).items() if k in t and v not in t})
         for c in cols:
             if c not in t:
                 t[c] = ""
@@ -183,9 +185,43 @@ class Review:
         return self.dir / "audit_log.csv"
 
     def log(self, image_id, obj, ident, field, old, new, note: str = ""):
-        row = pd.DataFrame([[_now(), self.reviewer, image_id, obj, ident, field, _s(old), _s(new), note]],
-                           columns=LOG_COLUMNS)
-        row.to_csv(self.log_path, mode="a", header=not self.log_path.exists(), index=False)
+        if getattr(self, "_held", None) is not None:
+            self._held.append((image_id, obj, ident, field, old, new, note))
+            return
+        self.log_many([(image_id, obj, ident, field, old, new, note)])
+
+    def many(self):
+        """``with review.many(): ...``: many changes, saved and logged once at the end (fast)."""
+        from contextlib import contextmanager
+
+        @contextmanager
+        def held():
+            self._held = []
+            try:
+                yield self
+            finally:
+                entries, self._held = self._held, None
+                self._save_ebs()
+                self._save_cells()
+                self.log_many(entries)
+
+        return held()
+
+    def log_many(self, entries):
+        """Append several audit lines at once: ``(image_id, object, id, field, old, new, note)`` each."""
+        import csv
+
+        entries = list(entries)
+        if not entries:
+            return
+        new_file = not self.log_path.exists()
+        now, who = _now(), self.reviewer
+        with open(self.log_path, "a", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            if new_file:
+                w.writerow(LOG_COLUMNS)
+            for image_id, obj, ident, field, old, new, note in entries:
+                w.writerow([now, who, image_id, obj, ident, field, _s(old), _s(new), note])
 
     def audit_log(self) -> pd.DataFrame:
         if not self.log_path.exists():
@@ -194,10 +230,13 @@ class Review:
 
     # -------------------------------------------------------------- EBs
     def _eb_index(self, image_id, mark, data="raw"):
-        t = self.ebs
-        hit = t.index[(t["image_id"].astype(str) == str(image_id)) & (t["data"].astype(str) == data)
-                      & (pd.to_numeric(t["mark"], errors="coerce") == int(mark))]
-        return hit[0] if len(hit) else None
+        if getattr(self, "_eb_idx", None) is None or len(self._eb_idx_n) != 1 or self._eb_idx_n[0] != len(self.ebs):
+            m = pd.to_numeric(self.ebs["mark"], errors="coerce")
+            self._eb_idx = {(str(i), str(d), int(k)): j for j, (i, d, k) in
+                            enumerate(zip(self.ebs["image_id"].astype(str), self.ebs["data"].astype(str), m)) if pd.notna(k)}
+            self._eb_idx_n = [len(self.ebs)]
+        j = self._eb_idx.get((str(image_id), str(data), int(mark)))
+        return self.ebs.index[j] if j is not None else None
 
     def eb(self, image_id, mark, data="raw") -> dict:
         i = self._eb_index(image_id, mark, data)
@@ -242,7 +281,14 @@ class Review:
             self.log(image_id, "EB", f"{data} mark {int(mark)}", field, old, value, note)
 
     def _save_ebs(self):
+        if getattr(self, "_held", None) is not None:
+            return
         self.ebs.to_csv(self.dir / "ebs.csv", index=False)
+
+    def _save_cells(self):
+        if getattr(self, "_held", None) is not None:
+            return
+        self.cells.to_csv(self.dir / "cells.csv", index=False)
 
     # -------------------------------------------------------------- redrawn selections
     def selections_path(self, image_id) -> Path:
@@ -272,23 +318,34 @@ class Review:
 
     # -------------------------------------------------------------- cells
     def _cell_index(self, image_id, cell):
-        t = self.cells
-        hit = t.index[(t["image_id"].astype(str) == str(image_id)) & (pd.to_numeric(t["cell"], errors="coerce") == int(cell))]
-        return hit[0] if len(hit) else None
+        if getattr(self, "_cell_idx", None) is None or self._cell_idx_n != len(self.cells):
+            m = pd.to_numeric(self.cells["cell"], errors="coerce")
+            self._cell_idx = {(str(i), int(k)): j for j, (i, k) in enumerate(zip(self.cells["image_id"].astype(str), m))
+                              if pd.notna(k)}
+            self._cell_idx_n = len(self.cells)
+        j = self._cell_idx.get((str(image_id), int(cell)))
+        return self.cells.index[j] if j is not None else None
 
     def cell(self, image_id, cell) -> dict:
+        """The cell's review; the counts are under ``macs`` / ``mics`` and also ``macronuclei`` / ``micronuclei``."""
         i = self._cell_index(image_id, cell)
-        return {} if i is None else {k: ("" if _blank(v) else v) for k, v in self.cells.loc[i].items()}
+        if i is None:
+            return {}
+        out = {k: ("" if _blank(v) else v) for k, v in self.cells.loc[i].items()}
+        out.update({old: out.get(new, "") for old, new in CELL_ALIASES.items()})
+        return out
 
     def set_cell(self, image_id, cell, field: str, value, note: str = ""):
-        """Set one review of one cell (``keep``, ``outline``, ``macronuclei``, ``micronuclei``, ``note``) and log it."""
+        """Set one review of one cell (``keep``, ``outline``, ``macs``, ``mics``, ``note``) and log it.
+        ``macronuclei`` / ``micronuclei`` are taken for ``macs`` / ``mics``."""
+        field = CELL_ALIASES.get(field, field)
         if field not in CELL_FIELDS:
             raise ValueError(f"unknown cell review {field!r}; one of {list(CELL_FIELDS)}")
         allowed = CELL_FIELDS[field]
         value = _s(value)
         if allowed and value and value not in allowed:
             raise ValueError(f"{field} must be one of {allowed} (or empty), not {value!r}")
-        if field in ("macronuclei", "micronuclei") and value:
+        if field in ("macs", "mics") and value:
             value = str(int(float(value)))
         i = self._cell_index(image_id, cell)
         if i is None:
@@ -298,7 +355,7 @@ class Review:
         self.cells.at[i, field] = value
         self.cells.at[i, "reviewer"] = self.reviewer
         self.cells.at[i, "updated"] = _now()
-        self.cells.to_csv(self.dir / "cells.csv", index=False)
+        self._save_cells()
         if old != value:
             self.log(image_id, "cell", f"cell {int(cell)}", field, old, value, note)
 
@@ -392,14 +449,16 @@ class Review:
         return t.drop(columns=["_rx", "_ry"])
 
     def reviewed_results(self) -> pd.DataFrame:
-        """Every measured EB of the workspace with its review and final call (``results/reviewed_results.csv``)."""
+        """Every measured EB of the workspace with its review and final call. Saved slim as
+        ``results/reviewed_results.csv`` (:func:`slim_results`: one row per EB, no per-slice columns; who
+        reviewed what and when stays in ``review/ebs.csv`` and the audit log). Returns the full table."""
         res = self.ws.collect_results()
         if res.empty:
             return res
         t = self.with_reviews(res)
         out = Path(self.ws.root) / "results"
         out.mkdir(parents=True, exist_ok=True)
-        t.to_csv(out / "reviewed_results.csv", index=False)
+        slim_results(t).to_csv(out / "reviewed_results.csv", index=False)
         return t
 
     def cells_queue(self, image_ids) -> pd.DataFrame:
@@ -417,8 +476,8 @@ class Review:
         r = self.cells.copy()
         r["cell"] = pd.to_numeric(r["cell"], errors="coerce")
         r = r.dropna(subset=["cell"]).astype({"cell": int, "image_id": str})
-        cols = {"keep": "Keep review", "outline": "Outline review", "macronuclei": "MACs review",
-                "micronuclei": "MICs review", "note": "Review note", "reviewer": "Reviewer", "updated": "Reviewed at"}
+        cols = {"keep": "Keep review", "outline": "Outline review", "macs": "MACs review",
+                "mics": "MICs review", "note": "Review note", "reviewer": "Reviewer", "updated": "Reviewed at"}
         t = t.merge(r[["image_id", "cell", *cols]].rename(columns=cols), on=["image_id", "cell"], how="left")
         for c in cols.values():
             t[c] = t[c].where(t[c].notna(), "")
@@ -458,8 +517,77 @@ class Review:
             t.loc[m, "ebs_good_reviewed"] = [int(n[c]) if c < len(n) else 0 for c in t.loc[m, "cell"].astype(int)]
         out = Path(self.ws.root) / "results"
         out.mkdir(parents=True, exist_ok=True)
-        t.to_csv(out / "reviewed_cells.csv", index=False)
+        slim_cells(t).to_csv(out / "reviewed_cells.csv", index=False)
         return t
+
+    # -------------------------------------------------------------- "All good"
+    def accept_ebs(self, rows: pd.DataFrame, note: str = "All good") -> int:
+        """Confirm the automatic calls of these EBs (rows of :meth:`queue`) in one go: quality = the automatic
+        call (FIJIDTAcc's, made B by the MIC check), selection = ok, and MIC confirmed where the MIC check
+        flagged one. Only reviews not made yet are set (a reviewer's own call is never overwritten); saturated
+        EBs (S) are left for the reviewer. Every change is logged with ``note``. Returns the EBs changed."""
+        n = 0
+        with self.many():
+            for _, r in rows.iterrows():
+                iid, mark, data = str(r["image_id"]), int(r["Mark"]), str(r.get("data", "raw") or "raw")
+                cur = self.eb(iid, mark, data)
+                auto = str(r.get("Quality", ""))
+                did = False
+                if not cur.get("quality") and auto in QUALITY:
+                    self.set_eb(iid, mark, "quality", auto, data, note, row=r)
+                    did = True
+                if not cur.get("selection") and auto in QUALITY:
+                    self.set_eb(iid, mark, "selection", "ok", data, note, row=r)
+                    did = True
+                if not cur.get("mic") and str(r.get("MIC check", "") or "").startswith("MIC"):
+                    self.set_eb(iid, mark, "mic", "MIC", data, note, row=r)
+                    did = True
+                n += did
+        return n
+
+    def accept_cells(self, rows: pd.DataFrame, note: str = "All good") -> tuple[int, int]:
+        """Confirm the automatic cells (rows of :meth:`cells_queue`): unflagged cells with no review yet are
+        kept with their outline ok. Flagged cells (edge, 2 MACs, large...) are left for the reviewer.
+        Returns (cells changed, flagged cells left)."""
+        n = left = 0
+        with self.many():
+            for _, r in rows.iterrows():
+                iid, cell = str(r["image_id"]), int(r["cell"])
+                cur = self.cell(iid, cell)
+                flag = str(r.get("flag", "") or "")
+                if flag and flag != "nan":
+                    left += not cur.get("keep")
+                    continue
+                did = False
+                if not cur.get("keep"):
+                    self.set_cell(iid, cell, "keep", "keep", note)
+                    did = True
+                if not cur.get("outline"):
+                    self.set_cell(iid, cell, "outline", "ok", note)
+                    did = True
+                n += did
+        return n, left
+
+    # -------------------------------------------------------------- cell numbers after an edit
+    def cell_edited(self, image_id, cell: int, what: str, other: int | None = None, new: int | None = None):
+        """Log a cell edit (``what``: grown, shrunk, redrawn, merged, split, deleted) and keep the reviews
+        right: the outline review becomes ``fixed``; a merged-away or deleted cell's review row is dropped
+        (the log keeps it); the new half of a split cell starts without a review."""
+        detail = {"merged": f"cell {other} merged into it", "split": f"new cell {new}"}.get(what, "")
+        with self.many():
+            self.log(image_id, "cell", f"cell {int(cell)}", "edit", "", what, detail)
+            if what == "deleted":
+                self._drop_cell(image_id, cell)
+                return
+            if other is not None and what == "merged":
+                self._drop_cell(image_id, other)
+            self.set_cell(image_id, cell, "outline", "fixed", what)
+
+    def _drop_cell(self, image_id, cell):
+        i = self._cell_index(image_id, cell)
+        if i is not None:
+            self.cells = self.cells.drop(index=i).reset_index(drop=True)
+            self._cell_idx = None
 
     # -------------------------------------------------------------- outputs
     def export_labels(self, dst: str | Path | None = None, group_level: int | None = None) -> Path:
@@ -494,7 +622,7 @@ class Review:
     def summary(self) -> dict:
         """How much was reviewed and changed, and how often FIJIDTAcc agreed with the reviewer
         (balanced accuracy and Cohen's kappa of its automatic call against the reviewed one)."""
-        res = self.ws.collect_results()
+        res = self.ws.all_results()  # as last collected (after each measurement): one file, not every image's
         t = self.with_reviews(res[res["data"] == "raw"]) if not res.empty else pd.DataFrame()
         out = {"ebs_measured": int(len(t))}
         if not t.empty:
@@ -520,7 +648,7 @@ class Review:
         c = self.cells
         out.update(cells_reviewed=int(len(c)), cells_excluded=int((c["keep"] == "exclude").sum()),
                    cell_outlines_fixed=int((c["outline"] == "fixed").sum()),
-                   cell_counts_changed=int(((c["macronuclei"].astype(str) != "") | (c["micronuclei"].astype(str) != "")).sum()),
+                   cell_counts_changed=int(((c["macs"].astype(str) != "") | (c["mics"].astype(str) != "")).sum()),
                    changes_logged=int(len(self.audit_log())))
         return out
 
@@ -541,6 +669,49 @@ class Review:
                          f"{s['cell_outlines_fixed']} outlines fixed, {s['cell_counts_changed']} with nuclei counts changed.")
         parts.append(f"{s['changes_logged']} changes in the audit log.")
         return " ".join(parts)
+
+
+# ------------------------------------------------------------------------------------------ slim tables
+RESULTS_SLIM = ["image_id", "data", "Label", "Mark", "Reviewed Quality", "Quality", "Final Area", "Area", "Mean",
+                "Reviewed Mean", "circularity", "EB Threshold", "watershed", "Center X", "Center Y", "Slice",
+                "User X", "User Y", "User Slice", "MIC check", "cell", "over_mac", "reviewed", "Quality review",
+                "MIC review", "Selection review", "Review note"]
+CELLS_SLIM = ["image_id", "cell", "x", "y", "area_um2", "length_um", "width_um", "macronuclei", "micronuclei",
+              "mitotic_mics", "ebs_marked", "ebs_good", "ebs_over_mac", "counted", "flag", "reviewed", "note"]
+
+
+def slim_results(t: pd.DataFrame) -> pd.DataFrame:
+    """One row per EB with what statistics need: FIJIDTAcc's call (``Quality``) and the final one
+    (``Reviewed Quality``), the final area, where it is, the MIC check, its cell and the reviews (empty when
+    not reviewed). FIJIDTAcc's per-slice columns stay in ``results/all_results.csv``."""
+    keep = [c for c in RESULTS_SLIM if c in t]
+    return t[keep]
+
+
+def slim_cells(t: pd.DataFrame) -> pd.DataFrame:
+    """One row per cell with the *final* numbers: MAC / MIC counts (the reviewer's if set), good EBs by the
+    reviewed calls, ``counted`` and ``reviewed``. The review itself (who, when, keep / outline) is in
+    ``review/cells.csv`` and the audit log, so no column is repeated or mostly empty."""
+    out = pd.DataFrame({"image_id": t["image_id"].astype(str), "cell": t["cell"].astype(int)})
+    for c in ("x", "y", "area_um2", "length_um", "width_um"):
+        if c in t:
+            out[c] = t[c]
+    for c in ("macronuclei", "micronuclei"):
+        out[c] = t[f"{c}_final"] if f"{c}_final" in t else t.get(c)
+    for c in ("mitotic_mics", "ebs_marked"):
+        if c in t:
+            out[c] = t[c]
+    good = pd.to_numeric(t.get("ebs_good_reviewed"), errors="coerce") if "ebs_good_reviewed" in t else None
+    base = pd.to_numeric(t.get("ebs_good"), errors="coerce") if "ebs_good" in t else pd.Series(np.nan, index=t.index)
+    out["ebs_good"] = good.where(good.notna(), base) if good is not None else base
+    if "ebs_over_mac" in t:
+        out["ebs_over_mac"] = t["ebs_over_mac"]
+    out["counted"] = t["counted"].astype(bool) if "counted" in t else True
+    out["flag"] = t["flag"].fillna("").astype(str).replace("nan", "") if "flag" in t else ""
+    rev = [c for c in ("Keep review", "Outline review", "MACs review", "MICs review") if c in t]
+    out["reviewed"] = (t[rev].astype(str) != "").any(axis=1) if rev else False
+    out["note"] = t["Review note"].astype(str) if "Review note" in t else ""
+    return out[[c for c in CELLS_SLIM if c in out]]
 
 
 # ------------------------------------------------------------------------------------------ fixing a selection

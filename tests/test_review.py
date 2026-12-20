@@ -111,7 +111,7 @@ def test_reviews_log_every_change_and_export_the_answer_key(tmp_path):
     assert again.eb(iid, 1)["quality"] == "B" and again.eb(iid, 1)["reviewer"] == "Patrick"
     assert again.cell(iid, 1)["micronuclei"] == "2"
     log = again.audit_log()
-    assert {"quality", "mic", "selection", "threshold", "area_um2", "mean", "keep", "micronuclei"} <= set(log["field"])
+    assert {"quality", "mic", "selection", "threshold", "area_um2", "mean", "keep", "mics"} <= set(log["field"])
     first = log[(log["field"] == "quality")].iloc[0]
     assert first["new"] == "B" and first["note"] == "out of focus" and first["time"]
 

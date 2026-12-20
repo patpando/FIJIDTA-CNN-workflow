@@ -302,3 +302,104 @@ def to_ome_zarr(src: str | Path, dst: str | Path, chunk_yx: int = 512) -> Path:
                           "resolution": [list(r) if r else None for r in info.resolution],
                           "points": marks.to_dict(orient="records")}
     return dst
+
+
+# --------------------------------------------------------------------------- fast review reading
+class PlaneReader:
+    """One channel as a (Z, Y, X) stack that reads a slice only when asked and keeps the last ``keep``
+    slices (an LRU cache), with the TIFF file kept open. Indexing with an int gives a numpy plane; anything
+    else reads the whole channel. Much faster than opening the file for every slice (the lazy dask stack),
+    above all on a synced network folder. ``close()`` releases the file."""
+
+    def __init__(self, path: str | Path, channel: int, keep: int = 24):
+        from collections import OrderedDict
+
+        self.path, self.channel, self.keep = Path(path), int(channel), int(keep)
+        info = stack_info(path)
+        self.shape = (info.shape[0], info.shape[2], info.shape[3])
+        self.dtype = np.dtype(info.dtype)
+        self.ndim = 3
+        self._cache: OrderedDict[int, np.ndarray] = OrderedDict()
+        self._tf = None
+        self._pages = None
+        self._lazy = None
+        if not is_zarr(path):
+            self._tf = tifffile.TiffFile(path)
+            self._pages = _plane_pages(self._tf, channel)
+            if self._pages is None:
+                self._tf.close()
+                self._tf = None
+        if self._pages is None:
+            self._lazy = lazy_dapi(path, channel)
+
+    def plane(self, z: int) -> np.ndarray:
+        z = int(z)
+        if z < 0:
+            z += self.shape[0]
+        if z in self._cache:
+            self._cache.move_to_end(z)
+            return self._cache[z]
+        if self._tf is not None:
+            a = self._tf.pages[self._pages[z]].asarray()
+        else:
+            a = np.asarray(self._lazy[z])
+        self._cache[z] = a
+        while len(self._cache) > self.keep:
+            self._cache.popitem(last=False)
+        return a
+
+    def __getitem__(self, key):
+        if isinstance(key, (int, np.integer)):
+            return self.plane(int(key))
+        return np.stack([self.plane(z) for z in range(self.shape[0])])[key]
+
+    def __len__(self):
+        return self.shape[0]
+
+    def __array__(self, dtype=None, copy=None):
+        a = self[:]
+        return a.astype(dtype) if dtype is not None else a
+
+    def astype(self, dtype):
+        return np.asarray(self[:]).astype(dtype)
+
+    def max(self, axis=0):
+        if axis != 0:
+            return np.asarray(self[:]).max(axis)
+        out = None
+        for z in range(self.shape[0]):
+            p = self.plane(z)
+            out = p.copy() if out is None else np.maximum(out, p, out=out)
+        return out
+
+    def mean(self, axis=0):
+        if axis != 0:
+            return np.asarray(self[:]).mean(axis)
+        out = np.zeros(self.shape[1:], np.float64)
+        for z in range(self.shape[0]):
+            out += self.plane(z)
+        return (out / self.shape[0]).astype(np.float32)
+
+    def close(self):
+        if self._tf is not None:
+            self._tf.close()
+            self._tf = None
+        self._cache.clear()
+
+
+class CropStack:
+    """A stack (e.g. :class:`PlaneReader`) plus one EB's small saved crops (:class:`ebmn.eb_stacks.Crop`):
+    ``box()`` answers from the crop when it covers the box, so a review row needs no read of the big image;
+    everything else goes to the stack."""
+
+    def __init__(self, full, crop, channel: int):
+        self.full, self.crop, self.channel = full, crop, int(channel)
+        self.shape = full.shape
+        self.ndim = 3
+        self.dtype = getattr(full, "dtype", np.uint16)
+
+    def box(self, z: int, cx: int, cy: int, half: int):
+        return self.crop.box(self.channel, z, cx, cy, half)
+
+    def __getitem__(self, key):
+        return self.full[key]

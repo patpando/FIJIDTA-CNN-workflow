@@ -225,15 +225,27 @@ macronuclei (MACs) and micronuclei (MICs) are counted as well; an EB lying over 
    next EB), **M** / **N** if the channel-3 signal is / is not a mitotic MIC, **O** if the outline is
    right. If it is not, click **Fix…**: change the threshold and watch the outline, or **Draw it in
    the viewer** with the brush, then use it. Tick *hide FIJIDTAcc's call* to judge blind.
+   **✓ All good, next page**: every EB on the page is right as FIJIDTAcc called it (call, outline, and the
+   MIC check where it flagged one); your own calls are kept, saturated EBs (S) are left for you, and each
+   one is logged as "All good". **Saved stack…** opens that EB's saved stack (every slice and channel,
+   FIJIDTAcc's selection as a mask) in its own small viewer. **Its cell ▸** jumps to the EB's cell.
 3. **Cells tab.** Each cell is shown on DAPI and DIC (tick more channels and pick colours at the top;
    the key explains the marks: yellow circle MIC, yellow dashed MAC, red cross mitotic MIC, blue cross EB).
    **Markers…** changes the marker colours, shapes and sizes.
-   Keep or exclude each cell, fix its outline (**Fix in viewer**, paint, **Save fixed
-   outline**), and correct the MAC and MIC counts if the circles are wrong. An EB without a blue cross
+   Keep or exclude each cell and correct the MAC and MIC counts if the circles are wrong (a cell can have
+   3-4 MICs while they divide). Fix an outline with one click: **Split in 2** (orange when the cell is
+   flagged *large* or *2+ macronuclei*: cut midway between its MACs, or across the middle), **Merge** with
+   the neighbour picked beside it, **Grow** / **Shrink** by 1 µm, **Delete** (not a cell), or **Redraw…**:
+   click around the cell in the viewer, double-click, then **Use drawn**. Each edit is saved at once and
+   logged; cell numbers stay the same, so your other reviews stay with their cells. (**Fix in viewer**
+   still paints by hand.) **✓ All good, next image** keeps every unflagged cell with its outline OK;
+   flagged cells are left for you. **Its EBs ▸** jumps to the cell's EBs; the tab you switch to always
+   opens at the EB or cell you clicked last. An EB without a blue cross
    was never marked: **Add missed EB here…**, click it in the viewer, then **Measure added EBs**.
 4. **Export answer key (ebmn tune)** for tuning, and **Save reviewed tables** for statistics
-   (`results/reviewed_results.csv`, `results/reviewed_cells.csv`). Every click is saved at once with
-   your name and the time in `review/audit_log.csv`.
+   (`results/reviewed_results.csv`, `results/reviewed_cells.csv`: one row per EB / cell with the final
+   numbers; who reviewed what and when is in `review/`). Every click is saved at once with your name and
+   the time in `review/audit_log.csv`.
 
 **Statistics for a paper (mixed model):** the Mann-Whitney p in the table treats every EB as
 independent and is not corrected for testing many strains. Once cells are outlined in the images, tick
@@ -273,6 +285,7 @@ not from lab images.
    | `results/all_results.csv` | Every FIJIDTAcc row from every image, for statistics |
    | `results/reviewed_results.csv`, `reviewed_cells.csv` | The same with your review: final G/B, fixed areas, cells kept, MAC/MIC counts |
    | `review/` | Your reviews, the review sample and the audit log (who changed what, when) |
+   | `images/<image>/eb_stacks/` | The evidence of every selection, saved when measuring (~0.3 MB per EB): `eb_stack.tif` (all EBs of the image as frames: every slice and channel, plus FIJIDTAcc's selection mask and outline; open in Fiji and scroll T), `eb_context.tif` (50 µm around each EB), `eb_index.csv` |
    | `images/<image>/` | That image's marks (`marks.csv`), a Fiji ROI zip (`marks_rois.zip`), CNN suggestions, FIJIDTAcc tables and logs (`results_deconvolved.csv` too if you measured deconvolved data). Big files only if ticked in Saving: the deconvolved stack, and FIJIDTAcc's per-EB images (needed later for U-Net training) |
    | `manifest.csv` | Every image and its status |
    | `training/training_set.csv` | What was added to the training set |

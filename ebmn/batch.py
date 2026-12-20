@@ -148,6 +148,22 @@ def mic_check_image(path, table: pd.DataFrame, channel: int, ratio: float, pixel
     return explain.apply_mic_check(table, check, channel, ratio)
 
 
+def save_eb_stacks(ws: Workspace, path, table: pd.DataFrame, cfg: dict, calib: dict | None = None) -> str:
+    """Save the image's EB stacks (:mod:`ebmn.eb_stacks`) unless ``eb_stacks: {save: false}`` in the config.
+    Returns "" or why they were not saved (measuring goes on either way)."""
+    from . import eb_stacks
+
+    if not (cfg.get("eb_stacks") or {}).get("save", True):
+        return ""
+    calib = calib or {}
+    try:
+        eb_stacks.save(path, table, ws.eb_stacks_dir(path), cfg, int(cfg["image"]["dapi_channel"]),
+                       pixel_um=calib.get("pixel_um"), z_um=calib.get("z_um"))
+        return ""
+    except Exception as e:  # noqa: BLE001 - the table is saved; the pictures are extra
+        return f"EB stacks not saved: {type(e).__name__}: {e}"
+
+
 def measure_images(ws: Workspace, paths, cfg: dict, fiji_exe: str | None = None, calibration=None,
                    keep_images: bool = False, chunk: int = MEASURE_CHUNK, progress=no_progress,
                    after=None) -> BatchReport:
@@ -192,6 +208,9 @@ def _measure_chunks(ws, todo, cfg, fiji_exe, keep_images, chunk, progress, rep, 
     from .fiji_bridge import run_measure
 
     total, done = len(todo), 0
+    todo_by_id = {}
+    for item in todo:
+        todo_by_id.setdefault(item[1], []).append(item)
     for start in range(0, total, chunk):
         part = todo[start:start + chunk]
         progress(done, total)
@@ -238,6 +257,10 @@ def _measure_chunks(ws, todo, cfg, fiji_exe, keep_images, chunk, progress, rep, 
                     except Exception as e:  # noqa: BLE001 - FIJIDTAcc's table is still saved
                         rep.notes[iid] = f"MIC check skipped: {type(e).__name__}: {e}"
                 ws.save_results(p, rows, collect=False)
+                calib = todo_by_id[iid][0][3] if iid in todo_by_id else {}
+                why = save_eb_stacks(ws, p, rows, cfg, calib)
+                if why:
+                    rep.notes[iid] = (rep.notes.get(iid, "") + "; " if iid in rep.notes else "") + why
                 rep.done.append(iid)
         finally:
             shutil.rmtree(work, ignore_errors=True)
