@@ -460,6 +460,12 @@ class EBMNWidget(QWidget):
         self.save_cells_btn = self._button(row, "Save cells + count EBs", self.save_cells)
         self.batch_cells_btn = self._button(row, "Find cells in batch", self.batch_cells)
         vb.addLayout(row)
+        row = QHBoxLayout()
+        self.cell_points_btn = self._button(row, "Drag points on a cell", self.cell_points)
+        self.cell_points_btn.setToolTip("Points around the outline of the cell picked on the 'Cells' layer (its "
+                                        "label number): drag them and the cell follows.")
+        self.cell_points_done_btn = self._button(row, "Done", lambda: self.cell_points(done=True))
+        vb.addLayout(row)
         self.cells_note = QLabel("Outline the cells, fix them on the 'Cells' layer (paint, erase, fill), then save. "
                                  "Every cell counts, also cells with no EB.")
         self.cells_note.setWordWrap(True)
@@ -1703,6 +1709,24 @@ class EBMNWidget(QWidget):
             f"selected cell number, fill (bucket) recolours a cell, 0 erases; a new number makes a new cell. "
             f"Then Save cells + count EBs.")
 
+    def cell_points(self, done: bool = False):
+        """Points around the outline of the cell picked on the Cells layer (its selected label); dragging them
+        reshapes it on the layer. Done takes the points away and keeps the shape (Save cells saves it)."""
+        from . import outline
+
+        lay = self._layer(CELLS)
+        if lay is None:
+            return self._say("Find cells first.")
+        if done:
+            outline.stop(self)
+            self._update_cell_counts()
+            return self.cells_note.setText("Outline kept on the 'Cells' layer. Save cells + count EBs saves it.")
+        cell = int(lay.selected_label)
+        if outline.start(self, cell) is None:
+            return self._say(f"Cell {cell} is not on the 'Cells' layer: select the Cells layer and pick the cell's "
+                             "number (or click it with the colour picker), then try again.")
+        self.cells_note.setText(f"Cell {cell}: {outline.HELP} Then Done, and Save cells + count EBs.")
+
     def _update_cell_counts(self, table: pd.DataFrame | None = None):
         """A text label on each cell: how many marks are in it (flagged cells in orange)."""
         from .. import cells
@@ -1734,7 +1758,9 @@ class EBMNWidget(QWidget):
         if self._ensure_workspace() is None:
             return self._say("Choose where to save outputs first.")
         from .. import cells
+        from . import outline
 
+        outline.stop(self)  # the cell numbers can change below; the points' cell would be stale
         self.save_marks()
         px = self.info.get("pixel_um", 1.0)
         labels = np.asarray(lay.data)

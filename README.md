@@ -213,7 +213,8 @@ saved with your name and the time. FIJIDTAcc's tables are never changed: the rev
   their outline OK. Flagged cells and saturated EBs are left for you; each change is logged as "All good".
 - **Cell tools**: **Split in 2** (midway between the cell's two MACs, through a MAC that is two touching
   ones, or across the middle; orange on cells flagged *large* or *2+ macronuclei*), **Merge** with a
-  neighbour, **Grow** / **Shrink** 1 µm, **Redraw…** (polygon in the viewer, then **Use drawn**) and
+  neighbour, **Grow** / **Shrink** 1 µm, **Drag points…** (points around the outline: drag them and the cell follows, then **Save outline**),
+  **Redraw…** (polygon in the viewer, then **Save outline**) and
   **Delete**. Saved and recounted at once, logged, cell numbers kept.
 - **The tabs follow each other**: click an EB and the Cells tab opens at its cell (**Its cell ▸**); click a
   cell and the EBs tab opens at its EBs (**Its EBs ▸**, dashed frames).
