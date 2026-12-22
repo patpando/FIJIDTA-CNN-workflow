@@ -120,12 +120,14 @@ def workspace_labels(ws):
     """``labels_for`` reading ``<workspace>/images/<image id>/cells.tif`` (cached)."""
     import tifffile
 
+    from .cells import fill_holes
+
     cache: dict = {}
 
     def get(iid):
         if iid not in cache:
             f = ws.root / "images" / str(iid) / "cells.tif"
-            cache[iid] = tifffile.imread(f) if f.exists() else None
+            cache[iid] = fill_holes(tifffile.imread(f)) if f.exists() else None
         return cache[iid]
 
     return get

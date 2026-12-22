@@ -53,11 +53,11 @@ KEEP = ("keep", "exclude")
 OUTLINE = ("ok", "fixed")
 EB_COLUMNS = ["image_id", "data", "mark", "user_x", "user_y", "user_slice", "quality", "mic", "selection",
               "threshold", "area_um2", "mean", "note", "reviewer", "updated"]
-CELL_COLUMNS = ["image_id", "cell", "keep", "outline", "macs", "mics", "note", "reviewer", "updated"]
-CELL_ALIASES = {"macronuclei": "macs", "micronuclei": "mics"}  # field names the API also takes (older files)
+CELL_COLUMNS = ["image_id", "cell", "keep", "outline", "macs", "mics", "mitotic", "note", "reviewer", "updated"]
+CELL_ALIASES = {"macronuclei": "macs", "micronuclei": "mics", "mitotic_mics": "mitotic"}  # field names the API also takes (older files)
 LOG_COLUMNS = ["time", "reviewer", "image_id", "object", "id", "field", "old", "new", "note"]
 EB_FIELDS = {"quality": QUALITY, "mic": MIC, "selection": SELECTION, "note": None}
-CELL_FIELDS = {"keep": KEEP, "outline": OUTLINE, "macs": None, "mics": None, "note": None}
+CELL_FIELDS = {"keep": KEEP, "outline": OUTLINE, "macs": None, "mics": None, "mitotic": None, "note": None}
 
 
 def _now() -> str:
@@ -327,7 +327,8 @@ class Review:
         return self.cells.index[j] if j is not None else None
 
     def cell(self, image_id, cell) -> dict:
-        """The cell's review; the counts are under ``macs`` / ``mics`` and also ``macronuclei`` / ``micronuclei``."""
+        """The cell's review; the counts are under ``macs`` / ``mics`` / ``mitotic`` and also ``macronuclei`` /
+        ``micronuclei`` / ``mitotic_mics``."""
         i = self._cell_index(image_id, cell)
         if i is None:
             return {}
@@ -336,8 +337,8 @@ class Review:
         return out
 
     def set_cell(self, image_id, cell, field: str, value, note: str = ""):
-        """Set one review of one cell (``keep``, ``outline``, ``macs``, ``mics``, ``note``) and log it.
-        ``macronuclei`` / ``micronuclei`` are taken for ``macs`` / ``mics``."""
+        """Set one review of one cell (``keep``, ``outline``, ``macs``, ``mics``, ``mitotic``, ``note``) and log it.
+        ``macronuclei`` / ``micronuclei`` / ``mitotic_mics`` are taken for ``macs`` / ``mics`` / ``mitotic``."""
         field = CELL_ALIASES.get(field, field)
         if field not in CELL_FIELDS:
             raise ValueError(f"unknown cell review {field!r}; one of {list(CELL_FIELDS)}")
@@ -345,7 +346,7 @@ class Review:
         value = _s(value)
         if allowed and value and value not in allowed:
             raise ValueError(f"{field} must be one of {allowed} (or empty), not {value!r}")
-        if field in ("macs", "mics") and value:
+        if field in ("macs", "mics", "mitotic") and value:
             value = str(int(float(value)))
         i = self._cell_index(image_id, cell)
         if i is None:
@@ -477,11 +478,13 @@ class Review:
         r["cell"] = pd.to_numeric(r["cell"], errors="coerce")
         r = r.dropna(subset=["cell"]).astype({"cell": int, "image_id": str})
         cols = {"keep": "Keep review", "outline": "Outline review", "macs": "MACs review",
-                "mics": "MICs review", "note": "Review note", "reviewer": "Reviewer", "updated": "Reviewed at"}
+                "mics": "MICs review", "mitotic": "Mitotic MICs review", "note": "Review note", "reviewer": "Reviewer",
+                "updated": "Reviewed at"}
         t = t.merge(r[["image_id", "cell", *cols]].rename(columns=cols), on=["image_id", "cell"], how="left")
         for c in cols.values():
             t[c] = t[c].where(t[c].notna(), "")
-        for c, rc in (("macronuclei", "MACs review"), ("micronuclei", "MICs review")):
+        for c, rc in (("macronuclei", "MACs review"), ("micronuclei", "MICs review"),
+                      ("mitotic_mics", "Mitotic MICs review")):
             base = pd.to_numeric(t[c], errors="coerce") if c in t else pd.Series(np.nan, index=t.index)
             t[f"{c}_final"] = pd.to_numeric(t[rc], errors="coerce").where(lambda s: s.notna(), base)
         flagged = t["flag"].fillna("").astype(str) != "" if "flag" in t else pd.Series(False, index=t.index)
@@ -507,7 +510,7 @@ class Review:
                 continue
             import tifffile
 
-            labels = tifffile.imread(f)
+            labels = cells_mod.fill_holes(tifffile.imread(f))
             res.insert(0, "image_id", iid)
             res = self.with_reviews(res)
             g = res[res["Reviewed Quality"] == "G"]
@@ -648,7 +651,8 @@ class Review:
         c = self.cells
         out.update(cells_reviewed=int(len(c)), cells_excluded=int((c["keep"] == "exclude").sum()),
                    cell_outlines_fixed=int((c["outline"] == "fixed").sum()),
-                   cell_counts_changed=int(((c["macs"].astype(str) != "") | (c["mics"].astype(str) != "")).sum()),
+                   cell_counts_changed=int(((c["macs"].astype(str) != "") | (c["mics"].astype(str) != "")
+                                             | (c["mitotic"].astype(str) != "")).sum()),
                    changes_logged=int(len(self.audit_log())))
         return out
 
@@ -696,11 +700,11 @@ def slim_cells(t: pd.DataFrame) -> pd.DataFrame:
     for c in ("x", "y", "area_um2", "length_um", "width_um"):
         if c in t:
             out[c] = t[c]
-    for c in ("macronuclei", "micronuclei"):
-        out[c] = t[f"{c}_final"] if f"{c}_final" in t else t.get(c)
-    for c in ("mitotic_mics", "ebs_marked"):
-        if c in t:
-            out[c] = t[c]
+    for c in ("macronuclei", "micronuclei", "mitotic_mics"):
+        if f"{c}_final" in t or c in t:
+            out[c] = t[f"{c}_final"] if f"{c}_final" in t else t[c]
+    if "ebs_marked" in t:
+        out["ebs_marked"] = t["ebs_marked"]
     good = pd.to_numeric(t.get("ebs_good_reviewed"), errors="coerce") if "ebs_good_reviewed" in t else None
     base = pd.to_numeric(t.get("ebs_good"), errors="coerce") if "ebs_good" in t else pd.Series(np.nan, index=t.index)
     out["ebs_good"] = good.where(good.notna(), base) if good is not None else base
@@ -708,7 +712,7 @@ def slim_cells(t: pd.DataFrame) -> pd.DataFrame:
         out["ebs_over_mac"] = t["ebs_over_mac"]
     out["counted"] = t["counted"].astype(bool) if "counted" in t else True
     out["flag"] = t["flag"].fillna("").astype(str).replace("nan", "") if "flag" in t else ""
-    rev = [c for c in ("Keep review", "Outline review", "MACs review", "MICs review") if c in t]
+    rev = [c for c in ("Keep review", "Outline review", "MACs review", "MICs review", "Mitotic MICs review") if c in t]
     out["reviewed"] = (t[rev].astype(str) != "").any(axis=1) if rev else False
     out["note"] = t["Review note"].astype(str) if "Review note" in t else ""
     return out[[c for c in CELLS_SLIM if c in out]]

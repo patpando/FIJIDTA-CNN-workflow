@@ -242,7 +242,9 @@ macronuclei (MACs) and micronuclei (MICs) are counted as well; an EB lying over 
    drag again), then **Save outline** (or **Cancel**). Each edit is saved at once and
    logged; cell numbers stay the same, so your other reviews stay with their cells. (**Fix in viewer**
    still paints by hand.) **✓ All good, next image** keeps every unflagged cell with its outline OK;
-   flagged cells are left for you. **Its EBs ▸** jumps to the cell's EBs; the tab you switch to always
+   flagged cells are left for you (shown in orange: decide Keep or Exclude, then press it again). Cells are
+   always whole: holes inside a cell are filled (also in cells saved before). Each cell shows its counts in
+   large type (EBs, MAC, MIC, mitotic MICs); correct MACs, MICs and mitotic MICs in the boxes below it. **Its EBs ▸** jumps to the cell's EBs; the tab you switch to always
    opens at the EB or cell you clicked last. An EB without a blue cross
    was never marked: **Add missed EB here…**, click it in the viewer, then **Measure added EBs**.
 4. **Export answer key (ebmn tune)** for tuning, and **Save reviewed tables** for statistics
