@@ -89,6 +89,7 @@ def main(argv: list[str] | None = None) -> int:
     mo.add_argument("--object", choices=["cell", "mac", "mic", "eb"], default="cell", help="cells first; the others follow")
     mo.add_argument("-c", "--config", default="tetrahymena_eb_40x")
     mo.add_argument("-n", type=int, default=30, help="pick: images in all (ask for more later to add images)")
+    mo.add_argument("--strains", nargs="+", help="pick: only these strains (default: all; capital letters don't matter)")
     mo.add_argument("--test-fraction", type=float, default=0.2, help="pick: share of images set aside")
     mo.add_argument("--seed", type=int, default=0)
     mo.add_argument("--rounds", type=int, default=40, help="train: rounds of training")
@@ -378,7 +379,11 @@ def _model(a) -> int:
         print(e, file=sys.stderr)
         return 2
     if a.action == "pick":
-        _, notes = masks.pick(ws, a.n, a.test_fraction, a.seed, a.object)
+        try:
+            _, notes = masks.pick(ws, a.n, a.test_fraction, a.seed, a.object, a.strains)
+        except ValueError as e:
+            print(e, file=sys.stderr)
+            return 2
         print("\n".join([masks.status_text(ws, a.object), *notes]))
     elif a.action == "status":
         print(masks.status_text(ws, a.object))
