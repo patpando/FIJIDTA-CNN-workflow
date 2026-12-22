@@ -1120,3 +1120,36 @@ def test_review_window_all_good_sync_cell_tools_and_saved_stacks(widget, tmp_pat
     assert widget.viewer.layers["Cells"].data.max() == labels.max()  # the open viewer follows
     log = Review(widget.ws).audit_log()
     assert log.loc[log["field"] == "edit", "new"].tolist() == ["merged", "split"]
+
+
+def test_drag_points_on_a_cell(widget, marked_stack):
+    from ebmn.ui import outline
+    from ebmn.ui.widget import CELLS
+
+    widget.load(str(marked_stack))
+    labels = np.zeros((64, 80), np.int32)
+    labels[10:40, 10:40] = 1
+    labels[20:50, 50:75] = 2
+    widget._show_cells(labels)
+    widget.viewer.layers[CELLS].selected_label = 1
+    widget.cell_points()
+    layer = widget.viewer.layers[outline.POINTS_LAYER]
+    assert layer.mode == "direct" and layer.selected_data == {0}
+    pts = np.asarray(layer.data[0])
+    assert np.allclose(np.asarray(outline.preview(layer)), labels)  # untouched points: the same cell
+    # drag the points on the right edge 6 px further right; the Cells layer follows when they are let go
+    right = pts[:, 1] > 39
+    pts[right, 1] += 6
+    layer.data = [pts]
+    cells_now = np.asarray(widget.viewer.layers[CELLS].data)
+    assert (cells_now == 1).sum() > (labels == 1).sum() and cells_now[25, 43] == 1
+    assert ((cells_now == 2) == (labels == 2)).all()
+    widget.cell_points(done=True)
+    assert outline.POINTS_LAYER not in widget.viewer.layers
+    assert (np.asarray(widget.viewer.layers[CELLS].data) == 1).sum() == (cells_now == 1).sum()
+    # cancel puts the cell back
+    widget.cell_points()
+    layer = widget.viewer.layers[outline.POINTS_LAYER]
+    layer.data = [np.asarray(layer.data[0]) + (0, 5)]
+    outline.stop(widget, undo=True)
+    assert (np.asarray(widget.viewer.layers[CELLS].data) == cells_now).all()

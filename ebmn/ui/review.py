@@ -30,6 +30,7 @@ from ..review import MIC, QUALITY, Review, make_sample
 from ..review_pictures import (
     CELL_KEY, CELL_KEYS, EB_KEY, EB_KEYS, LINE_SHAPES, POINT_SHAPES, STYLE, SYMBOL, key, style_of,
 )
+from . import outline
 
 
 def _key_label(key) -> QLabel:
@@ -557,16 +558,29 @@ class CellRow(QFrame):
         r = QHBoxLayout()
         for text, what, tip in (("Grow", "grow", "1 µm bigger, into the background only"),
                                 ("Shrink", "shrink", "1 µm smaller"),
-                                ("Redraw…", "redraw", "Click around the cell in the viewer (polygon), then 'Use drawn'"),
+                                ("Redraw…", "redraw", "Click around the cell in the viewer (polygon), then 'Save outline'"),
                                 ("Delete", "delete", "Not a cell: remove the outline")):
             b = QPushButton(text)
             b.setToolTip(tip)
             b.clicked.connect(lambda _c=False, w=what: self.win.edit_cell(self, w))
             r.addWidget(b)
-        self.use_drawn = QPushButton("Use drawn")
+        side.addLayout(r)
+        r = QHBoxLayout()
+        self.points_btn = QPushButton("Drag points…")
+        self.points_btn.setToolTip("Points all around the outline in the viewer: drag them and the cell follows. "
+                                   "I adds a point (click the line), X removes one, D goes back to dragging.")
+        self.points_btn.clicked.connect(lambda _c=False: self.win.edit_cell(self, "points"))
+        r.addWidget(self.points_btn)
+        self.use_drawn = QPushButton("Save outline")
+        self.use_drawn.setToolTip("Save the outline moved with points (or drawn with Redraw…) as this cell.")
         self.use_drawn.setEnabled(False)
         self.use_drawn.clicked.connect(lambda _c=False: self.win.edit_cell(self, "polygon"))
         r.addWidget(self.use_drawn)
+        self.cancel_drawn = QPushButton("Cancel")
+        self.cancel_drawn.setToolTip("Put the outline back as it was (nothing saved).")
+        self.cancel_drawn.setEnabled(False)
+        self.cancel_drawn.clicked.connect(lambda _c=False: self.win.cancel_outline())
+        r.addWidget(self.cancel_drawn)
         side.addLayout(r)
         self.ebs_btn = QPushButton("Its EBs ▸")
         self.ebs_btn.setToolTip("Show the EBs in this cell on the EBs tab.")
@@ -1417,6 +1431,8 @@ class ReviewWindow(QWidget):
         new, how = None, ""
         if what == "redraw":
             return self._start_drawing(row)
+        if what == "points":
+            return self._start_points(row)
         if what == "grow":
             out = cm.grow(labels, cell, 1.0, d.pixel_um)
         elif what == "shrink":
@@ -1431,8 +1447,12 @@ class ReviewWindow(QWidget):
             out, new, how = cm.split(labels, cell, d.projection, d.pixel_um, cfg, mac=d.mac(cfg))
         elif what == "polygon":
             pts = self._drawn_polygon()
+            if pts is None and outline.cell(self.main) == cell:
+                pts = outline.points(self.main)
+                outline.stop(self.main)
             if pts is None:
-                return self.status.setText("Draw the outline in the viewer first (Redraw…).")
+                return self.status.setText("Move the points (Drag points…) or draw the outline (Redraw…) first.")
+            self._outline_buttons(None)
             out = cm.polygon(labels, cell, pts)
         else:
             raise ValueError(what)
@@ -1471,6 +1491,36 @@ class ReviewWindow(QWidget):
             main._layer("Cells").data = labels.astype(np.int32)
             main._update_cell_counts()
 
+    def _outline_buttons(self, row: CellRow | None):
+        for r in self.cell_rows:
+            r.use_drawn.setEnabled(r is row)
+            r.cancel_drawn.setEnabled(r is row)
+
+    def _start_points(self, row: CellRow):
+        """The cell's outline as points in the viewer; dragging them reshapes the cell ('Save outline' keeps it)."""
+        main = self.main
+        d = self.image_data(str(row.row["image_id"]))
+        if main.path is None or Path(main.path).resolve() != Path(d.path).resolve():
+            main.load(d.path)
+        if DRAW_LAYER in main.viewer.layers:
+            main.viewer.layers.remove(DRAW_LAYER)
+        outline.stop(main, undo=True)
+        cell = int(row.row["cell"])
+        if outline.start(main, cell) is None:
+            return self.status.setText(f"Cell {cell} is not on the 'Cells' layer of this image.")
+        _, py, px = main._scale()
+        main.viewer.camera.center = (main.viewer.camera.center[0], (float(row.row["y"]) - 0.5) * py,
+                                     (float(row.row["x"]) - 0.5) * px)
+        self._outline_buttons(row)
+        self.status.setText(f"Cell {cell}: {outline.HELP} Then 'Save outline' (or Cancel).")
+
+    def cancel_outline(self):
+        if DRAW_LAYER in self.main.viewer.layers:
+            self.main.viewer.layers.remove(DRAW_LAYER)
+        outline.stop(self.main, undo=True)
+        self._outline_buttons(None)
+        self.status.setText("Outline left as it was.")
+
     def _start_drawing(self, row: "CellRow"):
         main = self.main
         d = self.image_data(str(row.row["image_id"]))
@@ -1478,6 +1528,7 @@ class ReviewWindow(QWidget):
             main.load(d.path)
         if DRAW_LAYER in main.viewer.layers:
             main.viewer.layers.remove(DRAW_LAYER)
+        outline.stop(main, undo=True)
         layer = main.viewer.add_shapes(name=DRAW_LAYER, scale=main._scale()[1:], edge_color="yellow",
                                        face_color="transparent", edge_width=0.4)
         layer.mode = "add_polygon"
@@ -1485,10 +1536,9 @@ class ReviewWindow(QWidget):
         _, py, px = main._scale()
         main.viewer.camera.center = (main.viewer.camera.center[0], (float(row.row["y"]) - 0.5) * py,
                                      (float(row.row["x"]) - 0.5) * px)
-        for r in self.cell_rows:
-            r.use_drawn.setEnabled(r is row)
+        self._outline_buttons(row)
         self.status.setText(f"Cell {int(row.row['cell'])}: click around the cell in the viewer, double-click to close "
-                            "the outline, then 'Use drawn'.")
+                            "the outline, then 'Save outline'.")
 
     def _drawn_polygon(self):
         main = self.main

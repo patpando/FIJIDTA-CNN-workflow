@@ -547,6 +547,37 @@ def polygon(labels: np.ndarray, cell: int, points_yx, add: bool = False) -> np.n
     return out
 
 
+def outline_points(labels: np.ndarray, cell: int, spacing_px: float = 8.0, min_points: int = 12,
+                   max_points: int = 120) -> np.ndarray | None:
+    """Cell ``cell``'s outline as evenly spaced points (row, column in pixels), for dragging in the viewer.
+
+    The outline of the cell's biggest piece, traced on pixel edges, with a point every ``spacing_px``
+    (at least ``min_points``, at most ``max_points``). ``polygon(labels, cell, points)`` turns the points
+    back into the cell, so an unchanged outline gives (almost) the same pixels. None if the cell is empty."""
+    from scipy import ndimage as ndi
+    from skimage.measure import find_contours
+
+    mask = labels == cell
+    if not mask.any():
+        return None
+    pieces, n = ndi.label(mask)
+    if n > 1:
+        mask = pieces == 1 + int(np.argmax(np.bincount(pieces.ravel())[1:]))
+    mask = ndi.binary_fill_holes(mask)
+    rows, cols = np.nonzero(mask)
+    r0, c0 = max(rows.min() - 2, 0), max(cols.min() - 2, 0)
+    sub = np.pad(mask[r0:rows.max() + 1, c0:cols.max() + 1], 2)
+    contours = find_contours(sub.astype(float), 0.5)
+    line = max(contours, key=len) + (r0 - 2, c0 - 2)  # pixel-edge outline, closed (first = last)
+    # pixel centres are at integers: the 0.5 contour runs half a pixel outside the cell, which is what
+    # polygon() needs to fill exactly the cell's pixels
+    seg = np.hypot(*np.diff(line, axis=0).T)
+    s = np.concatenate([[0.0], np.cumsum(seg)])
+    k = int(np.clip(round(s[-1] / max(spacing_px, 1e-6)), min_points, max_points))
+    at = np.linspace(0, s[-1], k, endpoint=False)
+    return np.column_stack([np.interp(at, s, line[:, 0]), np.interp(at, s, line[:, 1])])
+
+
 def split(labels: np.ndarray, cell: int, dapi, pixel_um: float, cfg: dict | None = None,
           mac: np.ndarray | None = None) -> tuple[np.ndarray, int, str]:
     """Split a cell that is two (flag ``large`` or ``2+ macronuclei``). Returns (labels, new cell, how).

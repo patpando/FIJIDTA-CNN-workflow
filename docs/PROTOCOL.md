@@ -236,7 +236,10 @@ macronuclei (MACs) and micronuclei (MICs) are counted as well; an EB lying over 
    3-4 MICs while they divide). Fix an outline with one click: **Split in 2** (orange when the cell is
    flagged *large* or *2+ macronuclei*: cut midway between its MACs, or across the middle), **Merge** with
    the neighbour picked beside it, **Grow** / **Shrink** by 1 µm, **Delete** (not a cell), or **Redraw…**:
-   click around the cell in the viewer, double-click, then **Use drawn**. Each edit is saved at once and
+   click around the cell in the viewer, double-click, then **Save outline**. To move the outline
+   you have: **Drag points…** puts points all around it in the viewer; drag any point and the cell
+   follows (press **I** and click the line to add a point, **X** and click a point to remove it, **D** to
+   drag again), then **Save outline** (or **Cancel**). Each edit is saved at once and
    logged; cell numbers stay the same, so your other reviews stay with their cells. (**Fix in viewer**
    still paints by hand.) **✓ All good, next image** keeps every unflagged cell with its outline OK;
    flagged cells are left for you. **Its EBs ▸** jumps to the cell's EBs; the tab you switch to always

@@ -282,3 +282,29 @@ def test_cell_edits_are_logged_and_keep_reviews(tmp_path):
     edits = log[log["field"] == "edit"]
     assert edits["new"].tolist() == ["merged", "split"]
     assert edits["note"].tolist() == ["cell 2 merged into it", "new cell 3"]
+
+
+def test_outline_points_give_back_the_cell():
+    from skimage.draw import disk, ellipse
+
+    labels = np.zeros((200, 200), np.int32)
+    rr, cc = ellipse(100, 80, 40, 25, rotation=0.4)
+    labels[rr, cc] = 3
+    rr, cc = disk((60, 160), 20)
+    labels[rr, cc] = 5
+    for spacing in (4, 8, 12):
+        pts = cells.outline_points(labels, 3, spacing)
+        assert 12 <= len(pts) <= 120
+        d = np.diff(np.vstack([pts, pts[:1]]), axis=0)
+        assert np.hypot(*d.T).std() < 0.2 * spacing  # evenly spaced
+        out = cells.polygon(labels, 3, pts)
+        a, b = labels == 3, out == 3
+        assert (a & b).sum() / (a | b).sum() > 0.97
+        assert ((out == 5) == (labels == 5)).all()
+    assert cells.outline_points(labels, 9) is None
+    # dragging one point out moves the outline there, and the cell takes background only
+    pts = cells.outline_points(labels, 3, 8)
+    far = int(np.argmax(pts[:, 1]))
+    pts[far] = (pts[far][0], pts[far][1] + 20)
+    out = cells.polygon(labels, 3, pts)
+    assert (out == 3).sum() > (labels == 3).sum() and ((out == 5) == (labels == 5)).all()
