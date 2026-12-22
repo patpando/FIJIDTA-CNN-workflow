@@ -223,8 +223,14 @@ macronuclei (MACs) and micronuclei (MICs) are counted as well; an EB lying over 
    and coloured by its call, the cells, and how many EBs and cells it has. Each row shows the measured slice with FIJIDTAcc's outline, the slices it searched
    (9 µm), and channel 3 at the same spot. Press **G** or **B** for your quality call (it moves to the
    next EB), **M** / **N** if the channel-3 signal is / is not a mitotic MIC, **O** if the outline is
-   right. If it is not, click **Fix…**: change the threshold and watch the outline, or **Draw it in
-   the viewer** with the brush, then use it. Tick *hide FIJIDTAcc's call* to judge blind.
+   right. Each row shows the area, threshold and slice; an orange **Selection looks wrong** line means the
+   outline is tiny, on a slice 3 or more away from your mark, off the mark, or much smaller than the spot at
+   the mark. If the outline is wrong, click **Fix…**: move the **Slice** slider to where the EB is, press
+   **Fit to the EB** (or move Black / White) so a faint EB next to a bright MAC shows, and outline it with a
+   **Threshold** (click the EB to centre it), a **Circle** (press on its middle, drag to its edge) or **Points**
+   clicked around it; the plot below shows the EB's brightness on every slice. **Use this selection**: the EB
+   is measured there (its own slice and centre); FIJIDTAcc's numbers stay beside yours. Tick *hide
+   FIJIDTAcc's call* to judge blind.
    **✓ All good, next page**: every EB on the page is right as FIJIDTAcc called it (call, outline, and the
    MIC check where it flagged one); your own calls are kept, saturated EBs (S) are left for you, and each
    one is logged as "All good". **Saved stack…** opens that EB's saved stack (every slice and channel,
@@ -249,7 +255,9 @@ macronuclei (MACs) and micronuclei (MICs) are counted as well; an EB lying over 
    was never marked: **Add missed EB here…**, click it in the viewer, then **Measure added EBs**.
 4. **Export answer key (ebmn tune)** for tuning, and **Save reviewed tables** for statistics
    (`results/reviewed_results.csv`, `results/reviewed_cells.csv`: one row per EB / cell with the final
-   numbers; who reviewed what and when is in `review/`). Every click is saved at once with your name and
+   numbers; `results/review_counts_images.csv` and `review_counts_groups.csv`: per image and per strain, cells
+   found, counted and excluded and why, EBs G / B, MACs, MICs and mitotic MICs; who reviewed what and when
+   is in `review/`). Every click is saved at once with your name and
    the time in `review/audit_log.csv`.
 
 **Statistics for a paper (mixed model):** the Mann-Whitney p in the table treats every EB as
@@ -288,7 +296,9 @@ not from lab images.
    | --- | --- |
    | `results/summary.csv` | One row per image and data type (raw or deconvolved): EBs measured, good/bad/saturated, mean area and intensity of good EBs |
    | `results/all_results.csv` | Every FIJIDTAcc row from every image, for statistics |
-   | `results/reviewed_results.csv`, `reviewed_cells.csv` | The same with your review: final G/B, fixed areas, cells kept, MAC/MIC counts |
+   | `results/reviewed_results.csv`, `reviewed_cells.csv` | The same with your review: final G/B, fixed areas (with their slice and centre), cells kept, MAC/MIC counts |
+   | `results/review_counts_images.csv`, `review_counts_groups.csv` | Counts per image and per group: cells found / counted / excluded (why), EBs G/B/S, MACs, MICs, mitotic MICs |
+   | `results/selection_checks.csv` | From `ebmn review checks`: every selection that looks wrong, and why |
    | `review/` | Your reviews, the review sample and the audit log (who changed what, when) |
    | `images/<image>/eb_stacks/` | The evidence of every selection, saved when measuring (~0.3 MB per EB): `eb_stack.tif` (all EBs of the image as frames: every slice and channel, plus FIJIDTAcc's selection mask and outline; open in Fiji and scroll T), `eb_context.tif` (50 µm around each EB), `eb_index.csv` |
    | `images/<image>/` | That image's marks (`marks.csv`), a Fiji ROI zip (`marks_rois.zip`), CNN suggestions, FIJIDTAcc tables and logs (`results_deconvolved.csv` too if you measured deconvolved data). Big files only if ticked in Saving: the deconvolved stack, and FIJIDTAcc's per-EB images (needed later for U-Net training) |

@@ -1022,6 +1022,15 @@ def test_review_window_cells(widget, tmp_path, qtbot):
     assert r.cell(iid, c1)["outline"] == "fixed"
     q = r.cells_queue([iid]).set_index("cell")
     assert not bool(q.loc[c0, "counted"]) and q.loc[c0, "micronuclei_final"] == 2
+    from ebmn.groups import Groups
+
+    g = Groups(widget.ws.root)
+    g.assign("WT/replicate 1", [iid])
+    per_image, per_group = r.counts()
+    im = per_image.set_index("image_id").loc[iid]
+    assert im["cells_found"] == 3 and im["cells_excluded_in_review"] == 1 and im["cells_counted"] <= 2
+    assert set(per_group["group"]) == {"WT", "WT/replicate 1"} and per_group["cells_excluded"].tolist() == [im["cells_excluded"]] * 2
+    assert (widget.ws.root / "results" / "review_counts_groups.csv").exists()
 
 
 def test_review_add_missed_eb(widget, marked_stack, qtbot):
@@ -1268,3 +1277,83 @@ def test_loading_window_shows_progress_and_closes(qtbot):
 
         assert inner() == 7
     assert not titles() and not loading.busy()
+
+
+def test_fix_selection_moves_a_faint_eb_to_its_slice(widget, tmp_path, qtbot):
+    """A faint EB measured as a speck on the wrong slice next to a bright MAC: flagged, then fixed with a circle
+    on its own slice (the EB's slice and centre move with it) and with points; FIJIDTAcc's values stay."""
+    from ebmn.review import Review
+    from ebmn.ui.review import SelectionDialog
+
+    zz, yy, xx = np.mgrid[:20, :100, :100]
+    dapi = (100 + 3000 * np.exp(-((xx - 5) ** 2 + (yy - 5) ** 2) / (2 * 15**2))
+            + 200 * np.exp(-((zz - 16) ** 2) / 8 - ((xx - 60) ** 2 + (yy - 60) ** 2) / 50))
+    dapi[12, 52:54, 52:54] += 500  # the speck FIJIDTAcc measured, on z13
+    data = np.zeros((20, 2, 100, 100), np.uint16)
+    data[:, 0] = 1500
+    data[:, 1] = dapi
+    src = tmp_path / "faint.tif"
+    tifffile.imwrite(src, data, imagej=True, resolution=(1 / 0.17, 1 / 0.17),
+                     metadata={"axes": "ZCYX", "spacing": 1.0, "unit": "micron"})
+    widget.channel.setValue(2)
+    widget.open_folder(str(tmp_path))
+    widget.load(str(src))
+    res = pd.DataFrame([{"Mark": 1, "Quality": "G", "Area": 0.1156, "EB Threshold": 450.0, "watershed": 0,
+                         "circularity": 0.9, "Center X": 53.5, "Center Y": 53.5, "Slice": 13,
+                         "User X": 60.5, "User Y": 60.5, "User Slice": 16}])
+    widget.show_results(res)
+    win = widget.open_review()
+    win.scope.setCurrentIndex(win.scope.findData("image"))
+    row = win.rows[0]
+    t = row.title.text()
+    assert "Selection looks wrong" in t and "marked on z16" in t and "threshold 450" in t and "z13" in t
+    ov = win.overview_picture(widget.ws.image_id(src))
+    assert ov.size[0] > 600
+    from ebmn.review import check_selections
+
+    ch = check_selections(widget.ws)
+    assert ch["Selection check"].tolist() == ["tiny, far slice, off the mark, smaller than the spot"]
+    assert (widget.ws.root / "results" / "selection_checks.csv").exists()
+
+    dlg = win.fix_selection(row)
+    assert isinstance(dlg, SelectionDialog) and dlg.z == 13 and dlg.nz == 20
+    assert max(dlg.profile(), key=dlg.profile().get) == 13  # the speck is the brightest at FIJIDTAcc's centre
+    dlg.zs.setValue(17)
+    dlg.fit_to_eb()
+    assert dlg.white.value() < 1000  # white comes from the EB, not the MAC
+    dlg.tool_btns["Circle"].setChecked(True)
+    v = 60 - dlg.v0[0]
+    dlg.press(v, v)
+    dlg.drag(v + 6, v)
+    dlg.release(v + 6, v)
+    assert abs(dlg.cx - 60.5) <= 1 and dlg.use_btn.isEnabled() and 2 < dlg.area < 5
+    assert "Still looks wrong" not in dlg.info.text()
+    dlg.use()
+    r = Review(widget.ws)
+    iid = widget.ws.image_id(src)
+    st = r.eb(iid, 1)
+    assert st["selection"] == "redrawn" and int(float(st["slice"])) == 17 and abs(float(st["center_x"]) - 60.5) <= 1
+    t = r.with_reviews(widget.ws.collect_results())
+    assert t["Final Slice"].tolist() == [17] and t["Slice"].tolist() == [13]  # FIJIDTAcc's stays beside it
+    assert t["Area"].tolist() == [0.1156] and 2 < t["Final Area"].iloc[0] < 5
+    assert "at z17" in row.title.text() and "Selection looks wrong" not in row.title.text()
+    assert check_selections(widget.ws)["Selection check"].tolist() == [""]  # checked as fixed
+    assert Review(widget.ws).with_reviews(widget.ws.collect_results())["Selection check"].tolist() == [""]
+
+    dlg = win.fix_selection(row)  # opens where it was fixed; points this time
+    assert dlg.z == 17 and dlg.mask_v is not None and dlg.mask_v.any()
+    dlg.tool_btns["Points"].setChecked(True)
+    for x, y in ((-4, -4), (4, -4), (4, 4), (-4, 4)):
+        dlg.press(v + x, v + y)
+    assert dlg.kind == "redrawn" and 1.5 < dlg.area < 3.5
+    dlg.use()
+    got = Review(widget.ws).load_selection(iid, 1)
+    assert got is not None and got[2] == 17
+
+    dlg = win.fix_selection(row)  # threshold: a click moves the centre
+    dlg.tool_btns["Threshold"].setChecked(True)
+    dlg.thr.setValue(200.0)
+    dlg.press(v, v)
+    assert abs(dlg.cx - 60.5) <= 1 and dlg.area > 0.5
+    dlg.use()
+    assert Review(widget.ws).eb(iid, 1)["selection"] == "threshold"

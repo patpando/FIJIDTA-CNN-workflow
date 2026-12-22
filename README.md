@@ -203,8 +203,17 @@ saved with your name and the time. FIJIDTAcc's tables are never changed: the rev
   slices it searched (the 9 µm `z_search_um`; the measured one framed, your mark's slice labelled), and
   the MIC channel (ch3) at the same spot with the outline and its ratio. Three separate reviews:
   **Quality** G / B (keys G, B; moves on to the next EB), **MIC check** MIC / not MIC (keys M, N) and
-  **Selection** OK (key O) or **Fix…**: a new threshold (FIJIDTAcc's rules, recomputed live) or draw the
-  outline in the viewer. A fixed selection keeps its own area and mean. *hide FIJIDTAcc's call* judges blind.
+  **Selection** OK (key O) or **Fix…**. The Fix window shows twice FIJIDTAcc's box on any slice (slider), with
+  its own black / white sliders (**Fit to the EB** sets them from the EB, not the bright MAC beside it) and a plot
+  of the intensity at the centre on every slice. Outline the EB with a **Threshold** (FIJIDTAcc's rules; a click
+  moves the centre), a **Circle** (press on the middle, drag to the edge) or **Points** clicked around it, or paint
+  it in the viewer. The selection is measured where you put it: its own slice and a box re-centred on it, so the
+  reviewed tables get `Final Area`, `Final Slice`, `Final Center X/Y` beside FIJIDTAcc's `Area`, `Slice`,
+  `Center X/Y`. Every row shows area, threshold and slice; **Selection looks wrong** (orange) flags a selection
+  that is tiny (< 0.25 µm²), measured 3 or more slices from the mark, more than 1.5 µm off the mark, or much smaller
+  than the spot at the mark (a faint EB measured as a speck). `ebmn review checks -w ws` counts these over the
+  whole workspace (`results/selection_checks.csv`; they then also show in `reviewed_results.csv` as
+  `Selection check`). The flag never changes a call. *hide FIJIDTAcc's call* judges blind.
 - **Cells**, one row each: the outline, MAC, MIC and EB marks on DAPI and DIC (and any other channel
   you tick). EBs over a MAC are named in the row (flagged, not left out). Keep or exclude the cell, **Fix in viewer** / **Save fixed outline**, and
   correct the MAC and MIC counts.
@@ -242,7 +251,9 @@ saved with your name and the time. FIJIDTAcc's tables are never changed: the rev
 - **Export answer key (ebmn tune)** writes `review/labels.csv` for `ebmn tune fijidtacc --labels`.
   **Save reviewed tables** writes `results/reviewed_results.csv` (one row per EB: `Reviewed Quality`,
   `Final Area`, `reviewed`, no per-slice columns) and `results/reviewed_cells.csv` (one row per cell:
-  final MAC / MIC counts, good EBs by the reviewed calls, `counted`, `reviewed`). Who reviewed what and
+  final MAC / MIC counts, good EBs by the reviewed calls, `counted`, `reviewed`), plus the counts per image and
+  per group (`results/review_counts_images.csv`, `review_counts_groups.csv`): cells found, counted and excluded
+  (and why), EBs G / B / S, calls changed, selections fixed and flagged, MACs, MICs and mitotic MICs. Who reviewed what and
   when stays in `review/ebs.csv`, `review/cells.csv` and the audit log. The status line says how often FIJIDTAcc agreed with you (and Cohen's kappa).
 - Every change goes into `review/audit_log.csv` (time, reviewer, what, old → new), so a paper can say
   how many calls were changed by hand.
