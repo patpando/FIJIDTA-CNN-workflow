@@ -61,7 +61,7 @@ GitHub account or any Python knowledge: every command is copy and paste.
    `install.packages(c("glmmTMB", "emmeans"))` in R.
 8. **CNN weights (optional).** Put the `.pth` file you got from Patrick in the `weights` folder.
    Without one you can still mark by hand, measure, and train your own.
-9. **Check it works:** `ebmn ui` opens napari with the *EB / MN workflow* panel on the right.
+9. **Check it works:** `ebmn ui` shows a small *Loading* window (napari takes a while to load, longer on the first start), then opens napari with the *EB / MN workflow* panel on the right.
 
 **Updating:** download the ZIP again and unzip it over the old folder (keep `weights`), then
 `conda activate ebmn`, `cd` into the folder and run `pip install -e ".[ui,bigdata]"` again. Your

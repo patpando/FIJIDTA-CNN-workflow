@@ -31,7 +31,7 @@ from ..review import MIC, QUALITY, Review, make_sample
 from ..review_pictures import (
     CELL_KEY, CELL_KEYS, EB_KEY, EB_KEYS, LINE_SHAPES, POINT_SHAPES, STYLE, SYMBOL, key, style_of,
 )
-from . import outline
+from . import loading, outline
 
 
 def _key_label(key) -> QLabel:
@@ -930,6 +930,9 @@ class ReviewWindow(QWidget):
         def run():
             if self._preload_token is not token:  # the user moved on: preload the new next image instead
                 return
+            if loading.busy():  # something is being loaded now: wait for it
+                QTimer.singleShot(300, run)
+                return
             try:
                 step = next(it, None)
                 if step is None:
@@ -1098,6 +1101,7 @@ class ReviewWindow(QWidget):
             return list(masks.images(self.main.ws)["image_id"])
         return self.main.selected_image_ids()
 
+    @loading.while_("Reading the review list…")
     def reload(self):
         self.review = Review(self.main.ws, self.reviewer.text() if hasattr(self, "reviewer") else None)
         scope = self.scope_ids()
@@ -1232,6 +1236,7 @@ class ReviewWindow(QWidget):
         return overview(d.projection, d.pixel_um, ebs, labels, nuc, d.mac(self.main._cells_cfg()), width=620,
                         dapi_color=self.color(d.dapi_channel), style=self.style(), title=title)
 
+    @loading.while_("Drawing the EBs…")
     def _fill_rows(self):
         box = QWidget()
         bl = QVBoxLayout(box)
@@ -1246,7 +1251,8 @@ class ReviewWindow(QWidget):
             k_img = sum(1 for p in pages[:self.page + 1] if p[0] == iid)
             stratum = str(self.queue.iloc[idx[0]].get("stratum", ""))
             bl.addWidget(self._image_header(iid, f"· {stratum}" + (f" · part {k_img} of {n_img}" if n_img > 1 else "")))
-            for i in idx:
+            for n_done, i in enumerate(idx, 1):
+                loading.step(f"EBs of {iid}", n_done, len(idx))
                 try:
                     r = EBRow(self, self.queue.iloc[i])
                 except Exception as e:  # noqa: BLE001 - an unreadable image should not stop the review
@@ -1430,9 +1436,11 @@ class ReviewWindow(QWidget):
             k = key(self.queue.loc[here, "User X"], self.queue.loc[here, "User Y"])
             self.queue.loc[here, "cell"] = k.map(m["cell"]).values
 
+    @loading.while_("Opening the cells…")
     def show_cells(self):
         ids = self.cell_image_ids()
-        for iid in ids:
+        for k, iid in enumerate(ids, 1):
+            loading.step("Checking saved cells", k, len(ids))
             try:
                 self._ensure_nuclei(iid)
             except Exception:  # noqa: BLE001
@@ -1440,6 +1448,7 @@ class ReviewWindow(QWidget):
         self.cells = self.review.cells_queue(ids)
         self._fill_cells()
 
+    @loading.while_("Drawing the cells…")
     def _fill_cells(self):
         box = QWidget()
         bl = QVBoxLayout(box)
@@ -1453,6 +1462,7 @@ class ReviewWindow(QWidget):
             rows = self.cells[self.cells["image_id"].astype(str) == iid]
             bl.addWidget(self._image_header(iid, f"· {len(rows)} cells"))
             for i in range(len(rows)):
+                loading.step(f"Cells of {iid}", i + 1, len(rows))
                 try:
                     w = CellRow(self, rows.iloc[i])
                     self.cell_rows.append(w)

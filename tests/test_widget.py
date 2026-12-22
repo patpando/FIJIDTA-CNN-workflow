@@ -1236,3 +1236,24 @@ def test_review_tabs_follow_where_you_are_and_cells_are_whole(widget, marked_sta
 
     slim = slim_cells(rw.review.cells_queue([row.key[0]]))
     assert int(slim.loc[slim["cell"] == row.key[1], "mitotic_mics"].iloc[0]) == 3
+
+
+def test_loading_window_shows_progress_and_closes(qtbot):
+    from qtpy.QtWidgets import QApplication
+
+    from ebmn.ui import loading
+
+    titles = lambda: [w for w in QApplication.topLevelWidgets() if w.isVisible() and w.windowTitle() == "ebmn: loading"]  # noqa: E731
+    loading.step("nothing open: does nothing")
+    with loading.Loading("Opening the review…", now=True) as ld:
+        loading.step("Checking saved cells", 3, 10)
+        assert ld.dlg is not None and "3 of 10" in ld.dlg.labelText() and ld.dlg.value() == 3
+        assert titles()
+
+        @loading.while_("Drawing the cells…")
+        def inner():
+            assert len(titles()) == 1  # inside another one: a line in it, not a second window
+            return 7
+
+        assert inner() == 7
+    assert not titles() and not loading.busy()

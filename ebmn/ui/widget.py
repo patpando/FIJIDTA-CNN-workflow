@@ -31,7 +31,7 @@ from ..psf import IMMERSION, PSFSettings
 from ..workspace import Workspace
 from ..config import CONFIG_DIR, DEFAULTS, PARTS, choices, compose
 from ..groups import Groups
-from . import convert
+from . import convert, loading
 from .help import HelpDialog, LearnWindow, tooltip
 
 MARKS = "EB marks"
@@ -872,6 +872,7 @@ class EBMNWidget(QWidget):
         self._say(f"Packaged outputs (no raw images, no .pth) into {dst}")
 
     # ------------------------------------------------------------------ one image
+    @loading.while_("Opening the image…")
     def load(self, path):
         self.path = Path(path)
         si = stack.stack_info(self.path)
@@ -1402,6 +1403,7 @@ class EBMNWidget(QWidget):
         self.compare_window.raise_()
         return self.compare_window
 
+    @loading.while_("Opening the review…")
     def open_review(self):
         """The review window: quality, MIC check and selection of each EB; cells and their nuclei."""
         if self._ensure_workspace() is None:
