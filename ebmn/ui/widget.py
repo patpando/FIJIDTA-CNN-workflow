@@ -1662,13 +1662,20 @@ class EBMNWidget(QWidget):
             mode = "dic" if is_transmitted(name) else "fluorescence"
             self.cell_source.addItem(f"Ch {c}{': ' + name if name else ''} ({'DIC texture' if mode == 'dic' else 'fluorescence'})",
                                      (mode, c))
+        if self.ws is not None:
+            from ..masks import is_idmodel
+
+            for f in sorted(self.ws.models_dir.glob("*.pth"), reverse=True):
+                if is_idmodel(f, "cell"):
+                    self.cell_source.addItem(f"Trained cell model: {f.stem}", ("model", str(f)))
         i = self.cell_source.findData(keep) if keep else 0
         self.cell_source.setCurrentIndex(max(i, 0))
         self.cell_source.blockSignals(False)
 
     def _cells_cfg(self) -> dict:
         mode, c = self.cell_source.currentData() or ("dapi", None)
-        return {**self.cfg, "cells": {**(self.cfg.get("cells") or {}), "outline": mode, "outline_channel": c}}
+        return {**self.cfg, "cells": {**(self.cfg.get("cells") or {}), "outline": mode,
+                                      "outline_model" if mode == "model" else "outline_channel": c}}
 
     def find_cells(self):
         """Outline the cells of the open image (a background job); fix them, then Save cells."""
@@ -1681,9 +1688,14 @@ class EBMNWidget(QWidget):
 
         cfg, dapi, path = self._cells_cfg(), self.dapi, self.path
         s = cells.settings(cfg)
+        c = s["outline_channel"] if s["outline"] in ("fluorescence", "dic") else None
+        if s["outline"] == "model":
+            from ..channels import dic_channel
+
+            c = dic_channel(self.channel_names(), int(self.info.get("n_channels", 1) or 1), self.channel.value())
 
         def run(progress):
-            other = stack.read_dapi(path, int(s["outline_channel"])) if s["outline"] != "dapi" else None
+            other = stack.read_dapi(path, int(c)) if c else None
             return cells.find_cells(dapi, px, cfg, other, return_signal=True)
 
         self._start_job("Finding cells", run, self._show_cells, indeterminate=True)

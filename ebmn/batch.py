@@ -58,17 +58,23 @@ def cells_images(ws: Workspace, paths, cfg: dict, channel: int, pixel_um, keep: 
                  progress=no_progress) -> BatchReport:
     """Outline the cells of each image and count its EBs per cell (``ebmn.cells``), saved as
     ``cells.tif`` / ``cells.csv``. ``pixel_um(path)`` gives the pixel size (None: skipped). With
-    ``keep``, images whose cells were already saved (maybe fixed by hand) are left alone."""
-    from . import cells
+    ``keep``, images whose cells were already saved are left alone; without it, only those whose outlines
+    someone checked or fixed (:func:`ebmn.masks.corrected`)."""
+    from . import cells, masks
+    from .channels import dic_channel
 
     paths = list(paths)
     rep = BatchReport()
     s = cells.settings(cfg)
+    by_hand = masks.corrected(ws)
     for i, p in enumerate(paths):
         progress(i, len(paths))
         iid = ws.image_id(p)
         if keep and ws.cells_path(p).exists():
             rep.skipped[iid] = "cells already saved"
+            continue
+        if iid in by_hand and ws.cells_path(p).exists():
+            rep.skipped[iid] = "outlines checked by hand, kept"
             continue
         try:
             px = pixel_um(p)
@@ -76,8 +82,10 @@ def cells_images(ws: Workspace, paths, cfg: dict, channel: int, pixel_um, keep: 
                 rep.skipped[iid] = "pixel size unknown"
                 continue
             dapi = stack.lazy_dapi(p, channel) if stack.stack_info(p).gigabytes > 1.0 else stack.read_dapi(p, channel)
-            other = (stack.read_dapi(p, int(s["outline_channel"]))
-                     if s["outline"] != "dapi" and s["outline_channel"] else None)
+            c = s["outline_channel"] if s["outline"] in ("fluorescence", "dic") else None
+            if s["outline"] == "model":
+                c = dic_channel(ws.settings.get("channel_names"), stack.stack_info(p).shape[1], channel)
+            other = stack.read_dapi(p, int(c)) if c else None
             labels = cells.find_cells(dapi, px, cfg, other)
             marks = ws.load_marks(p)
             if marks is None:

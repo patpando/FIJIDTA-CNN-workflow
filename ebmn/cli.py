@@ -1,4 +1,4 @@
-"""Command line entry point: ``ebmn detect`` / ``measure`` / ``cells`` / ``review`` / ``stats`` / ``train`` / ``tune`` / ``ui`` / ``to-zarr`` / ``package``."""
+"""Command line entry point: ``ebmn detect`` / ``measure`` / ``cells`` / ``review`` / ``stats`` / ``train`` / ``model`` / ``tune`` / ``ui`` / ``to-zarr`` / ``package``."""
 
 from __future__ import annotations
 
@@ -43,9 +43,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="preset name, or body/objective/microscope such as mn/63x/confocal")
     ce.add_argument("--channel", type=int, help="DAPI channel (default: config image.dapi_channel)")
     ce.add_argument("--outline", choices=["dapi", "fluorescence", "dic"], help="what the cells are outlined on")
+    ce.add_argument("--model", help="outline with this trained cell model (.pth from ebmn model train)")
     ce.add_argument("--outline-channel", type=int, help="1-based channel for --outline fluorescence / dic")
     ce.add_argument("--pixel-um", type=float, help="pixel size, for files that have none")
-    ce.add_argument("--keep", action="store_true", help="keep outlines already saved (e.g. fixed by hand)")
+    ce.add_argument("--keep", action="store_true", help="keep all outlines already saved (outlines checked by hand are always kept)")
 
     st = sub.add_parser("stats", help="mixed-effects model: EB measure ~ group + (1 | cell), Dunnett vs a control (needs R)")
     st.add_argument("source", help="a workspace folder (its groups), or an old FIJIDTAcc results table (.csv / .xlsx)")
@@ -77,6 +78,23 @@ def main(argv: list[str] | None = None) -> int:
     t.add_argument("--epochs", type=int, default=30)
     t.add_argument("--val", nargs="*", help="image names to hold out for the recall check")
     t.add_argument("--device", default="cpu")
+
+    mo = sub.add_parser("model", help="ID models: learn to outline cells from your corrected outlines (see ebmn.masks)")
+    mo.add_argument("action", choices=["pick", "status", "done", "export", "train", "test"],
+                    help="pick: images to correct, over strains and dates, some set aside for testing; status: what is "
+                         "finished; done: tick images as finished; export: black and white masks + example pictures; "
+                         "train: a model on the training images; test: score it on the images set aside")
+    mo.add_argument("images", nargs="*", help="done: image ids")
+    mo.add_argument("-w", "--workspace", required=True)
+    mo.add_argument("--object", choices=["cell", "mac", "mic", "eb"], default="cell", help="cells first; the others follow")
+    mo.add_argument("-c", "--config", default="tetrahymena_eb_40x")
+    mo.add_argument("-n", type=int, default=30, help="pick: images in all (ask for more later to add images)")
+    mo.add_argument("--test-fraction", type=float, default=0.2, help="pick: share of images set aside")
+    mo.add_argument("--seed", type=int, default=0)
+    mo.add_argument("--rounds", type=int, default=40, help="train: rounds of training")
+    mo.add_argument("--model", help="test: the .pth (default: the newest)")
+    mo.add_argument("--unchecked", action="store_true",
+                    help="trial run: also use picked images whose outlines you have not finished")
 
     u = sub.add_parser("ui", help="open the napari interface")
     u.add_argument("image", nargs="?", help="TIFF stack to open")
@@ -177,6 +195,8 @@ def main(argv: list[str] | None = None) -> int:
             cs["outline"] = a.outline
         if a.outline_channel:
             cs["outline_channel"] = a.outline_channel
+        if a.model:
+            cs.update(outline="model", outline_model=a.model)
         ch = a.channel or int(cfg["image"]["dapi_channel"])
         src = Path(a.images)
         files = [src] if src.is_file() else list(stack.list_images(src))
@@ -257,6 +277,8 @@ def main(argv: list[str] | None = None) -> int:
 
         train(read_training_set(a.training_csv), load_config(a.config), a.out, epochs=a.epochs,
               val_images=a.val, device=a.device)
+    elif a.cmd == "model":
+        return _model(a)
     elif a.cmd == "tune":
         from . import tune
 
@@ -336,6 +358,59 @@ def main(argv: list[str] | None = None) -> int:
         print(Workspace(a.workspace).package(a.out, include_weights=a.weights))
     elif a.cmd == "convert":
         io.write_points(io.read_points(a.src), a.dst)
+    return 0
+
+
+def _model(a) -> int:
+    from pathlib import Path
+
+    from . import masks
+    from .review import Review
+    from .workspace import WORKSPACE_FILE, Workspace
+
+    if not (Path(a.workspace) / WORKSPACE_FILE).exists():
+        print(f"{a.workspace} is not an ebmn workspace", file=sys.stderr)
+        return 2
+    ws, cfg = Workspace(a.workspace), load_config(a.config)
+    try:
+        masks.target(a.object)
+    except NotImplementedError as e:
+        print(e, file=sys.stderr)
+        return 2
+    if a.action == "pick":
+        _, notes = masks.pick(ws, a.n, a.test_fraction, a.seed, a.object)
+        print("\n".join([masks.status_text(ws, a.object), *notes]))
+    elif a.action == "status":
+        print(masks.status_text(ws, a.object))
+    elif a.action == "done":
+        known = set(ws.manifest()["image_id"].astype(str))
+        for iid in a.images:
+            if iid not in known:
+                print(f"{iid}: not in this workspace", file=sys.stderr)
+                return 2
+            masks.mark_done(ws, iid, by=Review(ws).reviewer, name=a.object)
+        print(masks.status_text(ws, a.object))
+    elif a.action == "export":
+        idx, problems = masks.export(ws, cfg, a.object, a.unchecked,
+                                     progress=lambda k, n: print(f"image {k}/{n}", file=sys.stderr))
+        for iid, why in problems.items():
+            print(f"{iid}: {why}", file=sys.stderr)
+        n = int(idx["cells"].astype(int).sum()) if len(idx) else 0
+        print(f"{len(idx)} images, {n} cells, masks and examples in {masks.folder(ws, a.object)}")
+        return 1 if problems else 0
+    elif a.action == "train":
+        from . import idmodel
+
+        print(f"Saved {idmodel.train(ws, cfg, a.object, rounds=a.rounds, seed=a.seed, unchecked=a.unchecked)}")
+    else:
+        from . import idmodel
+
+        found = sorted(ws.models_dir.glob(f"{a.object}_unet_*.pth"))
+        if not a.model and not found:
+            print("No model yet: ebmn model train", file=sys.stderr)
+            return 2
+        _, text, out = idmodel.test(ws, a.model or found[-1], a.object, a.unchecked, Review(ws).reviewer)
+        print(f"{text}\nReport and pictures in {out}")
     return 0
 
 
