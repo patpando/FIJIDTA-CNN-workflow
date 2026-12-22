@@ -303,15 +303,23 @@ def main(argv: list[str] | None = None) -> int:
         print(r.report)
         print(f"Results in {r.out_dir}")
     elif a.cmd == "ui":
-        import napari
+        from .ui.loading import Loading, starting_app
 
-        from .ui.widget import EBMNWidget
+        starting_app()  # so the loading window can show before napari (the slow part) is imported
+        with Loading("Starting ebmn…", now=True) as ld:
+            ld.step("Loading napari (the first start after an install can take a minute)")
+            import napari
 
-        viewer = napari.Viewer(title="ebmn: EB / MN workflow")
-        w = EBMNWidget(viewer)
-        viewer.window.add_dock_widget(w, name="EB / MN workflow", area="right")
-        if a.image:
-            w.load(a.image)
+            from .ui.widget import EBMNWidget
+
+            ld.step("Opening the viewer")
+            viewer = napari.Viewer(title="ebmn: EB / MN workflow")
+            ld.step("Building the panel")
+            w = EBMNWidget(viewer)
+            viewer.window.add_dock_widget(w, name="EB / MN workflow", area="right")
+            if a.image:
+                ld.step(f"Opening {a.image}")
+                w.load(a.image)
         napari.run()
     elif a.cmd == "to-zarr":
         from pathlib import Path

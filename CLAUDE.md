@@ -37,7 +37,7 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
   readers for older formats (CNN inference CSV, `TestMake.csv`, FIJIDTAcc results table).
 - `ebmn/preprocess.py`, `ebmn/detect_cnn.py`: CNN1 ported from `CNN1EBClassifier.ipynb`.
 - `ebmn/overlay.py`: read/write Fiji point overlays in TIFFs (how "premarked" images are made).
-- `ebmn/ui/`: napari dock widget (`widget.py`), Qt-free layer conversions (`convert.py`) and draggable cell-outline
+- `ebmn/ui/`: napari dock widget (`widget.py`), Qt-free layer conversions (`convert.py`), the loading window (`loading.py`: `Loading`, `loading.step`, `@loading.while_`; draws without taking input) and draggable cell-outline
   points (`outline.py`: `cells.outline_points` on a shapes layer, the Cells layer follows; saved via `cells.polygon`).
   napari puts pixel centres on integers, ImageJ at +0.5; slices are 0-based in napari.
   Only `convert.py` handles that.
