@@ -23,7 +23,8 @@ How cells are outlined (``outline: dapi``, the default, chosen on the lab's imag
 
 ``outline: fluorescence`` uses another channel's max projection instead (autofluorescence or a
 cytoplasmic stain); ``outline: dic`` uses DIC texture (local contrast summed over z). Both keep
-steps 3-5.
+steps 3-5. ``outline: model`` uses a cell model trained on your corrected outlines instead of all these
+steps (``outline_model``: its .pth; see :mod:`ebmn.idmodel`).
 
 Flags (a flagged cell is listed, but :func:`ebmn.groups.compare_cells` leaves it out by default):
 ``touches image edge`` (part of the cell is outside the image), ``no macronucleus``,
@@ -59,8 +60,9 @@ import numpy as np
 import pandas as pd
 
 DEFAULTS = {
-    "outline": "dapi",          # dapi | fluorescence | dic
+    "outline": "dapi",          # dapi | fluorescence | dic | model
     "outline_channel": None,    # 1-based channel for fluorescence / dic
+    "outline_model": None,      # outline: model: the trained cell model (.pth)
     "smooth_um": 1.0,
     "background_um": 60.0,
     "threshold_frac": 0.8,
@@ -323,13 +325,20 @@ def mac_distance(points: pd.DataFrame, mac: np.ndarray, pixel_um: float, x: str 
 def find_cells(dapi: np.ndarray, pixel_um: float, cfg: dict | None = None, other: np.ndarray | None = None,
                return_signal: bool = False):
     """Outline the cells of one image. ``dapi``: the DAPI stack (Z, Y, X) or a 2D image; ``other``:
-    the outline channel for ``outline: fluorescence`` / ``dic``. Returns the label image (int32;
+    the outline channel for ``outline: fluorescence`` / ``dic``, or DIC (if any) for ``model``. Returns the label image (int32;
     0 = no cell), and with ``return_signal`` also the stretched image the outline was drawn on."""
     from scipy import ndimage as ndi
     from skimage import measure, segmentation
 
     s = settings(cfg)
     mode = s["outline"]
+    if mode == "model":
+        from . import idmodel
+
+        if not s["outline_model"]:
+            raise ValueError("outline: model needs outline_model, the .pth made by `ebmn model train`")
+        labels = idmodel.find(dapi, pixel_um, s["outline_model"], other)
+        return (labels, stretched_dapi(dapi, pixel_um, s)) if return_signal else labels
     if mode == "dapi" or other is None:
         sig = stretched_dapi(dapi, pixel_um, s)
     elif mode == "dic":

@@ -1105,6 +1105,15 @@ def test_review_window_all_good_sync_cell_tools_and_saved_stacks(widget, tmp_pat
     win.all_good_cells()
     r = Review(widget.ws)
     assert all(r.cell(iid, c).get("keep") == "keep" for c in (1, 2, 3))
+    # tick the image as finished for the cell model; it then shows up in that scope
+    from ebmn import masks
+
+    win.turn_cells(0)
+    win.finished.setChecked(True)
+    assert masks.images(widget.ws).set_index("image_id").loc[iid, "done"] and "1 of 1" in win.status.text()
+    assert Review(widget.ws).audit_log()["field"].iloc[-1] == "cell outlines finished"
+    win.scope.setCurrentIndex(win.scope.findData("cell_model"))
+    assert win.cell_image_ids() == [iid] and win.finished.isChecked()
     # merge the pair in one click, then split it again
     rows = win.cell_area.widget().findChildren(CellRow)
     pair = next(x for x in rows if x.merge_with.count())

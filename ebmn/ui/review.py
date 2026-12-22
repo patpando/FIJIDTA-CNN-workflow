@@ -26,7 +26,7 @@ from qtpy.QtWidgets import (
     QLabel, QLineEdit, QPushButton, QScrollArea, QShortcut, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
 )
 
-from .. import stack
+from .. import masks, stack
 from ..review import MIC, QUALITY, Review, make_sample
 from ..review_pictures import (
     CELL_KEY, CELL_KEYS, EB_KEY, EB_KEYS, LINE_SHAPES, POINT_SHAPES, STYLE, SYMBOL, key, style_of,
@@ -739,6 +739,7 @@ class ReviewWindow(QWidget):
         self.scope.addItem("the review sample", "sample")
         self.scope.addItem("this image", "image")
         self.scope.addItem("images selected in the list", "selected")
+        self.scope.addItem("cell model images", "cell_model")
         self.scope.currentIndexChanged.connect(lambda _i: self.reload())
         top.addWidget(self.scope)
         b = QPushButton("Make sample…")
@@ -826,6 +827,11 @@ class ReviewWindow(QWidget):
                      "for you. Calls you already made are kept. Logged as 'All good'. Then the next image.")
         b.clicked.connect(lambda _c=False: self.all_good_cells())
         pager.addWidget(b)
+        self.finished = QCheckBox("All outlines right: use for the cell model")
+        self.finished.setToolTip("Tick when every cell of this image has a right outline, also cells at the image edge, "
+                                 "and nothing else is outlined. Only ticked images teach (or test) the cell model.")
+        self.finished.toggled.connect(self.set_finished)
+        pager.addWidget(self.finished)
         self.cell_label = QLabel()
         pager.addWidget(self.cell_label)
         pager.addStretch(1)
@@ -1064,6 +1070,8 @@ class ReviewWindow(QWidget):
             return "sample"
         if s == "image":
             return [self.main.ws.image_id(self.main.path)] if self.main.path is not None else []
+        if s == "cell_model":  # always in the same order, so ticking one does not move the pages
+            return list(masks.images(self.main.ws)["image_id"])
         return self.main.selected_image_ids()
 
     def reload(self):
@@ -1339,6 +1347,8 @@ class ReviewWindow(QWidget):
             ids = list(dict.fromkeys(self.review.sample()["image_id"].astype(str)))
         else:
             ids = list(scope)
+        if self.scope.currentData() == "cell_model":  # its own fixed order (ticking one must not move pages)
+            return ids
         # the same image order as the EBs tab, so 'Image k of n' is the same image on both tabs
         order = list(dict.fromkeys(p[0] for p in self._pages()))
         rank = {iid: k for k, iid in enumerate(order)}
@@ -1426,6 +1436,10 @@ class ReviewWindow(QWidget):
                 except Exception as e:  # noqa: BLE001
                     bl.addWidget(QLabel(f"cell {rows.iloc[i].get('cell')} of {iid}: {e}"))
             self.cell_label.setText(f"Image {self.cell_page + 1} of {len(images)} · {len(self.cells)} cells in all")
+            t = masks.images(self.main.ws).set_index("image_id")
+            self.finished.blockSignals(True)
+            self.finished.setChecked(iid in t.index and bool(t.loc[iid, "done"]))
+            self.finished.blockSignals(False)
             if self.tabs.currentIndex() == 1:  # paging the cells: the EBs tab follows to this image
                 self.focus = {"image": iid, "cell": None, "from": "cell"}
             self._preload(images[self.cell_page + 1] if self.cell_page + 1 < len(images) else None, cells=True)
@@ -1549,6 +1563,18 @@ class ReviewWindow(QWidget):
             return
         self.turn_cells(1)
         self.status.setText(msg + " " + self.quick_status())
+
+    def set_finished(self, on: bool):
+        """The image on this page is (not) ready for the cell model's training set; logged like every review."""
+        images = list(dict.fromkeys(self.cells["image_id"].astype(str))) if len(self.cells) else []
+        if not images:
+            return
+        iid = images[self.cell_page]
+        r = masks.mark_done(self.main.ws, iid, on, self.review.reviewer)
+        self.review.log(iid, "image", "", "cell outlines finished", "" if on else "yes", "yes" if on else "")
+        t = masks.images(self.main.ws)
+        self.status.setText(f"{iid}: {'finished' if on else 'not finished'} ({r['set']} image). "
+                            f"{int(t['done'].sum())} of {len(t)} cell model images finished.")
 
     # -------------------------------------------------------------- cell outline tools
     def edit_cell(self, row: "CellRow", what: str, other: int | None = None):
