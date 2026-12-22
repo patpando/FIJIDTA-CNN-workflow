@@ -1005,7 +1005,12 @@ def stack3d_frames(dapi, v: EBView, cfg: dict | None = None, z_um: float | None 
                 col = GOOD if chosen else FIRE(0.3 + 0.65 * (t["mean"] - means.min()) / max(np.ptp(means), 1))
                 pc = Poly3DCollection(_prism(mask, z, dz if gap <= dz * 1.01 else dz * 0.6, px, ox, oy),
                                       facecolor=col, edgecolor=(0, 0, 0, 0.25), linewidths=0.2, alpha=0.9)
-                ax.add_collection3d(pc)
+                # no autoscaling: the limits are set just below, and autoscaling a slab far off-centre can
+                # overflow to NaN limits on some numpy / matplotlib builds ("Axis limits cannot be NaN")
+                try:
+                    ax.add_collection3d(pc, autolim=False)
+                except TypeError:  # matplotlib < 3.10 has no autolim (and did not autoscale here)
+                    ax.add_collection3d(pc)
         top = max(len(tab) - 1, 1) * max(gap, dz) + dz
         ax.set_xlim(0, side)
         ax.set_ylim(0, side)
