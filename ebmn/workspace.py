@@ -30,6 +30,7 @@ output, one subfolder per image, so a run can be resumed, shared or zipped::
       results/compare_*.csv        group comparisons you exported (per group, and every EB with its group)
       results/fijidtacc_runs/      FIJIDTAcc's logs (and EB images, if kept) from batch measuring, one folder per Fiji run
       training/training_set.csv    reviewed marks + deleted suggestions for ebmn train
+      training/cell/               the cell model's images, black and white masks and tests (see ebmn.masks)
       models/<name>.pth            CNNs trained here, each with <name>.json (data, epochs, checks)
       exports/                     zips made by ``package``
 

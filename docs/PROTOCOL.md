@@ -292,6 +292,7 @@ not from lab images.
    | `images/<image>/` | That image's marks (`marks.csv`), a Fiji ROI zip (`marks_rois.zip`), CNN suggestions, FIJIDTAcc tables and logs (`results_deconvolved.csv` too if you measured deconvolved data). Big files only if ticked in Saving: the deconvolved stack, and FIJIDTAcc's per-EB images (needed later for U-Net training) |
    | `manifest.csv` | Every image and its status |
    | `training/training_set.csv` | What was added to the training set |
+   | `training/cell/` | The cell model's training set: picked images, black and white masks, example pictures (Part E) |
    | `models/` | Each CNN you trained (`.pth`) with a `.json` note on what it was trained on |
 
 3. **Open marks in Fiji.** Drag `marks_rois.zip` onto Fiji with the stack open; the marks load into
@@ -299,6 +300,45 @@ not from lab images.
 4. **Share or archive.** Click **Package outputs (.zip)**. A zip of the whole output folder lands
    in `ebmn_output/exports/`. It leaves out the raw images and model weights, so it stays small
    enough to email or attach to a thesis archive.
+
+## Part E: teach a cell model from your corrected outlines
+
+The automatic outlines follow fixed rules. A *cell model* learns from the outlines you corrected
+instead. It is the first of four models, built one at a time: cells, then macronuclei (MACs),
+micronuclei (MICs) and EBs. Each learns from pairs: the image, and a black and white mask of the same
+size with the objects in white, like FIJIDTAcc's EB images and their `_BW` masks. The cell model looks at
+DIC, where a cell's edge shows best, together with DAPI. DIC is the channel you named *DIC* under the
+channel names, or channel 1 if it has no name.
+
+Commands go in the Miniforge Prompt (`conda activate ebmn` first). `<out>` is your output folder.
+
+1. **Outline** the cells of all images if you have not yet: **Find cells in batch**.
+2. **Pick images to correct:** `ebmn model pick -w "<out>" -n 30`. It takes the same number from every strain,
+   spread over imaging dates, and sets about 1 in 5 aside as *test* images. Images of one strain from
+   one day are never in both sets, because they look alike and the test would be too easy.
+3. **Correct them.** Open **Review EBs and cells…**, choose *cell model images* at the top and go to
+   the **Cells** tab. Fix the outlines (Split, Merge, Drag points…, Redraw…). A cell that has no outline at all:
+   open the image, paint it with a new number on the *Cells* layer, then **Save cells + count EBs**.
+   When **every** cell is right, also those cut by the image edge, tick **All outlines right: use for the
+   cell model**. Only ticked images are used: a cell left without an outline teaches the model that it
+   is background. Correct the *test* images with the same care. `ebmn model status -w "<out>"` shows what is left.
+4. **Make the masks:** `ebmn model export -w "<out>"`. Look at the pictures in `training\cell\examples`: the image,
+   your outlines, the black and white mask, and single cells. Run it again after more
+   corrections; only changed images are redone.
+5. **Train:** `ebmn model train -w "<out>"`. This keeps the computer busy, so start it when you don't need it.
+   The model is saved in `models\` with a `.json` note listing its images.
+6. **Test:** `ebmn model test -w "<out>"` compares the model and the automatic outlines with yours on the test
+   images: cells found, cells merged or split, how far the area is off, and how many EB marks land in the right
+   cell. Use the model only if it does better. Each look at the test images is counted in `test_log.csv`.
+7. **Use it:** in the *Cells* box choose *Trained cell model* under **Outline on**, then **Find cells** as usual
+   (or `ebmn cells "<data folder>" -w "<out>" --model "<out>\models\cell_unet_….pth"` for all images: outlines you
+   checked or fixed are always kept, the other automatic ones are replaced).
+
+Want more images later? `ebmn model pick -w "<out>" -n 50` adds 20 to the 30 you have; test images stay test images.
+
+**What to keep:** the whole `training\cell` folder. `images.csv` says which image is for training or
+testing and who finished it when, and `index.csv` which outlines each mask was made from. It holds
+no raw stacks, only small copies.
 
 ## Tuning the settings (optional)
 
@@ -499,5 +539,6 @@ panel.
 | Mixed model, Dunnett vs control (needs R) | `ebmn stats "<output folder>"` or `ebmn stats old.xlsx --control SB210 -w "<output folder>"` |
 | Train from a training set | `ebmn train "<output folder>\training\training_set.csv" -o my_cnn.pth` |
 | Tune settings against your Good/Bad calls | `ebmn tune fijidtacc --tables results\*.csv --images "<data folder>" -o tune_out` |
+| Cell model: pick images, masks, train, test | `ebmn model pick` / `status` / `export` / `train` / `test`, each with `-w "<output folder>"` |
 | Zip an output folder | `ebmn package "<output folder>"` |
 | Fast copy for big batches | `ebmn to-zarr "<data folder>" "<new folder>"` |

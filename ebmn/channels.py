@@ -24,6 +24,16 @@ def is_transmitted(name: str) -> bool:
     return bool(re.search(r"\b(dic|bf|bright ?field|phase|transmitted|trans)\b", (name or "").lower()))
 
 
+def dic_channel(names: dict, n_channels: int, dapi: int) -> int | None:
+    """The transmitted-light channel: the one named so, else channel 1 of 3 or more if it has no name and
+    is not DAPI (the Lee lab's order); None if there is none."""
+    names = {int(k): str(v) for k, v in (names or {}).items() if v}
+    named = [c for c in range(1, n_channels + 1) if c != dapi and is_transmitted(names.get(c, ""))]
+    if named:
+        return named[0]
+    return 1 if n_channels >= 3 and dapi != 1 and 1 not in names else None
+
+
 def is_autofluorescence(name: str) -> bool:
     return bool(re.search(r"auto ?fl", (name or "").lower()))
 

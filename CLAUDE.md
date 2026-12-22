@@ -63,6 +63,12 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
   macronuclei (a mating pair = 2 cells); `assign` (mark -> cell, µm to edge), `cell_table` (EBs marked / good
   per cell, flags). Saved per image as `cells.tif` + `cells.csv`; `groups.compare_cells` gives EBs per cell
   by group. Users fix outlines on the napari *Cells* labels layer. Look-only: never touches FIJIDTAcc.
+- `ebmn/masks.py`, `ebmn/idmodel.py`: ID models, one small U-Net per object, built one at a time (`masks.TARGETS`:
+  `cell` ready; `mac`, `mic`, `eb` named with where their masks will come from, `ready=False`). `pick` chooses images over
+  strains and dates (a strain's day is never in both train and test), `mark_done` = every outline of the image is right (tick box
+  on the review's Cells tab), `export` writes image + black and white mask + labels at 0.5 µm/px in `training/cell/`. Inputs: DIC (sharpest slice, texture;
+  `channels.dic_channel`, blank if none) and DAPI (stretched, max). The model
+  gives cell area + centrality -> watershed; used as `cells: outline: model`. Input always via `masks.model_input`.
 - `ebmn/review.py`: hand review stored beside FIJIDTAcc's tables (never changes them): per EB quality G/B,
   MIC check, selection (ok / threshold / redrawn); per cell keep, outline, MAC/MIC counts. `review/ebs.csv`,
   `cells.csv` (counts as `macs`/`mics`), append-only `audit_log.csv` (reviewer, time, old -> new; "All good" =
@@ -135,6 +141,7 @@ ebmn cells data/ -w ebmn_output         # outline cells, EBs per cell
 ebmn review sample|labels|tables|summary -w ebmn_output   # review sample, tune answer key
 ebmn stats ebmn_output                  # mixed model + Dunnett (needs R: glmmTMB, emmeans)
 ebmn stats ebmn_output --classic        # + t-test, Mann-Whitney U, animation (results/stats/)
+ebmn model pick|status|done|export|train|test -w ebmn_output   # cell model from corrected outlines
 ebmn package ebmn_output                # zip a workspace (no raw images, no .pth)
 ebmn deconvolve data/ decon/ --na 1.3 --immersion oil && ebmn measure decon/ out/ --deconvolved
 ```

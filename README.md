@@ -314,6 +314,24 @@ rated good become "EB" examples, CNN suggestions you deleted become "not an EB" 
 checked on an image it did not train on and selected for step 2. Repeat every 3 to 5 images.
 Command line: `ebmn train training/training_set.csv -o weights/my_cnn.pth`.
 
+## Cell model: learn from your corrected outlines
+
+`ebmn model` trains a small U-Net on the cell outlines you fixed in the review window. Cells come
+first; macronuclei, micronuclei and EBs will follow the same steps, one model each.
+
+```
+ebmn model pick   -w "<output folder>" -n 30   # images to correct, over strains and dates; 1 in 5 set aside for testing
+ebmn model status -w "<output folder>"         # what is finished
+ebmn model export -w "<output folder>"         # black and white masks + example pictures (training/cell/)
+ebmn model train  -w "<output folder>"         # models/cell_unet_<date>.pth
+ebmn model test   -w "<output folder>"         # model vs automatic outlines, on the images set aside
+```
+
+Between *pick* and *export*, fix the picked images in **Review EBs and cells…** (*cell model images*) and
+tick **All outlines right: use for the cell model** on each. Then choose *Trained cell model* under
+**Outline on** in the *Cells* box. Step by step: [protocol, Part E](docs/PROTOCOL.md#part-e-teach-a-cell-model-from-your-corrected-outlines).
+`--unchecked` makes a trial run on outlines you have not finished; its report says so.
+
 ## Tune the settings (optional)
 
 Are the default settings right for your images? `ebmn tune` tries many settings (random search) on
@@ -511,6 +529,7 @@ ebmn_output/
   results/mixed_model/         mixed-model reports (report.md, Dunnett tables, diagnostics.png)
   results/fijidtacc_runs/      FIJIDTAcc's logs (and EB images, if kept) from batch measuring
   training/training_set.csv    what "Add to training set" collected
+  training/cell/               cell model: picked images (images.csv), masks, examples, test reports
   models/ebmn_cnn_<date>.pth   CNNs trained here, each with a .json card (images, epochs, checks)
   exports/                     zips from "Package outputs"
 ```
@@ -596,6 +615,7 @@ Settings on the command line: `-c tetrahymena_eb_40x` (a preset) or `-c mn/63x/c
 | `ebmn/io.py` | shared points/results CSV format (`ebmn-points v1`) and readers for older CSVs |
 | `ebmn/preprocess.py`, `ebmn/detect_cnn.py` | CNN1 inference, ported from `CNN1EBClassifier.ipynb` |
 | `ebmn/train.py` | human-in-the-loop training |
+| `ebmn/masks.py`, `ebmn/idmodel.py` | cell model: training images and masks from corrected outlines, U-Net, test |
 | `ebmn/fijidtacc.py`, `ebmn/ijport.py` | FIJIDTAcc's Python engine and the ImageJ routines it needs ([notes](fiji/PYTHON_ENGINE.md), [side by side](docs/MACRO_VS_PYTHON.md)) |
 | `scripts/compare_engines.py` | measures with both engines and compares every EB (values and selection pixels) |
 | `docs/PROTOCOL.md` | the lab protocol |
