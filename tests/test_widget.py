@@ -932,7 +932,7 @@ def test_review_window_ebs(widget, tmp_path, qtbot):
     win.scope.setCurrentIndex(win.scope.findData("image"))
     assert len(win.rows) == 2 and all(isinstance(r, EBRow) for r in win.rows)
     assert not win.rows[0].mic_row.isHidden() and "MIC check" in win.rows[1].title.text()
-    assert win.rows[0].pic.pixmap().width() > 600  # measured slice, z slices, ch3
+    assert win.rows[0]._pix.width() > 600  # measured slice, z slices, ch3 (full size; shown shrunk on a narrow window)
     assert sorted(win._channel_widgets) == [1, 2, 3, 4] and not win._channel_widgets[2][0].isEnabled()
     assert win._channel_widgets[1][0].isChecked() and win._channel_widgets[3][0].isChecked()  # DIC + MIC check
     w0 = win.rows[0].pic.pixmap().width()
@@ -1201,8 +1201,19 @@ def test_review_tabs_follow_where_you_are_and_cells_are_whole(widget, marked_sta
     assert len(eb_images) == 3
     # fits a 1536 x 864 laptop screen (Windows fonts are wider: keep a margin); rows scroll sideways
     assert rw.minimumSizeHint().width() < 1000
+    # each row's buttons are never cut off, and on a narrow window the pictures shrink so the row fits
+    rw.resize(1000, 800)
+    rw.show()
+    qtbot.wait(50)
+    for area, rows in ((rw.eb_area, rw.rows), (rw.cell_area, rw.cell_rows) if rw.cell_rows else (None, [])):
+        for r in rows:
+            assert r.holder.width() >= r.holder.minimumSizeHint().width()
+            assert r.sizeHint().width() <= area.viewport().width()
     rw.tabs.setCurrentIndex(1)
     assert rw.cell_image_ids() == eb_images  # same order on both tabs
+    for r in rw.cell_rows:
+        assert r.holder.width() >= r.holder.minimumSizeHint().width()
+        assert r.sizeHint().width() <= rw.cell_area.viewport().width()
     rw.tabs.setCurrentIndex(0)
 
     rw.select_eb(rw.rows[0])

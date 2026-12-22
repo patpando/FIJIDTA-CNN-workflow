@@ -134,6 +134,39 @@ def to_pixmap(img) -> QPixmap:
     return QPixmap.fromImage(QImage(a.data, w, h, 3 * w, QImage.Format_RGB888).copy())
 
 
+def _hold_buttons(holder: QWidget, at_least: int):
+    """The button column as wide as its buttons need (Windows fonts and the app's style make them wider than
+    here), never cut off. Called again once the row is in the window and styled (``_fit_rows``)."""
+    holder._at_least = at_least
+    holder.ensurePolished()
+    holder.setFixedWidth(max(at_least, holder.sizeHint().width()))
+
+
+def _fit_rows(rows, area):
+    for r in rows:
+        h = getattr(r, "holder", None)
+        if h is not None:
+            _hold_buttons(h, getattr(h, "_at_least", 0))
+        _refit(r, area)
+
+
+def _show_fitted(row, pixmap, area):
+    """The row's picture, shrunk (never grown) so picture + buttons fit the visible width of ``area``."""
+    row._pix = pixmap
+    _refit(row, area)
+
+
+def _refit(row, area):
+    pix = getattr(row, "_pix", None)
+    if pix is None:
+        return
+    holder = getattr(row, "holder", None)
+    room = area.viewport().width() - (holder.width() if holder is not None else 0) - 60
+    if area.isVisible() and 200 <= room < pix.width():  # (not shown yet: its width isn't known)
+        pix = pix.scaledToWidth(room, Qt.SmoothTransformation)
+    row.pic.setPixmap(pix)
+
+
 def _choice(row: QHBoxLayout, labels, colors=None):
     """Checkable buttons, at most one checked; returns them."""
     out = []
@@ -329,10 +362,11 @@ class EBRow(QFrame):
         side.addStretch(1)
         holder = QWidget()
         holder.setLayout(side)
-        holder.setFixedWidth(300)
+        self.holder = holder
         lay.addWidget(holder)
         lay.addStretch(1)
         self.refresh(draw=True)
+        _hold_buttons(holder, 300)  # after refresh: its texts and lists are filled in
 
     @property
     def key(self):
@@ -393,7 +427,7 @@ class EBRow(QFrame):
             f"Area {float(r['Area']):.2f} µm² · circ. {float(r.get('circularity', np.nan)):.2f}"
             f"{auto}{mic_txt}{where}{over_txt}{fixed}")
         if draw:
-            self.pic.setPixmap(to_pixmap(self.win.strip(self.row)))
+            _show_fitted(self, to_pixmap(self.win.strip(self.row)), self.win.eb_area)
 
     def set_current(self, on: bool, linked: bool = False):
         self.setStyleSheet(f"EBRow {{ border: 2px solid {ACCENT}; }}" if on else
@@ -599,6 +633,7 @@ class CellRow(QFrame):
         side.addLayout(r)
         self.counts = QLabel()
         self.counts.setTextFormat(Qt.RichText)
+        self.counts.setWordWrap(True)
         self.counts.setToolTip("This cell's counts (yours where you changed them). EBs and MACs: DAPI. MICs: "
                                "DAPI spots (yellow circles). Mitotic MICs: MICs away from the MAC (red crosses: "
                                "an EB mark the channel 3 check says is a MIC).")
@@ -622,10 +657,11 @@ class CellRow(QFrame):
         side.addStretch(1)
         holder = QWidget()
         holder.setLayout(side)
-        holder.setFixedWidth(440)
+        self.holder = holder
         lay.addWidget(holder)
         lay.addStretch(1)
         self.refresh(draw=True)
+        _hold_buttons(holder, 440)  # after refresh: its texts and lists are filled in
 
     @property
     def key(self):
@@ -699,7 +735,7 @@ class CellRow(QFrame):
 
                 for c in neighbours(labels, cell):
                     self.merge_with.addItem(f"with cell {c}", c)
-            self.pic.setPixmap(to_pixmap(self.win.cell_picture(self.row)))
+            _show_fitted(self, to_pixmap(self.win.cell_picture(self.row)), self.win.cell_area)
 
 
 class ReviewWindow(QWidget):
@@ -868,6 +904,16 @@ class ReviewWindow(QWidget):
             sc.setContext(Qt.WindowShortcut)
             sc.activated.connect(fn)
         self.reload()
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        _fit_rows(self.rows, self.eb_area)
+        _fit_rows(self.cell_rows, self.cell_area)
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        _fit_rows(self.rows, self.eb_area)
+        _fit_rows(self.cell_rows, self.cell_area)
 
     def _fit_screen(self):
         """1320 x 900, or less on a smaller screen (a 1536 x 864 laptop): the whole window stays on it."""
@@ -1267,6 +1313,7 @@ class ReviewWindow(QWidget):
             self.page_label.setText("No EBs to review here.")
         bl.addStretch(1)
         self.eb_area.setWidget(box)
+        _fit_rows(self.rows, self.eb_area)
         self.current = min(self.current, max(len(self.rows) - 1, 0))
         for k, r in enumerate(self.rows):
             r.set_current(k == self.current)
@@ -1481,6 +1528,7 @@ class ReviewWindow(QWidget):
             self.cell_label.setText("No saved cells in these images: find cells first.")
         bl.addStretch(1)
         self.cell_area.setWidget(box)
+        _fit_rows(self.cell_rows, self.cell_area)
 
     # -------------------------------------------------------------- the two tabs follow each other
     def _tab_changed(self, i: int):
