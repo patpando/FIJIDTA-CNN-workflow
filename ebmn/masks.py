@@ -154,12 +154,26 @@ def pick(ws, n: int = 30, test: float = 0.2, seed: int = 0, name: str = "cell",
     training. Images picked before stay, with the set they had, so asking for a bigger ``n`` later adds
     images. A strain imaged on one day only is split by position instead (and noted). ``only``: these strains;
     images of other strains picked before leave the list unless they are finished (their outlines stay saved).
+    Once the workspace has groups, images in none of them are left out: their strain is only a guess from the name.
     Returns (images.csv, notes)."""
+    from .groups import Groups
+
     have = images(ws, name)
     info = strain_and_date(ws, _outlined(ws))
     if info.empty:
         raise ValueError("no image has cell outlines yet: run Find cells in batch (or `ebmn cells`) first")
     have, notes = _repair(have, info)
+    groups = Groups(ws.root)
+    if any(groups.members.values()):
+        loose = {i for i in info["image_id"] if not groups.groups_of(i)}
+        info = info[~info["image_id"].isin(loose)]
+        out = have["image_id"].isin(loose) & ~have["done"].astype(bool)
+        notes += [f"{i}: left the list (in no group)" for i in have.loc[out, "image_id"]]
+        have = have[~out]
+        if loose:
+            notes.append(f"{len(loose)} outlined image(s) in no group were not used: put them in their strain's group first")
+        if info.empty:
+            raise ValueError("no image that is in a group has cell outlines")
     if only:
         known = {s.casefold(): s for s in info["strain"]}
         missing = [s for s in only if s.casefold() not in known]

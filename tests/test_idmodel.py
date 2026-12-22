@@ -69,6 +69,20 @@ def test_spelling_of_a_strain_does_not_split_its_day(ws):
     assert (t.groupby("strain")["set"].value_counts().unstack()["test"] >= 1).all()
 
 
+def test_images_in_no_group_are_left_out(ws):
+    from ebmn.groups import Groups
+
+    ids = list(ws.manifest()["image_id"])
+    loose = ids[:2]  # SB210 by name only
+    masks.mark_done(ws, loose[0], done=False)
+    g = Groups(ws.root)
+    g.members = {"SB210": [i for i in ids[2:] if "SB210" in i], "N2KO": [i for i in ids if "N2KO" in i]}
+    g.save()
+    t, notes = masks.pick(ws, 6)
+    assert not set(loose) & set(t["image_id"]) and len(t) == 6
+    assert "left the list" in notes[0] and "2 outlined image(s) in no group" in notes[1]
+
+
 def test_pick_only_some_strains_keeps_finished_images(ws):
     t, _ = masks.pick(ws, 6)
     n2 = t.loc[t["strain"] == "N2KO", "image_id"].tolist()

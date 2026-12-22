@@ -318,7 +318,8 @@ Commands go in the Miniforge Prompt (`conda activate ebmn` first). `<out>` is yo
 2. **Pick images to correct:** `ebmn model pick -w "<out>" -n 30`. It takes the same number from every strain,
    spread over imaging dates, and sets about 1 in 5 aside as *test* images. Images of one strain from
    one day are never in both sets, because they look alike and the test would be too easy. To use only some
-   strains, name them: `--strains SB210 N2KO` (capital letters don't matter). Picking again with
+   strains, name them: `--strains SB210 N2KO` (capital letters don't matter). Images in none of your groups
+   are left out once you have groups, because their strain is not certain. Picking again with
    other strains keeps the images you finished, and your outlines are never deleted.
 3. **Correct them.** Open **Review EBs and cells…**, choose *cell model images* at the top and go to
    the **Cells** tab. Fix the outlines (Split, Merge, Drag points…, Redraw…). A cell that has no outline at all:
