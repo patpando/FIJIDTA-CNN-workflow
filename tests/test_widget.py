@@ -1199,6 +1199,8 @@ def test_review_tabs_follow_where_you_are_and_cells_are_whole(widget, marked_sta
     rw.reload()
     eb_images = list(dict.fromkeys(p[0] for p in rw._pages()))
     assert len(eb_images) == 3
+    # fits a 1536 x 864 laptop screen (Windows fonts are wider: keep a margin); rows scroll sideways
+    assert rw.minimumSizeHint().width() < 1000
     rw.tabs.setCurrentIndex(1)
     assert rw.cell_image_ids() == eb_images  # same order on both tabs
     rw.tabs.setCurrentIndex(0)

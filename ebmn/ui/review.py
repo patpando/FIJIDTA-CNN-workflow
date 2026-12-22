@@ -39,6 +39,7 @@ def _key_label(key) -> QLabel:
     parts = [f"<span style='color:rgb{c}; font-weight:bold'>{sym}</span> {what}" for sym, c, what in key]
     lab = QLabel("Key: " + " &nbsp; ".join(parts))
     lab.setTextFormat(Qt.RichText)
+    lab.setWordWrap(True)  # wraps on a narrow screen instead of widening the window
     return lab
 
 
@@ -707,7 +708,7 @@ class ReviewWindow(QWidget):
         self.main = main
         self.review = Review(main.ws)
         self.setWindowTitle("Review EBs and cells")
-        self.resize(1320, 900)
+        self._fit_screen()
         self._data: dict[str, ImageData] = {}
         self.queue = pd.DataFrame()
         self._added_from: dict[str, int] = {}
@@ -754,6 +755,8 @@ class ReviewWindow(QWidget):
         self.blind.toggled.connect(lambda _on: [r.refresh() for r in self.rows])
         top.addWidget(self.blind)
         top.addStretch(1)
+        lay.addLayout(top)
+        top = QHBoxLayout()  # second row: a laptop screen is too narrow for one
         b = QPushButton("Export answer key (ebmn tune)…")
         b.clicked.connect(lambda _c=False: self.export_labels())
         top.addWidget(b)
@@ -767,6 +770,7 @@ class ReviewWindow(QWidget):
                      "The statistics use this review.")
         b.clicked.connect(lambda _c=False: self.main.open_compare())
         top.addWidget(b)
+        top.addStretch(1)
         lay.addLayout(top)
         self.status = QLabel()
         self.status.setWordWrap(True)
@@ -797,8 +801,10 @@ class ReviewWindow(QWidget):
         self.page_label = QLabel()
         pager.addWidget(self.page_label)
         pager.addStretch(1)
-        pager.addWidget(QLabel("Keys: G / B quality · M / N MIC or not · O selection OK · ↑ ↓ move"))
         wl.addLayout(pager)
+        keys = QLabel("Keys: G / B quality · M / N MIC or not · O selection OK · ↑ ↓ move")
+        keys.setWordWrap(True)
+        wl.addWidget(keys)
         r = QHBoxLayout()
         lab = _key_label(EB_KEY)
         self._key_labels.append((lab, EB_KEYS))
@@ -827,14 +833,19 @@ class ReviewWindow(QWidget):
                      "for you. Calls you already made are kept. Logged as 'All good'. Then the next image.")
         b.clicked.connect(lambda _c=False: self.all_good_cells())
         pager.addWidget(b)
+        self.cell_label = QLabel()
+        pager.addWidget(self.cell_label)
+        pager.addStretch(1)
+        wl.addLayout(pager)
+        pager = QHBoxLayout()
         self.finished = QCheckBox("All outlines right: use for the cell model")
         self.finished.setToolTip("Tick when every cell of this image has a right outline, also cells at the image edge, "
                                  "and nothing else is outlined. Only ticked images teach (or test) the cell model.")
         self.finished.toggled.connect(self.set_finished)
         pager.addWidget(self.finished)
-        self.cell_label = QLabel()
-        pager.addWidget(self.cell_label)
         pager.addStretch(1)
+        wl.addLayout(pager)
+        pager = QHBoxLayout()
         lab = _key_label(CELL_KEY)
         self._key_labels.append((lab, CELL_KEYS))
         pager.addWidget(lab)
@@ -857,6 +868,19 @@ class ReviewWindow(QWidget):
             sc.setContext(Qt.WindowShortcut)
             sc.activated.connect(fn)
         self.reload()
+
+    def _fit_screen(self):
+        """1320 x 900, or less on a smaller screen (a 1536 x 864 laptop): the whole window stays on it."""
+        w, h = 1320, 900
+        screen = self.screen() if hasattr(self, "screen") else None
+        if screen is None:
+            from qtpy.QtWidgets import QApplication
+
+            screen = QApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            w, h = min(w, avail.width() - 20), min(h, avail.height() - 60)
+        self.resize(max(w, 640), max(h, 480))
 
     # -------------------------------------------------------------- settings and data
     @property
