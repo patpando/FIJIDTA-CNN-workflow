@@ -92,16 +92,22 @@ def _now() -> str:
 # ------------------------------------------------------------------------------- choosing images
 def strain_and_date(ws, image_ids) -> pd.DataFrame:
     """Strain (the top group the image is in, else the part of its name after the date) and imaging date
-    (8 digits at the start of the name) of each image."""
+    (8 digits at the start of the name) of each image. Capital letters don't make another strain: SB210 and
+    sb210 are one, in the spelling most images of the workspace's groups use."""
     from .groups import Groups
     from .mixed import batch_of
 
     groups = Groups(ws.root)
+    count: dict[str, int] = {}
+    for g, members in groups.members.items():
+        count[g.split("/")[0]] = count.get(g.split("/")[0], 0) + len(members)
+    spelling = {s.casefold(): s for s in sorted(count, key=lambda s: (count[s], s))}  # the most used one wins
     rows = []
     for iid in map(str, image_ids):
-        tops = sorted({g.split("/")[0] for g in groups.groups_of(iid)})
+        tops = sorted({spelling[g.split("/")[0].casefold()] for g in groups.groups_of(iid)})
         m = re.match(r"(?:\d{8}_)?([^_]+)_", iid.rsplit("__", 1)[-1])
-        rows.append({"image_id": iid, "strain": " + ".join(tops) or (m.group(1) if m else "(no strain)"),
+        name = m.group(1) if m else "(no strain)"
+        rows.append({"image_id": iid, "strain": " + ".join(tops) or spelling.get(name.casefold(), name),
                      "date": batch_of(iid)})
     return pd.DataFrame(rows, columns=["image_id", "strain", "date"])
 
@@ -129,20 +135,46 @@ def _outlined(ws) -> list[str]:
     return [i for i in m if (Path(ws.root) / "images" / i / "cells.tif").exists()]
 
 
-def pick(ws, n: int = 30, test: float = 0.2, seed: int = 0, name: str = "cell") -> tuple[pd.DataFrame, list[str]]:
+def _repair(have: pd.DataFrame, info: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
+    """Picked images with today's strain names; where a strain's day is in both sets, its test images move to
+    training (they are too much like the training images to test with)."""
+    now = info.set_index("image_id")["strain"]
+    have = have.assign(strain=[now.get(i, s) for i, s in zip(have["image_id"], have["strain"])])
+    train = set(zip(*[have.loc[(have["set"] == "train") & (have["date"] != ""), c] for c in ("strain", "date")]))
+    both = (have["set"] == "test") & np.array([k in train for k in zip(have["strain"], have["date"])], dtype=bool)
+    have.loc[both, "set"] = "train"
+    return have, [f"{i}: moved from test to train, other training images are from the same strain and day"
+                  for i in have.loc[both, "image_id"]]
+
+
+def pick(ws, n: int = 30, test: float = 0.2, seed: int = 0, name: str = "cell",
+         only: list[str] | None = None) -> tuple[pd.DataFrame, list[str]]:
     """Choose ``n`` outlined images in all, as even as possible over strains and, within a strain, over
     imaging dates; about ``test`` of each strain's images are set aside, from days that are not used for
     training. Images picked before stay, with the set they had, so asking for a bigger ``n`` later adds
-    images. A strain imaged on one day only is split by position instead (and noted).
+    images. A strain imaged on one day only is split by position instead (and noted). ``only``: these strains;
+    images of other strains picked before leave the list unless they are finished (their outlines stay saved).
     Returns (images.csv, notes)."""
     have = images(ws, name)
     info = strain_and_date(ws, _outlined(ws))
     if info.empty:
         raise ValueError("no image has cell outlines yet: run Find cells in batch (or `ebmn cells`) first")
+    have, notes = _repair(have, info)
+    if only:
+        known = {s.casefold(): s for s in info["strain"]}
+        missing = [s for s in only if s.casefold() not in known]
+        if missing:
+            raise ValueError(f"no outlined image of strain {', '.join(missing)}; there are: {', '.join(sorted(known.values()))}")
+        keep = {known[s.casefold()] for s in only}
+        info = info[info["strain"].isin(keep)]
+        out = ~have["strain"].isin(keep) & ~have["done"].astype(bool)
+        notes += [f"{i}: left the list ({s})" for i, s in zip(have.loc[out, "image_id"], have.loc[out, "strain"])]
+        notes += [f"{i}: kept, it is finished ({s})" for i, s in
+                  zip(*[have.loc[~have["strain"].isin(keep) & ~out, c] for c in ("image_id", "strain")])]
+        have = have[~out]
     rng = np.random.default_rng(seed)
     info = info.iloc[rng.permutation(len(info))].reset_index(drop=True)
     info["session"] = info["date"]
-    notes = []
     strains = sorted(info["strain"].unique())
     quota = {s: 0 for s in strains}
     size = info["strain"].value_counts()

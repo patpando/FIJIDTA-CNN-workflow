@@ -49,6 +49,37 @@ def test_pick_spreads_over_strains_and_never_splits_a_day(ws):
     assert not sessions(more, "test") & sessions(more, "train") and more["image_id"].is_unique
 
 
+def test_spelling_of_a_strain_does_not_split_its_day(ws):
+    from ebmn.groups import Groups
+
+    ids = list(ws.manifest()["image_id"])
+    sb, n2 = [i for i in ids if "SB210" in i], [i for i in ids if "N2KO" in i]
+    g = Groups(ws.root)
+    g.members = {"SB210": sb[:4], "SB210/rep 1": sb[:4], "sb210": sb[4:], "N2KO": n2}
+    g.save()
+    rows = [(sb[0], "SB210", "20210401", "train"), (sb[4], "sb210", "20210403", "train"), (sb[5], "sb210", "20210403", "test"),
+            (n2[0], "N2KO", "20210401", "test"), (n2[2], "N2KO", "20210402", "train")]
+    old = pd.DataFrame(rows, columns=["image_id", "strain", "date", "set"]).assign(done=False, done_by="", done_at="")
+    old.loc[2, "done"] = True
+    masks._save_images(ws, old, "cell")
+    t, notes = masks.pick(ws, 8)
+    assert set(t["strain"]) == {"SB210", "N2KO"} and not sessions(t, "test") & sessions(t, "train")
+    row = t.set_index("image_id").loc[sb[5]]
+    assert row["set"] == "train" and row["done"] and "moved from test to train" in notes[0]
+    assert (t.groupby("strain")["set"].value_counts().unstack()["test"] >= 1).all()
+
+
+def test_pick_only_some_strains_keeps_finished_images(ws):
+    t, _ = masks.pick(ws, 6)
+    n2 = t.loc[t["strain"] == "N2KO", "image_id"].tolist()
+    masks.mark_done(ws, n2[0])
+    t, notes = masks.pick(ws, 5, only=["sb210"])
+    assert t.loc[t["strain"] == "N2KO", "image_id"].tolist() == n2[:1] and (t["strain"] == "SB210").sum() == 4
+    assert sum("left the list" in x for x in notes) == 2 and all(ws.cells_path(ws.data_dir / i).exists() for i in n2)
+    with pytest.raises(ValueError, match="Twi9"):
+        masks.pick(ws, 5, only=["Twi9"])
+
+
 def test_image_added_by_hand_follows_its_day(ws):
     t, _ = masks.pick(ws, 6)
     day = t[t["set"] == "test"].iloc[0]
