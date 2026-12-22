@@ -351,8 +351,27 @@ def find_cells(dapi: np.ndarray, pixel_um: float, cfg: dict | None = None, other
             n += 1
             seeds[tuple(r.coords[int(np.argmax(score[tuple(r.coords.T)]))])] = n
     labels = segmentation.watershed(-score, seeds, mask=fg)
-    labels = segmentation.relabel_sequential(labels)[0].astype(np.int32)
+    labels = fill_holes(segmentation.relabel_sequential(labels)[0].astype(np.int32))
     return (labels, sig) if return_signal else labels
+
+
+def fill_holes(labels: np.ndarray) -> np.ndarray:
+    """Every cell whole: background enclosed by one cell becomes that cell (numbers kept, other cells
+    untouched). Cells are outlined on DAPI, so dim cytoplasm inside a cell could be left out as a hole."""
+    from scipy import ndimage as ndi
+
+    out = np.array(labels, copy=True)
+    for c, sl in enumerate(ndi.find_objects(out), start=1):
+        if sl is None:
+            continue
+        box = out[sl]
+        holes = ndi.binary_fill_holes(box == c) & (box == 0)
+        box[holes] = c
+    return out
+
+
+def has_holes(labels: np.ndarray) -> bool:
+    return not np.array_equal(fill_holes(labels), labels)
 
 
 def _pixel(x, y, shape):

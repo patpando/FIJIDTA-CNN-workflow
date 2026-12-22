@@ -273,6 +273,7 @@ class Workspace:
         labels = np.asarray(labels).astype(np.int64)
         if relabel:
             labels = relabel_sequential(labels)[0]  # cells 1..n, no gaps
+        labels = cells_mod.fill_holes(labels)  # cells are whole: no holes inside
         tifffile.imwrite(d / "cells.tif", labels.astype("uint16" if labels.max() < 65536 else "uint32"),
                          imagej=True, resolution=(1 / pixel_um, 1 / pixel_um), metadata={"unit": "micron"},
                          compression="zlib")
@@ -336,7 +337,9 @@ class Workspace:
         if not f.exists():
             return None, None
         t = f.with_name("cells.csv")
-        return tifffile.imread(f), (pd.read_csv(t) if t.exists() else None)
+        from .cells import fill_holes
+
+        return fill_holes(tifffile.imread(f)), (pd.read_csv(t) if t.exists() else None)
 
     def collect_cells(self) -> pd.DataFrame:
         """``results/all_cells.csv``: every image's cells, with ``image_id``."""

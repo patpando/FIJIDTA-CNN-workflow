@@ -14,6 +14,7 @@ Every change is saved at once with the reviewer's name and the time (:mod:`ebmn.
 
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 
 import numpy as np
@@ -251,7 +252,9 @@ class ImageData:
             import tifffile
 
             f = self.folder
-            labels = tifffile.imread(f / "cells.tif") if (f / "cells.tif").exists() else None
+            from ..cells import fill_holes
+
+            labels = fill_holes(tifffile.imread(f / "cells.tif")) if (f / "cells.tif").exists() else None
             nuc = pd.read_csv(f / "nuclei.csv") if (f / "nuclei.csv").exists() else None
             marks = pd.read_csv(f / "marks_cells.csv") if (f / "marks_cells.csv").exists() else None
             self._cells = (labels, nuc, marks)
@@ -593,9 +596,18 @@ class CellRow(QFrame):
         r.addWidget(self.ebs_btn)
         r.addWidget(self.add_btn)
         side.addLayout(r)
+        self.counts = QLabel()
+        self.counts.setTextFormat(Qt.RichText)
+        self.counts.setToolTip("This cell's counts (yours where you changed them). EBs and MACs: DAPI. MICs: "
+                               "DAPI spots (yellow circles). Mitotic MICs: MICs away from the MAC (red crosses: "
+                               "an EB mark the channel 3 check says is a MIC).")
+        side.addWidget(self.counts)
         r = QHBoxLayout()
-        self.macs, self.mics = QSpinBox(), QSpinBox()
-        for lab, sp, field in (("MACs", self.macs, "macronuclei"), ("MICs", self.mics, "micronuclei")):
+        self.macs, self.mics, self.mitotic = QSpinBox(), QSpinBox(), QSpinBox()
+        self.mitotic.setToolTip("Mitotic MICs: of the MICs, how many are away from the MAC (dividing). "
+                                "Check them on channel 3.")
+        for lab, sp, field in (("MACs", self.macs, "macronuclei"), ("MICs", self.mics, "micronuclei"),
+                               ("mitotic", self.mitotic, "mitotic_mics")):
             sp.setRange(0, 20)
             sp.setKeyboardTracking(False)
             sp.valueChanged.connect(lambda v, f=field: self.set(f, v))
@@ -630,7 +642,7 @@ class CellRow(QFrame):
         cur = self.win.review.cell(iid, cell).get(field, "")
         if field == "keep" and cur == value:
             value = ""
-        if field in ("macronuclei", "micronuclei"):
+        if field in ("macronuclei", "micronuclei", "mitotic_mics"):
             auto = self.row.get(field)
             if pd.notna(auto) and int(value) == int(float(auto)) and cur == "":
                 return  # unchanged from the automatic count
@@ -645,12 +657,23 @@ class CellRow(QFrame):
         self.o_ok.setChecked(st.get("outline", "") == "ok")
         self.o_done.setChecked(st.get("outline", "") == "fixed")
         r = self.row
-        for sp, field in ((self.macs, "macronuclei"), (self.mics, "micronuclei")):
+        final = {}
+        for sp, field in ((self.macs, "macronuclei"), (self.mics, "micronuclei"), (self.mitotic, "mitotic_mics")):
             v = st.get(field, "")
             v = v if v != "" else r.get(field)
+            final[field] = int(float(v)) if pd.notna(v) and str(v) not in ("", "nan") else 0
             sp.blockSignals(True)
-            sp.setValue(int(float(v)) if pd.notna(v) and str(v) != "" else 0)
+            sp.setValue(final[field])
             sp.blockSignals(False)
+        n_eb = int(r.get("ebs_marked", 0) or 0)
+        good = r.get("ebs_good")
+        big = "font-size:15px; font-weight:bold"
+        self.counts.setText(
+            f"<span style='{big}'>EBs {n_eb}</span>"
+            + (f" <span style='color:#aaa'>({int(good)} good)</span>" if pd.notna(good) else "")
+            + f" &nbsp;·&nbsp; <span style='{big}'>MAC {final['macronuclei']}</span>"
+            + f" &nbsp;·&nbsp; <span style='{big}'>MIC {final['micronuclei']}</span>"
+            + f" &nbsp;·&nbsp; <span style='{big}; color:#e05050'>mitotic {final['mitotic_mics']}</span>")
         self.note.setText(str(st.get("note", "")))
         flag = str(r.get("flag", "") or "")
         flag = "" if flag == "nan" else flag
@@ -840,7 +863,9 @@ class ReviewWindow(QWidget):
         return c if c and c != dapi and c <= n_channels else None
 
     def image_data(self, image_id: str) -> ImageData:
-        if image_id not in self._data:
+        if image_id in self._data:
+            self._data[image_id] = self._data.pop(image_id)  # most recently used last: dropped last
+        else:
             if len(self._data) > 4:
                 self._data.pop(next(iter(self._data))).close()
             path = self.review.image_path(image_id)
@@ -848,6 +873,43 @@ class ReviewWindow(QWidget):
                 raise FileNotFoundError(f"{image_id} is not in this workspace's manifest")
             self._data[image_id] = ImageData(self, image_id, path)
         return self._data[image_id]
+
+    def _preload(self, image_id: str | None, cells: bool = False):
+        """Read the next image while this one is looked at (projection, cells, MACs; for the Cells tab also
+        the other channels' planes), one small step at a time when the app is idle, so 'Next' is quick.
+        Any error is left for when the image is really shown."""
+        if not image_id:
+            return
+        from qtpy.QtCore import QTimer
+
+        token = object()
+        self._preload_token = token
+
+        def steps():
+            d = self.image_data(image_id)
+            yield lambda: d.projection
+            yield lambda: self._ensure_whole(image_id)
+            yield d.cells
+            yield lambda: d.mac(self.main._cells_cfg())
+            if cells:
+                for c in self.shown_channels(d):
+                    yield lambda c=c: d.cell_plane(c, self.is_transmitted(c, d.n_channels))
+
+        it = steps()
+
+        def run():
+            if self._preload_token is not token:  # the user moved on: preload the new next image instead
+                return
+            try:
+                step = next(it, None)
+                if step is None:
+                    return
+                step()
+            except Exception:  # noqa: BLE001
+                return
+            QTimer.singleShot(50, run)
+
+        QTimer.singleShot(300, run)
 
     def strip(self, row: pd.Series, mask=None, checks: bool = True):
         from ..review_pictures import eb_strip
@@ -1146,6 +1208,8 @@ class ReviewWindow(QWidget):
         self.page = min(self.page, max(len(pages) - 1, 0))
         if pages:
             iid, idx = pages[self.page]
+            with contextlib.suppress(Exception):  # shown as it is
+                self._ensure_whole(iid)
             n_img = sum(1 for p in pages if p[0] == iid)
             k_img = sum(1 for p in pages[:self.page + 1] if p[0] == iid)
             stratum = str(self.queue.iloc[idx[0]].get("stratum", ""))
@@ -1168,6 +1232,17 @@ class ReviewWindow(QWidget):
         self.current = min(self.current, max(len(self.rows) - 1, 0))
         for k, r in enumerate(self.rows):
             r.set_current(k == self.current)
+        self._focus_eb()
+        if pages:
+            later = [p[0] for p in pages[self.page + 1:] if p[0] != pages[self.page][0]]
+            self._preload(later[0] if later else None)
+
+    def _focus_eb(self):
+        """The other tab opens where this one is: the current EB (after Next, All good, paging, a click)."""
+        if self.rows and self.current < len(self.rows):
+            r = self.rows[self.current]
+            iid, mark, _ = r.key
+            self.focus = {"image": iid, "cell": r.cell, "mark": mark, "from": "eb"}
 
     def turn(self, d: int):
         pages = max(len(self._pages()), 1)
@@ -1188,6 +1263,7 @@ class ReviewWindow(QWidget):
         self.rows[self.current].set_current(False)
         self.current = k
         self.rows[k].set_current(True)
+        self._focus_eb()
         self.eb_area.ensureWidgetVisible(self.rows[k])
         self.eb_area.horizontalScrollBar().setValue(0)  # a wide row must not scroll its pictures out of view
 
@@ -1260,8 +1336,13 @@ class ReviewWindow(QWidget):
     def cell_image_ids(self) -> list[str]:
         scope = self.scope_ids()
         if scope == "sample":
-            return list(dict.fromkeys(self.review.sample()["image_id"].astype(str)))
-        return list(scope)
+            ids = list(dict.fromkeys(self.review.sample()["image_id"].astype(str)))
+        else:
+            ids = list(scope)
+        # the same image order as the EBs tab, so 'Image k of n' is the same image on both tabs
+        order = list(dict.fromkeys(p[0] for p in self._pages()))
+        rank = {iid: k for k, iid in enumerate(order)}
+        return sorted(ids, key=lambda i: rank.get(str(i), len(rank)))
 
     def _ensure_nuclei(self, image_id: str):
         """Images whose cells were saved before MACs and MICs were counted: count them now."""
@@ -1273,6 +1354,47 @@ class ReviewWindow(QWidget):
 
         d = self.image_data(image_id)
         self.main.ws.save_cells(d.path, tifffile.imread(cf), d.pixel_um, None, d.projection, self.main._cells_cfg())
+
+    def _ensure_whole(self, image_id: str) -> bool:
+        """Cells saved with holes inside (before cells were made whole): fill them and recount, numbers kept.
+        Done once per image, when it is first shown (or preloaded). True if the cells were saved again."""
+        checked = self.__dict__.setdefault("_whole_checked", set())
+        if image_id in checked:
+            return False
+        checked.add(image_id)
+        f = self.main.ws.root / "images" / image_id / "cells.tif"
+        if not f.exists():
+            return False
+        import tifffile
+
+        from ..cells import has_holes
+
+        raw = tifffile.imread(f)
+        if not has_holes(raw):
+            return False
+        d = self.image_data(image_id)
+        marks = self.main.ws.load_marks(d.path)
+        if marks is None:  # marked in Fiji: the marks are in the TIFF's overlay
+            with contextlib.suppress(Exception):
+                marks = stack.read_marks(d.path)
+        self.main.ws.save_cells(d.path, raw, d.pixel_um, marks, d.projection, self.main._cells_cfg(),
+                                collect=False, relabel=False)  # save_cells fills the holes
+        d.cells_changed()
+        self._requeue_cells(image_id)
+        if len(self.cells):  # the cell rows' counts follow
+            self.cells = self.review.cells_queue(self.cell_image_ids())
+        return True
+
+    def _requeue_cells(self, iid: str):
+        """After this image's cells were saved again: the EBs' cells in the EB list follow."""
+        mc = self.main.ws.root / "images" / iid / "marks_cells.csv"
+        if len(self.queue) and mc.exists() and {"User X", "User Y"} <= set(self.queue):
+            m = pd.read_csv(mc)
+            key = lambda a, b: (np.round(a.astype(float), 1).astype(str) + "," + np.round(b.astype(float), 1).astype(str))  # noqa: E731
+            m = m.assign(_k=key(m["x"], m["y"])).drop_duplicates("_k").set_index("_k")
+            here = self.queue["image_id"].astype(str) == iid
+            k = key(self.queue.loc[here, "User X"], self.queue.loc[here, "User Y"])
+            self.queue.loc[here, "cell"] = k.map(m["cell"]).values
 
     def show_cells(self):
         ids = self.cell_image_ids()
@@ -1292,6 +1414,8 @@ class ReviewWindow(QWidget):
         self.cell_page = min(self.cell_page, max(len(images) - 1, 0))
         if images:
             iid = images[self.cell_page]
+            with contextlib.suppress(Exception):  # shown as it is
+                self._ensure_whole(iid)  # updates self.cells if it saved them again
             rows = self.cells[self.cells["image_id"].astype(str) == iid]
             bl.addWidget(self._image_header(iid, f"· {len(rows)} cells"))
             for i in range(len(rows)):
@@ -1302,6 +1426,9 @@ class ReviewWindow(QWidget):
                 except Exception as e:  # noqa: BLE001
                     bl.addWidget(QLabel(f"cell {rows.iloc[i].get('cell')} of {iid}: {e}"))
             self.cell_label.setText(f"Image {self.cell_page + 1} of {len(images)} · {len(self.cells)} cells in all")
+            if self.tabs.currentIndex() == 1:  # paging the cells: the EBs tab follows to this image
+                self.focus = {"image": iid, "cell": None, "from": "cell"}
+            self._preload(images[self.cell_page + 1] if self.cell_page + 1 < len(images) else None, cells=True)
         else:
             self.cell_label.setText("No saved cells in these images: find cells first.")
         bl.addStretch(1)
@@ -1309,13 +1436,14 @@ class ReviewWindow(QWidget):
 
     # -------------------------------------------------------------- the two tabs follow each other
     def _tab_changed(self, i: int):
+        f = dict(self.focus)  # where the other tab was (showing the cells must not change it)
         if i == 1:
             self.show_cells()
-            f = self.focus
             if f.get("image"):
                 self.go_to_cell(f["image"], f.get("cell"), switch=False)
-        elif self.focus.get("from") == "cell":
-            self.go_to_ebs(self.focus["image"], self.focus.get("cell"), switch=False)
+            self.focus = f  # an image with no cells: coming back still lands on the same EB
+        elif f.get("from") == "cell" and f.get("image"):
+            self.go_to_ebs(f["image"], f.get("cell"), switch=False)
 
     def select_eb(self, row: "EBRow"):
         if row in self.rows:
@@ -1406,12 +1534,18 @@ class ReviewWindow(QWidget):
         for r in self.cell_rows:
             r.refresh()
         msg = f"All good: {n} cell(s) of {iid} kept." + (f" {left} flagged cell(s) left for you." if left else "")
-        if left:  # stay: the flagged cells need a decision
-            self.status.setText(msg)
-            for r in self.cell_rows:
-                if str(r.row.get("flag", "") or "") not in ("", "nan") and not self.review.cell(*r.key).get("keep"):
-                    self.cell_area.ensureWidgetVisible(r)
-                    break
+        if left:  # stay: the flagged cells need a decision (keep or exclude), then this button goes on
+            todo = [r for r in self.cell_rows
+                    if str(r.row.get("flag", "") or "") not in ("", "nan") and not self.review.cell(*r.key).get("keep")]
+            if todo:
+                self.select_cell(todo[0])
+            for r in todo[1:]:
+                r.setStyleSheet("CellRow { border: 3px solid #f0a030; }")
+            if todo:
+                self.cell_area.ensureWidgetVisible(todo[0])
+                self.cell_area.horizontalScrollBar().setValue(0)
+            self.status.setText(msg + " Still on this image: decide Keep or Exclude for the orange one(s) "
+                                "(⚑ touching the edge, 2+ MACs, size), then press 'All good, next image' again.")
             return
         self.turn_cells(1)
         self.status.setText(msg + " " + self.quick_status())
@@ -1477,14 +1611,7 @@ class ReviewWindow(QWidget):
         """After an outline edit: cell rows, the EBs' cells and the open viewer follow."""
         self.cells = self.review.cells_queue(self.cell_image_ids())
         self._fill_cells()
-        mc = self.main.ws.root / "images" / iid / "marks_cells.csv"
-        if len(self.queue) and mc.exists() and {"User X", "User Y"} <= set(self.queue):
-            m = pd.read_csv(mc)
-            key = lambda a, b: (np.round(a.astype(float), 1).astype(str) + "," + np.round(b.astype(float), 1).astype(str))  # noqa: E731
-            m = m.assign(_k=key(m["x"], m["y"])).drop_duplicates("_k").set_index("_k")
-            here = self.queue["image_id"].astype(str) == iid
-            k = key(self.queue.loc[here, "User X"], self.queue.loc[here, "User Y"])
-            self.queue.loc[here, "cell"] = k.map(m["cell"]).values
+        self._requeue_cells(iid)
         main = self.main
         if main.path is not None and Path(main.path).resolve() == Path(d.path).resolve() and main._layer("Cells") is not None:
             labels = d.cells()[0]

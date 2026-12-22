@@ -1153,3 +1153,75 @@ def test_drag_points_on_a_cell(widget, marked_stack):
     layer.data = [np.asarray(layer.data[0]) + (0, 5)]
     outline.stop(widget, undo=True)
     assert (np.asarray(widget.viewer.layers[CELLS].data) == cells_now).all()
+
+
+def test_review_tabs_follow_where_you_are_and_cells_are_whole(widget, marked_stack, tmp_path, qtbot):
+    """Next / All good / paging move both tabs together (not back to the last click); cells have no holes."""
+    import shutil
+
+    import tifffile
+
+    from ebmn.review import make_sample
+
+    folder = tmp_path / "imgs"
+    folder.mkdir()
+    for name in ("a", "b", "c"):
+        shutil.copy(marked_stack, folder / f"{name}.tif")
+    widget.open_folder(str(folder))
+    widget.engine.setCurrentIndex(widget.engine.findData("python"))
+    labels = np.zeros((64, 80), np.int32)
+    labels[5:60, 5:40] = 1
+    labels[25:36, 15:26] = 0  # a hole, with EB 1 (x 20, y 30) in it
+    labels[5:30, 45:78] = 2
+    for name in ("a", "b", "c"):
+        widget.load(str(folder / f"{name}.tif"))
+        widget.measure()
+        qtbot.waitUntil(lambda: widget._job is None, timeout=60000)
+        widget._show_cells(labels)
+        widget.save_cells()
+        saved = tifffile.imread(widget.ws.root / "images" / widget.ws.image_id(widget.path) / "cells.tif")
+        assert saved[30, 20] == 1 and (saved == 1).sum() == 55 * 35  # whole: the hole is part of the cell
+    make_sample(widget.ws, 6, max_per_image=2)
+    # a cells.tif saved by an older version, with its hole: the review fills it and recounts (numbers kept)
+    iid_c = widget.ws.image_id(folder / "c.tif")
+    tifffile.imwrite(widget.ws.root / "images" / iid_c / "cells.tif", labels.astype("uint16"), imagej=True)
+    rw = widget.open_review()
+    rw.scope.setCurrentIndex(rw.scope.findData("sample"))
+    rw.reload()
+    eb_images = list(dict.fromkeys(p[0] for p in rw._pages()))
+    assert len(eb_images) == 3
+    rw.tabs.setCurrentIndex(1)
+    assert rw.cell_image_ids() == eb_images  # same order on both tabs
+    rw.tabs.setCurrentIndex(0)
+
+    rw.select_eb(rw.rows[0])
+    rw.turn(1)
+    assert rw._pages()[rw.page][0] == eb_images[1]
+    rw.tabs.setCurrentIndex(1)  # the Cells tab opens at the image the EBs tab is on now, not the clicked one
+    assert rw.cell_page == 1
+    rw.tabs.setCurrentIndex(0)
+    assert rw._pages()[rw.page][0] == eb_images[1]  # and back: not backwards
+    rw.all_good_ebs()
+    assert rw._pages()[rw.page][0] == eb_images[2]
+    rw.tabs.setCurrentIndex(1)
+    assert rw.cell_page == 2
+    # every image's cells have been shown now: the old one with a hole was filled and recounted
+    assert not (tifffile.imread(widget.ws.root / "images" / iid_c / "cells.tif") == 0)[25:36, 15:26].any()
+    cells_c = pd.read_csv(widget.ws.root / "images" / iid_c / "cells.csv")
+    assert int(cells_c.loc[cells_c["cell"] == 1, "ebs_marked"].iloc[0]) == 1  # EB 1 in the hole now counts
+    rw.turn_cells(-1)  # paging the cells: the EBs tab follows
+    rw.tabs.setCurrentIndex(0)
+    assert rw._pages()[rw.page][0] == eb_images[1]
+    # the next image is read while this one is looked at (idle steps); nothing breaks when you move on
+    qtbot.wait(1500)
+    assert len(rw._data) >= 2
+    rw.tabs.setCurrentIndex(1)
+    row = rw.cell_rows[0]
+    assert "EBs" in row.counts.text() and "mitotic" in row.counts.text()
+    row.mitotic.setValue(3)  # a corrected mitotic MIC count is kept, logged and in the slim table
+    assert rw.review.cell(*row.key)["mitotic"] == "3"
+    assert "mitotic 3" in row.counts.text()
+    from ebmn.review import slim_cells
+
+    slim = slim_cells(rw.review.cells_queue([row.key[0]]))
+    assert int(slim.loc[slim["cell"] == row.key[1], "mitotic_mics"].iloc[0]) == 3
