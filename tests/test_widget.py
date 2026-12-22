@@ -940,6 +940,16 @@ def test_review_window_ebs(widget, tmp_path, qtbot):
     assert win.rows[0].pic.pixmap().width() < w0 and widget.ws.settings["review_channels"] == [3]
     win._channel_widgets[3][1].setCurrentText("yellow")
     assert widget.ws.settings["review_colors"]["3"] == "yellow"
+    # long channel names go on more lines, so the window still fits a 1536 px laptop screen (it was 1638 wide)
+    widget.set_channel_names({1: "DIC transmitted light", 3: "pH3S10 (mitotic MIC)", 4: "autofluorescence 488 nm"})
+    win._build_channels()
+    from qtpy.QtWidgets import QApplication
+
+    QApplication.processEvents()
+    win.layout().activate()
+    assert win.minimumSizeHint().width() < 1000  # 1217 when the channels sat on one line
+    widget.set_channel_names({1: "DIC", 4: "autofluorescence"})
+    win._build_channels()
     # one image per page, with its overview; markers can be changed
     assert "Image 1 of 1" in win.page_label.text()
     ov = win.overview_picture(widget.ws.image_id(src))
