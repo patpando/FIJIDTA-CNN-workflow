@@ -143,9 +143,11 @@ def main(argv: list[str] | None = None) -> int:
     tu.add_argument("--no-test", action="store_true", help="only cross-validate; leave the test images unopened")
 
     rv = sub.add_parser("review", help="hand review: make the review sample, export the answer key, summary")
-    rv.add_argument("action", choices=["sample", "labels", "tables", "summary"],
+    rv.add_argument("action", choices=["sample", "labels", "tables", "summary", "checks"],
                     help="sample: random EBs spread over groups; labels: answer key for 'ebmn tune --labels'; "
-                         "tables: results/reviewed_results.csv + reviewed_cells.csv; summary: what was reviewed")
+                         "tables: results/reviewed_results.csv + reviewed_cells.csv + counts per image and group; summary: what was reviewed; "
+                         "checks: find selections that look wrong (tiny, far slice, off the mark, smaller than the spot) "
+                         "-> results/selection_checks.csv")
     rv.add_argument("-w", "--workspace", required=True)
     rv.add_argument("-n", type=int, default=300, help="sample: EBs")
     rv.add_argument("--max-per-image", type=int, default=10)
@@ -228,7 +230,18 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Answer key: {review.Review(ws).export_labels(a.out, a.group_level)}")
         elif a.action == "tables":
             r = review.Review(ws)
-            print(f"{len(r.reviewed_results())} EBs, {len(r.reviewed_cells())} cells in {ws.root / 'results'}")
+            res, cel = r.reviewed_results(), r.reviewed_cells()
+            _, groups = r.counts(res, cel)
+            print(f"{len(res)} EBs, {len(cel)} cells in {ws.root / 'results'} (+ review_counts_images.csv, review_counts_groups.csv)")
+            if len(groups):
+                print(groups[["group", "images", "cells_counted", "cells_excluded", "ebs_G", "ebs_B", "macs", "mics",
+                              "mitotic_mics"]].to_string(index=False))
+        elif a.action == "checks":
+            t = review.check_selections(ws, progress=lambda k, n, iid: print(f"[{k + 1}/{n}] {iid}", flush=True))
+            bad = t[t["Selection check"].astype(str) != ""]
+            print(f"{len(bad)} of {len(t)} selections look wrong -> {ws.root / 'results' / 'selection_checks.csv'}")
+            for reason in ("tiny", "far slice", "off the mark", "smaller than the spot"):
+                print(f"  {reason}: {int(t['Selection check'].astype(str).str.contains(reason).sum())}")
         else:
             print(review.Review(ws).summary_text())
     elif a.cmd == "stats":

@@ -73,7 +73,9 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
   MIC check, selection (ok / threshold / redrawn); per cell keep, outline, MAC/MIC counts. `review/ebs.csv`,
   `cells.csv` (counts as `macs`/`mics`), append-only `audit_log.csv` (reviewer, time, old -> new; "All good" =
   `accept_ebs`/`accept_cells`, edits = field `edit`); `results/reviewed_*.csv` are slim (`slim_results`/`slim_cells`); `make_sample` (random, even over
-  group strata, capped per image, seeded); `export_labels` = `ebmn tune --labels` answer key. Pictures in
+  group strata, capped per image, seeded); `export_labels` = `ebmn tune --labels` answer key. A fixed selection can move: `slice`/`center_x`/`center_y` in
+  `ebs.csv`, `moved_row` applies them, tables get `Final Slice`/`Final Center X/Y`. `selection_check` (tiny, far slice,
+  off the mark, smaller than the spot; look-only) + `ebmn review checks`; `counts` = per image / per group tallies. Pictures in
   `ebmn/review_pictures.py` (PIL), window in `ebmn/ui/review.py`. `cells.nuclei` counts MACs and MICs
   (MIC = brightest DoG spot on the MAC edge vs the MAC's texture) and flags EBs over a MAC (never excluded).
 - `ebmn/eb_stacks.py`: after each measurement (batch and single, raw only) every EB's box over all slices and
@@ -138,7 +140,7 @@ ebmn tune fijidtacc --tables results/*.csv --images data/ -o tune_out --jobs 8
 ebmn ui [stack.tif]                     # napari app; tests need a display (xvfb-run on Linux)
 ebmn to-zarr data/ zarr/                # optional one-time OME-Zarr copy (pip install -e ".[bigdata]")
 ebmn cells data/ -w ebmn_output         # outline cells, EBs per cell
-ebmn review sample|labels|tables|summary -w ebmn_output   # review sample, tune answer key
+ebmn review sample|labels|tables|summary|checks -w ebmn_output   # review sample, tune answer key
 ebmn stats ebmn_output                  # mixed model + Dunnett (needs R: glmmTMB, emmeans)
 ebmn stats ebmn_output --classic        # + t-test, Mann-Whitney U, animation (results/stats/)
 ebmn model pick|status|done|export|train|test -w ebmn_output   # cell model from corrected outlines

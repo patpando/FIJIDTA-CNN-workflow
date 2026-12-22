@@ -52,7 +52,8 @@ SELECTION = ("ok", "threshold", "redrawn")
 KEEP = ("keep", "exclude")
 OUTLINE = ("ok", "fixed")
 EB_COLUMNS = ["image_id", "data", "mark", "user_x", "user_y", "user_slice", "quality", "mic", "selection",
-              "threshold", "area_um2", "mean", "note", "reviewer", "updated"]
+              "threshold", "area_um2", "mean", "slice", "center_x", "center_y", "note", "reviewer", "updated"]
+FIX_KEYS = ("threshold", "area_um2", "mean", "slice", "center_x", "center_y")  # a fixed selection's values
 CELL_COLUMNS = ["image_id", "cell", "keep", "outline", "macs", "mics", "mitotic", "note", "reviewer", "updated"]
 CELL_ALIASES = {"macronuclei": "macs", "micronuclei": "mics", "mitotic_mics": "mitotic"}  # field names the API also takes (older files)
 LOG_COLUMNS = ["time", "reviewer", "image_id", "object", "id", "field", "old", "new", "note"]
@@ -246,7 +247,8 @@ class Review:
                **extra):
         """Set one review of one EB (``quality``, ``mic``, ``selection`` or ``note``; ``""`` clears it) and log it.
         ``row`` (its FIJIDTAcc row) stores the mark's position, so a re-measured, renumbered image can be
-        caught; ``extra`` holds the fixed selection's ``threshold``, ``area_um2`` and ``mean``."""
+        caught; ``extra`` holds the fixed selection's ``threshold``, ``area_um2``, ``mean`` and, when the
+        reviewer moved it, its ``slice`` and centre (``center_x``, ``center_y``, ImageJ pixels)."""
         if field not in EB_FIELDS:
             raise ValueError(f"unknown EB review {field!r}; one of {list(EB_FIELDS)}")
         allowed = EB_FIELDS[field]
@@ -272,8 +274,9 @@ class Review:
             if _s(v) != old_k:
                 self.log(image_id, "EB", f"{data} mark {int(mark)}", k, old_k, v, note)
         if field == "selection" and value in ("ok", ""):
-            for k in ("threshold", "area_um2", "mean"):
-                self.ebs.at[i, k] = ""
+            for k in FIX_KEYS:
+                if k in self.ebs:
+                    self.ebs.at[i, k] = ""
         self.ebs.at[i, "reviewer"] = self.reviewer
         self.ebs.at[i, "updated"] = _now()
         self._save_ebs()
@@ -425,8 +428,12 @@ class Review:
         r = self.ebs.rename(columns={"mark": "Mark"}).copy()
         r["Mark"] = pd.to_numeric(r["Mark"], errors="coerce")
         r = r.dropna(subset=["Mark"]).astype({"Mark": int, "image_id": str, "data": str})
+        for c in ("slice", "center_x", "center_y"):  # review files from before a selection could move
+            if c not in r:
+                r[c] = ""
         cols = {"quality": "Quality review", "mic": "MIC review", "selection": "Selection review",
                 "threshold": "Reviewed Threshold", "area_um2": "Reviewed Area", "mean": "Reviewed Mean",
+                "slice": "Reviewed Slice", "center_x": "Reviewed Center X", "center_y": "Reviewed Center Y",
                 "note": "Review note", "reviewer": "Reviewer", "updated": "Reviewed at",
                 "user_x": "_rx", "user_y": "_ry"}
         t = t.astype({"image_id": str}).merge(r[["image_id", "data", "Mark", *cols]].rename(columns=cols),
@@ -447,6 +454,15 @@ class Review:
             t["Review note"] = np.where(moved, "mark moved since review: check", t["Review note"])
         area = pd.to_numeric(t["Reviewed Area"], errors="coerce")
         t["Final Area"] = area.where(area.notna(), pd.to_numeric(t.get("Area"), errors="coerce"))
+        for c in ("Slice", "Center X", "Center Y"):  # where the measured selection is (moved in review or FIJIDTAcc's)
+            v = pd.to_numeric(t[f"Reviewed {c}"], errors="coerce")
+            t[f"Final {c}"] = v.where(v.notna(), pd.to_numeric(t.get(c), errors="coerce"))
+        if "Selection check" not in t:  # from 'ebmn review checks' (empty when it was never run)
+            ch = saved_checks(self.ws, t["image_id"].unique())
+            if len(ch):
+                ch = ch.astype({"Mark": int, "data": str})[["image_id", "data", "Mark", "Selection check"]]
+                t = t.merge(ch, on=["image_id", "data", "Mark"], how="left")
+                t["Selection check"] = t["Selection check"].fillna("").astype(str)
         return t.drop(columns=["_rx", "_ry"])
 
     def reviewed_results(self) -> pd.DataFrame:
@@ -522,6 +538,74 @@ class Review:
         out.mkdir(parents=True, exist_ok=True)
         slim_cells(t).to_csv(out / "reviewed_cells.csv", index=False)
         return t
+
+    # -------------------------------------------------------------- counts
+    def counts(self, results: pd.DataFrame | None = None, cells: pd.DataFrame | None = None):
+        """Everything counted, after review: one row per image and one per group (each group with its subgroups'
+        images). Cells found / counted / excluded (with the notes given), EBs measured / G / B / S by the
+        reviewed calls, calls changed in review, selections fixed and flagged, and MACs, MICs and mitotic MICs
+        in the counted cells. Saved as ``results/review_counts_images.csv`` and ``review_counts_groups.csv``.
+        Returns (per image, per group)."""
+        from .groups import Groups
+
+        t = self.reviewed_results() if results is None else results
+        c = self.reviewed_cells() if cells is None else cells
+        c = slim_cells(c).assign(**({"Keep review": c["Keep review"].astype(str)} if "Keep review" in c else {})) if len(c) else c
+        ids = (set(t["image_id"].astype(str)) if len(t) else set()) | (set(c["image_id"].astype(str)) if len(c) else set())
+        try:
+            g = Groups(self.ws.root)
+        except Exception:  # noqa: BLE001 - no groups yet
+            g = None
+        rows = []
+        for iid in sorted(ids):
+            e = t[t["image_id"].astype(str) == iid] if len(t) else t
+            q = e["Reviewed Quality"].astype(str) if len(e) else pd.Series(dtype=str)
+            fq = (e["FIJIDTAcc Quality"] if "FIJIDTAcc Quality" in e else e["Quality"]).astype(str) if len(e) else q
+            cc = c[c["image_id"].astype(str) == iid] if len(c) else c
+            counted = cc[cc["counted"].astype(bool)] if len(cc) else cc
+            excl = cc[~cc["counted"].astype(bool)] if len(cc) else cc
+            by_hand = excl[excl.get("Keep review", pd.Series("", index=excl.index)).astype(str) == "exclude"] if len(excl) else excl
+            notes = sorted({str(n) for col in ("note", "flag") for n in excl.get(col, []) if str(n) not in ("", "nan")})
+            sel = e["Selection review"].astype(str) if "Selection review" in e else pd.Series("", index=e.index)
+            chk = e["Selection check"].astype(str) if "Selection check" in e else None
+
+            def total(col, counted=counted):
+                return int(pd.to_numeric(counted[col], errors="coerce").fillna(0).sum()) if col in counted else 0
+
+            rows.append({
+                "image_id": iid, "groups": "; ".join(g.groups_of(iid)) if g else "",
+                "cells_found": len(cc), "cells_counted": len(counted), "cells_excluded": len(excl),
+                "cells_excluded_in_review": len(by_hand), "cells_reviewed": int(cc["reviewed"].astype(bool).sum()) if len(cc) else 0,
+                "why_excluded": "; ".join(notes),
+                "ebs_measured": len(e), "ebs_G": int((q == "G").sum()), "ebs_B": int((q == "B").sum()),
+                "ebs_S": int((q == "S").sum()), "ebs_reviewed": int(e["reviewed"].astype(bool).sum()) if len(e) else 0,
+                "ebs_call_changed": int(((q != fq) & q.isin(QUALITY)).sum()) if len(e) else 0,
+                "selections_fixed": int(sel.isin(["threshold", "redrawn"]).sum()),
+                "selections_look_wrong": int((chk != "").sum()) if chk is not None else pd.NA,
+                "ebs_good_in_counted_cells": total("ebs_good"), "macs": total("macronuclei"),
+                "mics": total("micronuclei"), "mitotic_mics": total("mitotic_mics"),
+            })
+        per_image = pd.DataFrame(rows)
+        per_group = []
+        if g is not None and len(per_image):
+            num = [k for k in per_image.columns if k not in ("image_id", "groups", "why_excluded")]
+            for path in g.paths:
+                members = set(g.images(path))
+                part = per_image[per_image["image_id"].isin(members)]
+                if part.empty:
+                    continue
+                row = {"group": path, "images": len(part)}
+                for k in num:
+                    row[k] = pd.to_numeric(part[k], errors="coerce").sum(min_count=1)
+                row["good_ebs_per_counted_cell"] = (row["ebs_good_in_counted_cells"] / row["cells_counted"]
+                                                    if row["cells_counted"] else np.nan)
+                per_group.append(row)
+        per_group = pd.DataFrame(per_group)
+        out = Path(self.ws.root) / "results"
+        out.mkdir(parents=True, exist_ok=True)
+        per_image.to_csv(out / "review_counts_images.csv", index=False)
+        per_group.to_csv(out / "review_counts_groups.csv", index=False)
+        return per_image, per_group
 
     # -------------------------------------------------------------- "All good"
     def accept_ebs(self, rows: pd.DataFrame, note: str = "All good") -> int:
@@ -678,6 +762,7 @@ class Review:
 # ------------------------------------------------------------------------------------------ slim tables
 RESULTS_SLIM = ["image_id", "data", "Label", "Mark", "Reviewed Quality", "Quality", "Final Area", "Area", "Mean",
                 "Reviewed Mean", "circularity", "EB Threshold", "watershed", "Center X", "Center Y", "Slice",
+                "Final Center X", "Final Center Y", "Final Slice", "Selection check",
                 "User X", "User Y", "User Slice", "MIC check", "cell", "over_mac", "reviewed", "Quality review",
                 "MIC review", "Selection review", "Review note"]
 CELLS_SLIM = ["image_id", "cell", "x", "y", "area_um2", "length_um", "width_um", "macronuclei", "micronuclei",
@@ -745,3 +830,201 @@ def measure_mask(dapi, row: pd.Series, mask: np.ndarray, pixel_um: float, cfg: d
     v = explain.eb_view(dapi, row, pixel_um, cfg, z_um)
     mask = np.asarray(mask, bool)
     return float(mask.sum() * pixel_um**2), float(v.box[mask].mean()) if mask.any() else float("nan")
+
+
+def moved_row(row: pd.Series, st: dict | None) -> pd.Series:
+    """``row`` with the slice and centre a reviewer moved the selection to (``st`` = the EB's review); the
+    row itself when it was not moved. Every picture and re-measure of a fixed selection goes through it."""
+    if not st:
+        return row
+    out = row
+    for k, col in (("slice", "Slice"), ("center_x", "Center X"), ("center_y", "Center Y")):
+        v = st.get(k, "")
+        if v is None or str(v) in ("", "nan"):
+            continue
+        if out is row:
+            out = row.copy()
+        out[col] = int(float(v)) if k == "slice" else float(v)
+    return out
+
+
+# ------------------------------------------------------------------------------------------ selection check
+CHECK = {"tiny_um2": 0.25, "slice_gap": 3, "off_um": 1.5, "spot_ratio": 3.0, "spot_sigma_um": 0.2}
+CHECK_COLUMNS = ["image_id", "data", "Mark", "Selection check", "check_area_um2", "check_offset_um",
+                 "check_spot_um2", "check_spot_slice"]
+
+
+def selection_check(dapi, row: pd.Series, pixel_um: float, cfg: dict | None = None, z_um: float | None = None,
+                    mask: np.ndarray | None = None, settings: dict | None = None) -> dict:
+    """Does this selection look wrong? Three signs, each a word in ``reasons`` (look-only: nothing is changed):
+
+    - ``tiny``: smaller than ``tiny_um2`` (0.25 µm²: in the lab's data most EBs of 0.3 to 0.5 µm² were real);
+    - ``far slice``: measured ``slice_gap`` or more slices from the slice it was marked on (every clear bad
+      selection among small EBs looked at by eye was 3 to 4 slices away);
+    - ``off the mark``: its middle is more than ``off_um`` from where the EB was marked (User X/Y);
+    - ``smaller than the spot``: the spot at the mark (smoothed, half-way between the box's background and the
+      spot's peak, on the mark's slice or the measured one, not touching the box edge, so a MAC is never the
+      spot) is more than ``spot_ratio`` times the selection's area. This is a faint EB measured as a speck.
+
+    ``mask``: a fixed selection on the (moved) row's box; FIJIDTAcc's own otherwise. Settings: :data:`CHECK`,
+    overridden by ``cfg["review"]["selection_check"]`` and ``settings``."""
+    from scipy.ndimage import gaussian_filter, label
+
+    from . import explain
+
+    s = dict(CHECK)
+    s.update(((cfg or {}).get("review") or {}).get("selection_check") or {})
+    s.update(settings or {})
+    v = explain.eb_view(dapi, row, pixel_um, cfg, z_um)
+    sel = np.asarray(mask, bool) if mask is not None and np.shape(mask) == v.box.shape else v.mask
+    n = v.box.shape[0]
+    half = n // 2
+    area = float(sel.sum() * pixel_um**2)
+    reasons = []
+    if area < float(s["tiny_um2"]):
+        reasons.append("tiny")
+    user_z = row.get("User Slice")
+    if (user_z is not None and pd.notna(user_z) and str(user_z) != ""
+            and abs(int(v.slice) - int(float(user_z))) >= int(s["slice_gap"])):
+        reasons.append("far slice")
+    off = np.nan
+    ux, uy = row.get("User X"), row.get("User Y")
+    have_mark = ux is not None and uy is not None and pd.notna(ux) and pd.notna(uy)
+    if sel.any() and have_mark:
+        x0, y0 = box_origin(row, n)
+        ys, xs = np.nonzero(sel)
+        off = float(np.hypot(xs.mean() + x0 + 0.5 - float(ux), ys.mean() + y0 + 0.5 - float(uy)) * pixel_um)
+        if off > float(s["off_um"]):
+            reasons.append("off the mark")
+    spot, spot_z = 0.0, np.nan
+    if have_mark:
+        mx, my = int(float(ux)), int(float(uy))
+        user = int(float(row.get("User Slice", v.slice) or v.slice))
+        r = max(1, round(0.75 / pixel_um))
+        yy, xx = np.mgrid[:n, :n]
+        near = (yy - half) ** 2 + (xx - half) ** 2 <= r * r
+        for z in dict.fromkeys((user, int(v.slice))):
+            b = gaussian_filter(explain.stack_box(dapi, z - 1, mx, my, half), max(float(s["spot_sigma_um"]) / pixel_um, 0.5))
+            bg = float(np.percentile(b, 10))
+            k = int(np.argmax(np.where(near, b, -np.inf)))
+            peak = float(b.flat[k])
+            if not peak > bg:
+                continue
+            lab, _ = label(b >= bg + 0.5 * (peak - bg))
+            blob = lab == lab.flat[k]
+            if blob[0].any() or blob[-1].any() or blob[:, 0].any() or blob[:, -1].any():
+                continue  # runs out of the box: a MAC or a cell, not this EB
+            a = float(blob.sum() * pixel_um**2)
+            if a > spot:
+                spot, spot_z = a, z
+        if spot > float(s["spot_ratio"]) * max(area, pixel_um**2):
+            reasons.append("smaller than the spot")
+    return {"reasons": reasons, "area_um2": area, "offset_um": off, "spot_um2": spot, "spot_slice": spot_z,
+            "slice": int(v.slice), "user_slice": int(float(user_z)) if user_z is not None and pd.notna(user_z) and str(user_z) != "" else None}
+
+
+def check_text(c: dict) -> str:
+    """One line for a person: what looks wrong, with the numbers."""
+    if not c["reasons"]:
+        return ""
+    bits = []
+    for r in c["reasons"]:
+        if r == "tiny":
+            bits.append(f"tiny ({c['area_um2']:.2f} µm²)")
+        elif r == "far slice":
+            bits.append(f"measured on z{c['slice']}, marked on z{c['user_slice']}")
+        elif r == "off the mark":
+            bits.append(f"{c['offset_um']:.1f} µm off the mark")
+        else:
+            bits.append(f"the spot at the mark is {c['spot_um2']:.1f} µm² (z{int(c['spot_slice'])})")
+    return "; ".join(bits)
+
+
+def check_selections(ws, data: str = "raw", progress=None) -> pd.DataFrame:
+    """:func:`selection_check` on every measured EB of the workspace (raw data; a fixed selection is checked as
+    fixed). Writes ``images/<id>/selection_check.csv`` per image and ``results/selection_checks.csv`` (one row
+    per EB, ``Selection check`` = the reasons joined by ", "; empty = looks fine). Uses the saved EB stacks when
+    they are there, so the big images are opened only for EBs without one."""
+    from . import eb_stacks, stack
+    from .config import load_config
+
+    rv = Review(ws)
+    res = ws.collect_results()
+    if res.empty:
+        return pd.DataFrame(columns=CHECK_COLUMNS)
+    if "data" in res:
+        res = res[res["data"].astype(str) == data]
+    man = ws.manifest()
+    paths = dict(zip(man["image_id"].astype(str), man["image_path"].astype(str))) if len(man) else {}
+    cfg = None
+    if ws.settings.get("config"):
+        try:
+            cfg = load_config(ws.settings["config"])
+        except Exception:  # noqa: BLE001 - a moved config: FIJIDTAcc's defaults
+            cfg = None
+    dapi_c = int(ws.settings.get("dapi_channel") or ((cfg or {}).get("image") or {}).get("dapi_channel", 1))
+    out = []
+    ids = list(dict.fromkeys(res["image_id"].astype(str)))
+    for k, iid in enumerate(ids):
+        if progress:
+            progress(k, len(ids), iid)
+        p = paths.get(iid)
+        if not p or not Path(p).exists():
+            continue
+        pixel, z_um = calibration(ws, p)
+        big = stack.PlaneReader(p, dapi_c)
+        saved = eb_stacks.Saved.of(Path(ws.root) / "images" / iid / eb_stacks.DIR)
+        rows = []
+        try:
+            for _, row in res[res["image_id"].astype(str) == iid].iterrows():
+                st = rv.eb(iid, int(row["Mark"]), data)
+                r = moved_row(row, st)
+                crop = saved.crop(r) if saved is not None else None
+                dapi = stack.CropStack(big, crop, dapi_c) if crop is not None else big
+                mask = None
+                if st.get("selection") == "redrawn":
+                    got = rv.load_selection(iid, int(row["Mark"]), data)
+                    mask = got[0] if got else None
+                elif st.get("selection") == "threshold" and str(st.get("threshold", "")) != "":
+                    mask = reselect(dapi, r, pixel, float(st["threshold"]), cfg, z_um)[0]
+                c = selection_check(dapi, r, pixel, cfg, z_um, mask=mask)
+                rows.append({"image_id": iid, "data": data, "Mark": int(row["Mark"]),
+                             "Selection check": ", ".join(c["reasons"]), "check_area_um2": round(c["area_um2"], 4),
+                             "check_offset_um": round(c["offset_um"], 3), "check_spot_um2": round(c["spot_um2"], 4),
+                             "check_spot_slice": c["spot_slice"]})
+        finally:
+            big.close()
+        t = pd.DataFrame(rows, columns=CHECK_COLUMNS)
+        t.to_csv(Path(ws.root) / "images" / iid / "selection_check.csv", index=False)
+        out.append(t)
+    t = pd.concat(out, ignore_index=True) if out else pd.DataFrame(columns=CHECK_COLUMNS)
+    dst = Path(ws.root) / "results"
+    dst.mkdir(parents=True, exist_ok=True)
+    t.to_csv(dst / "selection_checks.csv", index=False)
+    return t
+
+
+def calibration(ws, image_path) -> tuple[float, float | None]:
+    """(pixel µm, z step µm) by the app's rule: set by the user for this image, else the file's, else the
+    workspace default for images without one."""
+    from . import stack
+
+    own = ws.image_info(image_path)
+    default = ws.settings.get("image_defaults") or {}
+    si = stack.stack_info(image_path)
+    no_unit = str(si.unit).lower() in ("pixel", "pixels", "")
+    file_px = None if no_unit and si.pixel_um == 1.0 else si.pixel_um
+    file_z = si.z_um if ("spacing" in si.imagej or (stack.is_zarr(image_path) and si.z_um != 1.0)) else None
+    px = own.get("pixel_um") or file_px or default.get("pixel_um") or 1.0
+    z = own.get("z_um") or file_z or default.get("z_um")
+    return float(px), (float(z) if z else None)
+
+
+def saved_checks(ws, image_ids) -> pd.DataFrame:
+    """The saved :func:`check_selections` rows of these images (empty when never run)."""
+    frames = []
+    for iid in image_ids:
+        f = Path(ws.root) / "images" / str(iid) / "selection_check.csv"
+        if f.exists():
+            frames.append(pd.read_csv(f, dtype={"image_id": str}))
+    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=CHECK_COLUMNS)

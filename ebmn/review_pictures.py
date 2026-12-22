@@ -376,10 +376,12 @@ def _draw_points(d, at, size, cell, nuclei, marks, st, quality_colors: bool = Fa
 
 def overview(proj: np.ndarray, pixel_um: float, ebs: pd.DataFrame | None = None, labels: np.ndarray | None = None,
              nuclei: pd.DataFrame | None = None, mac: np.ndarray | None = None, width: int = 640,
-             dapi_color="white", style: dict | None = None, title: str = "") -> Image.Image:
+             dapi_color="white", style: dict | None = None, title: str = "", n_slices: int | None = None) -> Image.Image:
     """The whole image zoomed out: DAPI max projection, cell outlines, MACs and MICs, and every EB with its
     number, coloured by its call (green G, red B, yellow S; mitotic MICs in their own marker). ``ebs``:
-    ``x``, ``y``, ``mark``, ``quality`` (and ``mitotic``). A title line gives the counts."""
+    ``x``, ``y``, ``mark``, ``quality`` (and ``mitotic``, and ``slice``: written after the number as "z13").
+    ``n_slices``: the picture says it is the max projection of slices 1 to ``n_slices``. A title line gives
+    the counts."""
     st = style_of(style)
     H, W = proj.shape
     s = width / W
@@ -428,7 +430,11 @@ def overview(proj: np.ndarray, pixel_um: float, ebs: pd.DataFrame | None = None,
     if ebs is not None and len(ebs) and "mark" in ebs:
         for r in ebs.itertuples():
             X, Y = at(r.x, r.y)
-            _text(d, (X + 5, Y - 6), str(int(r.mark)), FG, size=9)
+            z = getattr(r, "slice", None)
+            z = f" z{int(z)}" if z is not None and pd.notna(z) else ""
+            _text(d, (X + 5, Y - 6), f"{int(r.mark)}{z}", FG, size=9)
+    if n_slices:
+        _text(d, (4, 3), f"Max projection of z1–z{int(n_slices)} · EB number z = its slice", FG, size=10)
     _scale_bar(img, _nice_um(W * pixel_um / 2), pixel_um, W)
     bar = intensity_bar(h, lo, hi, tuple(int(v) for v in tint))
     head = 22 if title else 0
@@ -442,3 +448,88 @@ def overview(proj: np.ndarray, pixel_um: float, ebs: pd.DataFrame | None = None,
 
 CELL_KEY = key(CELL_KEYS)  # the default keys
 EB_KEY = key(EB_KEYS)
+
+
+# ------------------------------------------------------------------------------------------ fixing a selection
+def fix_view(plane: np.ndarray, lo: float, hi: float, size: int, pixel_um: float, z: int, mask: np.ndarray | None = None,
+             box: tuple[int, int, int] | None = None, fiji_box: tuple[int, int, int] | None = None,
+             mark: tuple[float, float] | None = None, points: list | None = None,
+             circle: tuple[float, float, float] | None = None, tint="white", style: dict | None = None) -> Image.Image:
+    """The picture the reviewer fixes a selection on: one slice (``plane``, view pixels) shown from ``lo`` to
+    ``hi``, the selection being made (``mask``, view-sized), the box it will be measured in (``box`` = x0, y0, n
+    in view pixels, dotted blue) and FIJIDTAcc's (``fiji_box``, dotted gray), the mark (+), clicked ``points``
+    and a ``circle`` (cx, cy, r) being dragged, all in view pixels (0-based, pixel centres at +0.5)."""
+    st = style_of(style)
+    n = plane.shape[0]
+    s = size / n
+    img = _gray(plane, lo, hi, size, rgb(tint))
+    if mask is not None:
+        _outline(img, mask, st["fixed"]["color"], False, int(st["fixed"].get("width", 1)) + 1)
+    d = ImageDraw.Draw(img)
+    for b, col in ((fiji_box, (150, 150, 150)), (box, (106, 176, 255))):
+        if b is None:
+            continue
+        x0, y0, m = (v * s for v in b)
+        for k in range(0, int(m), 6):
+            for p in ((x0 + k, y0), (x0 + k, y0 + m), (x0, y0 + k), (x0 + m, y0 + k)):
+                d.point(p, fill=col)
+    if mark is not None:
+        X, Y = mark[0] * s, mark[1] * s
+        d.line([X - 6, Y, X + 6, Y], fill=(255, 216, 74), width=1)
+        d.line([X, Y - 6, X, Y + 6], fill=(255, 216, 74), width=1)
+    if circle is not None:
+        cx, cy, r = (v * s for v in circle)
+        d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=(255, 216, 74), width=1)
+    if points:
+        pts = [(x * s, y * s) for x, y in points]
+        if len(pts) > 1:
+            d.line(pts + [pts[0]] if len(pts) > 2 else pts, fill=(255, 216, 74), width=1)
+        for X, Y in pts:
+            d.ellipse([X - 3, Y - 3, X + 3, Y + 3], fill=(255, 216, 74))
+    _text(d, (4, 3), f"z{z}", FG)
+    _scale_bar(img, _nice_um(n * pixel_um), pixel_um, n)
+    return img
+
+
+def slice_plot(values: dict, current: int, measured: int, mark: int | None = None, fiji: dict | None = None,
+               width: int = 420, height: int = 110) -> Image.Image:
+    """Intensity across slices at the selection's centre: ``values`` {slice: mean}, the slice shown
+    (``current``, blue), FIJIDTAcc's (``measured``, yellow) and the mark's; ``fiji``: FIJIDTAcc's own per-slice
+    mean intensity of its selection (dots), when the table has it."""
+    out = Image.new("RGB", (width, height), BG)
+    d = ImageDraw.Draw(out)
+    if not values:
+        return out
+    zs = sorted(values)
+    allv = [values[z] for z in zs] + [v for v in (fiji or {}).values() if np.isfinite(v)]
+    lo, hi = min(allv), max(allv)
+    if not hi > lo:
+        hi = lo + 1
+    L, R, T, B = 40, width - 8, 8, height - 22
+
+    def X(z):
+        return L + (R - L) * (z - zs[0]) / max(zs[-1] - zs[0], 1)
+
+    def Y(v):
+        return B - (B - T) * (v - lo) / (hi - lo)
+
+    d.rectangle([L, T, R, B], outline=(90, 90, 90))
+    for z, col in ((measured, (255, 216, 74)), (current, (106, 176, 255))):
+        if zs[0] <= z <= zs[-1]:
+            d.line([X(z), T, X(z), B], fill=col, width=2)
+    if mark is not None and zs[0] <= mark <= zs[-1]:
+        for yy in range(T, B, 4):
+            d.point((X(mark), yy), fill=FG)
+    d.line([(X(z), Y(values[z])) for z in zs], fill=FG, width=2)
+    for z, v in (fiji or {}).items():
+        if np.isfinite(v) and zs[0] <= z <= zs[-1]:
+            d.ellipse([X(z) - 2, Y(v) - 2, X(z) + 2, Y(v) + 2], fill=(255, 216, 74))
+    f = _font(9)
+    d.text((2, T - 2), f"{hi:.0f}", fill=FG, font=f)
+    d.text((2, B - 9), f"{lo:.0f}", fill=FG, font=f)
+    for z in zs:
+        if len(zs) <= 25 or z % 2 == 0:
+            d.text((X(z) - 5, B + 3), str(z), fill=FG, font=f)
+    d.text((L, height - 9), "slice · line: mean at the centre · blue: shown · yellow: FIJIDTAcc's · dotted: mark",
+           fill=(170, 170, 170), font=f)
+    return out

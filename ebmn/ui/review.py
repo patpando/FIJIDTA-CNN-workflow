@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import contextlib
 from pathlib import Path
+from typing import ClassVar
 
 import numpy as np
 import pandas as pd
@@ -126,6 +127,7 @@ CELL_PAGE = 6
 EDIT_LAYER = "EB selection (edit)"
 DRAW_LAYER = "Draw cell outline"
 GOOD, BAD, ACCENT = "#5fd068", "#ff6b6b", "#6ab0ff"
+WARN = "#f0a030"  # something to look at again (as "over a MAC")
 
 
 def to_pixmap(img) -> QPixmap:
@@ -422,10 +424,17 @@ class EBRow(QFrame):
         fixed = ""
         if sel in ("threshold", "redrawn"):
             fixed = f"<br>Fixed ({sel}): {float(st['area_um2']):.2f} µm²" if st.get("area_um2", "") != "" else ""
+            if st.get("slice", "") != "":
+                fixed += f" at z{int(float(st['slice']))}"
+        if draw or not hasattr(self, "check"):
+            self.check = self.win.selection_check(r)
+        check = (f"<br><b style='color:{WARN}'>Selection looks wrong:</b> {self.check}" if self.check else "")
         self.title.setText(
             f"<b>EB {mark}</b> · {iid}<br><span style='color:#aaa'>{r.get('stratum', '')}</span><br>"
-            f"Area {float(r['Area']):.2f} µm² · circ. {float(r.get('circularity', np.nan)):.2f}"
-            f"{auto}{mic_txt}{where}{over_txt}{fixed}")
+            f"Area {float(r['Area']):.2f} µm² · threshold {float(r.get('EB Threshold', np.nan)):.0f}"
+            f" · z{int(float(r['Slice']))} · circ. {float(r.get('circularity', np.nan)):.2f}"
+            f"{auto}{mic_txt}{where}{over_txt}{fixed}{check}")
+        self.setToolTip("Selection looks wrong: " + self.check if self.check else "")
         if draw:
             _show_fitted(self, to_pixmap(self.win.strip(self.row)), self.win.eb_area)
 
@@ -434,77 +443,425 @@ class EBRow(QFrame):
                            f"EBRow {{ border: 2px dashed {ACCENT}; }}" if linked else "")
 
 
+class FixCanvas(QLabel):
+    """The picture in the Fix window: passes presses, drags and releases on to the dialog in view pixels."""
+
+    def __init__(self, dlg):
+        super().__init__()
+        self.dlg = dlg
+        self.setMouseTracking(False)
+        self.setCursor(Qt.CrossCursor)
+
+    def _xy(self, ev):
+        p = ev.position() if hasattr(ev, "position") else ev.pos()
+        s = self.dlg.view_px / self.dlg.view_n
+        return float(p.x()) / s, float(p.y()) / s
+
+    def mousePressEvent(self, ev):
+        self.dlg.press(*self._xy(ev))
+
+    def mouseMoveEvent(self, ev):
+        self.dlg.drag(*self._xy(ev))
+
+    def mouseReleaseEvent(self, ev):
+        self.dlg.release(*self._xy(ev))
+
+
 class SelectionDialog(QDialog):
-    """Fix one EB's selection: a new threshold (FIJIDTAcc's rules, recomputed live) or an outline drawn in
-    the viewer."""
+    """Fix one EB's selection. Pick the slice and the brightness, then outline the EB one of three ways:
+    a threshold (FIJIDTAcc's rules; a click moves the centre), a circle (press on the middle, drag out to its
+    edge) or points clicked around it. The selection is measured where it is: on the chosen slice, in a box
+    re-centred on it, so the EB's slice and centre in the reviewed tables follow it (FIJIDTAcc's stay
+    beside them). The plot shows the intensity at the centre on every slice."""
+
+    TOOLS = ("Threshold", "Circle", "Points")
+    HELP: ClassVar[dict[str, str]] = {"Threshold": "Click the EB to centre the selection on it; change the threshold to grow or shrink it.",
+            "Circle": "Press on the middle of the EB and drag out to its edge.",
+            "Points": "Click around the EB's edge (3 or more points). Clear points to start again."}
 
     def __init__(self, win, ebrow: EBRow):
         super().__init__(win)
-        from ..review import reselect
+        from ..review import moved_row, reselect
 
         self.win, self.ebrow = win, ebrow
-        self.row = ebrow.row
-        self.data = win.image_data(str(self.row["image_id"]))
-        self.setWindowTitle(f"Fix the selection of EB {int(self.row['Mark'])}")
-        lay = QVBoxLayout(self)
-        self.pic = QLabel()
-        lay.addWidget(self.pic)
+        self.row0 = ebrow.row
+        iid, mark, data = ebrow.key
+        self.st = win.review.eb(iid, mark, data)
+        self.row = moved_row(self.row0, self.st) if self.st.get("selection") in ("threshold", "redrawn") else self.row0
+        self.data = win.image_data(str(self.row0["image_id"]))
+        self.dapi = self.data.dapi  # the whole stack: the EB may move off FIJIDTAcc's saved crop
+        self._reselect = reselect
+        d = self.data
+        self.nz = int(d.dapi.shape[0])
+        self.n = round(_settings_box_um(win.cfg) / d.pixel_um / 2) * 2
+        self.view_n = 2 * self.n  # the view: twice FIJIDTAcc's box, around where FIJIDTAcc measured
+        self.vcx, self.vcy = int(float(self.row0["Center X"])), int(float(self.row0["Center Y"]))
+        self.v0 = (self.vcx - self.view_n // 2, self.vcy - self.view_n // 2)
+        self.view_px = 440
+        self.cx, self.cy = float(self.row["Center X"]), float(self.row["Center Y"])
+        self.z = int(float(self.row["Slice"]))
+        self.points: list[tuple[float, float]] = []
+        self.circle = None
+        self.mask_v = None  # the selection, view-sized
+        self._planes: dict[int, np.ndarray] = {}
+        self._profile = None
+        self.setWindowTitle(f"Fix the selection of EB {int(mark)}")
+        lay = QHBoxLayout(self)
+        left = QVBoxLayout()
+        self.canvas = FixCanvas(self)
+        self.canvas.setFixedSize(self.view_px, self.view_px)
+        left.addWidget(self.canvas)
+        self.plot = QLabel()
+        left.addWidget(self.plot)
+        lay.addLayout(left)
+        right = QVBoxLayout()
         form = QFormLayout()
+        from qtpy.QtWidgets import QButtonGroup, QRadioButton, QSlider
+
+        self.zs = QSlider(Qt.Horizontal)
+        self.zs.setRange(1, self.nz)
+        self.zs.setValue(self.z)
+        self.zs.valueChanged.connect(self.set_slice)
+        self.zlab = QLabel()
+        self.zlab.setWordWrap(True)
+        form.addRow("Slice", self.zs)
+        form.addRow("", self.zlab)
+        self.black = QSlider(Qt.Horizontal)
+        self.white = QSlider(Qt.Horizontal)
+        for sl, v in ((self.black, 0), (self.white, 1000)):
+            sl.setRange(0, 1000)
+            sl.setValue(v)
+            sl.valueChanged.connect(self.redraw)
+        form.addRow("Black", self.black)
+        form.addRow("White", self.white)
+        self.auto = QPushButton("Fit to the EB")
+        self.auto.setToolTip("Brightness from the EB itself, not the bright macronucleus next to it.")
+        self.auto.clicked.connect(self.fit_to_eb)
+        form.addRow("", self.auto)
+        trow = QVBoxLayout()
+        self.tool_group = QButtonGroup(self)
+        self.tool_btns = {}
+        for t in self.TOOLS:
+            b = QRadioButton(t)
+            self.tool_group.addButton(b)
+            self.tool_btns[t] = b
+            trow.addWidget(b)
+            b.toggled.connect(lambda on, t=t: on and self.set_tool(t))
+        form.addRow("Outline with", trow)
         self.thr = QDoubleSpinBox()
         self.thr.setRange(0, 1e6)
         self.thr.setDecimals(1)
-        thr0 = float(self.row.get("EB Threshold", np.nan))
-        self.thr.setValue(thr0 if np.isfinite(thr0) else 0)
+        thr0 = float(self.row0.get("EB Threshold", np.nan))
+        cur = float(self.st["threshold"]) if str(self.st.get("threshold", "")) not in ("", "nan") else thr0
+        self.thr.setValue(cur if np.isfinite(cur) else 0)
         self.thr.setSingleStep(max(abs(thr0) * 0.02, 1) if np.isfinite(thr0) else 10)
-        self.thr.valueChanged.connect(self.preview)
-        form.addRow(f"Threshold (FIJIDTAcc's: {thr0:.1f})", self.thr)
+        self.thr.valueChanged.connect(lambda *_: self.tool == "Threshold" and self.select_threshold())
+        form.addRow(f"Threshold (FIJIDTAcc's: {thr0:.0f})", self.thr)
+        self.clear_btn = QPushButton("Clear points")
+        self.clear_btn.clicked.connect(self.clear_points)
+        form.addRow("", self.clear_btn)
+        right.addLayout(form)
+        self.help = QLabel()
+        self.help.setWordWrap(True)
+        right.addWidget(self.help)
         self.info = QLabel()
-        form.addRow(self.info)
-        lay.addLayout(form)
-        self._reselect = reselect
-        row = QHBoxLayout()
-        self.use_thr = QPushButton("Use this threshold")
-        self.use_thr.clicked.connect(self.use_threshold)
-        self.draw_btn = QPushButton("Draw it in the viewer…")
+        self.info.setWordWrap(True)
+        self.info.setTextFormat(Qt.RichText)
+        right.addWidget(self.info)
+        right.addStretch(1)
+        self.use_btn = QPushButton("Use this selection")
+        self.use_btn.setStyleSheet(f"QPushButton {{ background-color: {ACCENT}; color: black; font-weight: bold; }}")
+        self.use_btn.clicked.connect(self.use)
+        right.addWidget(self.use_btn)
+        brow = QHBoxLayout()
+        self.draw_btn = QPushButton("Paint it in the viewer…")
+        self.draw_btn.setToolTip("Paint the selection with a brush in the main viewer instead.")
         self.draw_btn.clicked.connect(self.draw)
-        self.use_drawn = QPushButton("Use the drawn outline")
+        self.use_drawn = QPushButton("Use the painted one")
         self.use_drawn.setEnabled(False)
         self.use_drawn.clicked.connect(self.use_drawing)
-        for b in (self.use_thr, self.draw_btn, self.use_drawn):
-            row.addWidget(b)
-        lay.addLayout(row)
+        brow.addWidget(self.draw_btn)
+        brow.addWidget(self.use_drawn)
+        right.addLayout(brow)
         bb = QDialogButtonBox(QDialogButtonBox.Cancel)
         bb.rejected.connect(self.reject)
-        lay.addWidget(bb)
-        self.mask = None
-        self.preview()
+        right.addWidget(bb)
+        holder = QWidget()
+        holder.setLayout(right)
+        holder.setMinimumWidth(380)
+        lay.addWidget(holder)
+        self.kind = "threshold"
+        if self.st.get("selection") == "redrawn":
+            got = win.review.load_selection(iid, mark, data)
+            if got is not None:
+                self._set_box_mask(got[0], got[1])
+                self.kind = "redrawn"
+        self.tool = ""
+        self.tool_btns["Threshold" if self.kind == "threshold" else "Points"].setChecked(True)
+        if self.kind == "redrawn":
+            self.points = []
+        self.fit_to_eb()
 
-    def preview(self, *_):
-        d = self.data
-        self.mask, area, mean, self.origin = self._reselect(d.dapi, self.row, d.pixel_um, self.thr.value(),
-                                                             self.win.cfg, d.z_um)
-        self.info.setText(f"Area {area:.2f} µm² (FIJIDTAcc {float(self.row['Area']):.2f}) · mean {mean:.1f}")
-        self.area, self.mean = area, mean
-        self.pic.setPixmap(to_pixmap(self.win.strip(self.row, mask=self.mask, checks=False)))
+    # ---------------------------------------------------------------- what is shown
+    def plane(self, z: int) -> np.ndarray:
+        if z not in self._planes:
+            from ..explain import stack_box
 
-    def use_threshold(self):
-        self.ebrow.set("selection", "threshold", advance=False, threshold=round(self.thr.value(), 2),
-                       area_um2=round(self.area, 4), mean=round(self.mean, 3))
+            self._planes[z] = stack_box(self.dapi, z - 1, self.vcx, self.vcy, self.view_n // 2)
+        return self._planes[z]
+
+    def at_row(self) -> pd.Series:
+        r = self.row0.copy()
+        r["Center X"], r["Center Y"], r["Slice"] = self.cx, self.cy, int(self.z)
+        return r
+
+    def box_xy(self) -> tuple[int, int]:
+        """FIJIDTAcc-style box (n x n) at the current centre: its top-left in image pixels."""
+        return int(self.cx) - self.n // 2, int(self.cy) - self.n // 2
+
+    def _set_box_mask(self, mask, origin):
+        m = np.zeros((self.view_n, self.view_n), bool)
+        ox, oy = origin[0] - self.v0[0], origin[1] - self.v0[1]
+        ys, xs = np.nonzero(mask)
+        ys, xs = ys + oy, xs + ox
+        ok = (ys >= 0) & (ys < self.view_n) & (xs >= 0) & (xs < self.view_n)
+        m[ys[ok], xs[ok]] = True
+        self.mask_v = m
+
+    def set_slice(self, z: int):
+        self.z = int(z)
+        if self.tool == "Threshold":
+            self.select_threshold()
+        else:
+            self.redraw()
+
+    def range_(self):
+        p = self.plane(self.z)
+        lo, hi = float(p.min()), float(p.max())
+        if not hi > lo:
+            hi = lo + 1
+        b, w = self.black.value() / 1000, self.white.value() / 1000
+        if w <= b:
+            w = min(b + 0.001, 1)
+        return lo + b * (hi - lo), lo + w * (hi - lo)
+
+    def fit_to_eb(self):
+        """Black at the view's 1st percentile, white at the brightest pixel within 1.5 µm of the centre."""
+        p = self.plane(self.z)
+        lo, hi = float(p.min()), float(p.max())
+        if not hi > lo:
+            self.redraw()
+            return
+        yy, xx = np.mgrid[: self.view_n, : self.view_n]
+        r = 1.5 / self.data.pixel_um
+        near = (yy + 0.5 - (self.cy - self.v0[1])) ** 2 + (xx + 0.5 - (self.cx - self.v0[0])) ** 2 <= r * r
+        top = float(p[near].max()) if near.any() else hi
+        b = (float(np.percentile(p, 1)) - lo) / (hi - lo)
+        w = (top - lo) / (hi - lo)
+        for sl, v in ((self.black, b), (self.white, max(w, b + 0.01))):
+            sl.blockSignals(True)
+            sl.setValue(round(1000 * min(max(v, 0), 1)))
+            sl.blockSignals(False)
+        self.redraw()
+
+    def profile(self) -> dict:
+        """Mean intensity in a 0.75 µm disc at the centre, on every slice (read once per centre)."""
+        key = (int(self.cx), int(self.cy))
+        if self._profile is None or self._profile[0] != key:
+            from ..explain import stack_box
+
+            r = max(1, round(0.75 / self.data.pixel_um))
+            yy, xx = np.mgrid[: 2 * r, : 2 * r]
+            disc = (yy + 0.5 - r) ** 2 + (xx + 0.5 - r) ** 2 <= r * r
+            vals = {z: float(np.asarray(stack_box(self.dapi, z - 1, key[0], key[1], r))[disc].mean())
+                    for z in range(1, self.nz + 1)}
+            self._profile = (key, vals)
+        return self._profile[1]
+
+    def fiji_profile(self) -> dict:
+        """FIJIDTAcc's own per-slice mean intensity of its selection (``Intensity<z>``), where the table has it."""
+        import re
+
+        out = {}
+        for z in range(1, self.nz + 1):
+            v = self.row0.get(f"Intensity{z}")
+            m = re.match(r"\s*(-?[\d.]+)", str(v)) if v is not None and pd.notna(v) else None
+            if m:
+                with contextlib.suppress(ValueError):
+                    out[z] = float(m.group(1))
+        return out
+
+    def redraw(self, *_):
+        from ..review_pictures import fix_view, slice_plot
+
+        lo, hi = self.range_()
+        x0, y0 = self.box_xy()
+        fx, fy = int(float(self.row0["Center X"])) - self.n // 2, int(float(self.row0["Center Y"])) - self.n // 2
+        ux, uy = self.row0.get("User X"), self.row0.get("User Y")
+        mark = ((float(ux) - self.v0[0], float(uy) - self.v0[1]) if ux is not None and pd.notna(ux) else None)
+        img = fix_view(self.plane(self.z), lo, hi, self.view_px, self.data.pixel_um, self.z, mask=self.mask_v,
+                       box=(x0 - self.v0[0], y0 - self.v0[1], self.n), fiji_box=(fx - self.v0[0], fy - self.v0[1], self.n),
+                       mark=mark, points=self.points, circle=self.circle, tint=self.win.color(self.data.dapi_channel),
+                       style=self.win.style())
+        self.canvas.setPixmap(to_pixmap(img))
+        user = self.row0.get("User Slice")
+        user = int(float(user)) if user is not None and pd.notna(user) else None
+        self.plot.setPixmap(to_pixmap(slice_plot(self.profile(), self.z, int(float(self.row0["Slice"])), user,
+                                                 self.fiji_profile(), width=self.view_px)))
+        self.zlab.setText(f"<b>z{self.z}</b> of {self.nz} · FIJIDTAcc z{int(float(self.row0['Slice']))}"
+                          + (f" · mark z{user}" if user else ""))
+        self.measure()
+
+    def measure(self):
+        """Area and mean of the selection on the chosen slice, and whether it still looks wrong."""
+        from ..review import check_text, selection_check
+
+        m = self.box_mask()
+        px = self.data.pixel_um
+        a0 = float(self.row0["Area"])
+        if m is None or not m.any():
+            self.area, self.mean = 0.0, float("nan")
+            self.info.setText(f"No selection yet. FIJIDTAcc: {a0:.2f} µm² at z{int(float(self.row0['Slice']))}.")
+            self.use_btn.setEnabled(False)
+            return
+        from ..explain import stack_box
+
+        box = np.asarray(stack_box(self.dapi, self.z - 1, int(self.cx), int(self.cy), self.n // 2), float)
+        self.area, self.mean = float(m.sum() * px**2), float(box[m].mean())
+        cut = self.mask_v is not None and int(self.mask_v.sum()) > int(m.sum())
+        c = selection_check(self.dapi, self.at_row(), px, self.win.cfg, self.data.z_um, mask=m)
+        txt = check_text(c)
+        self.info.setText(
+            f"<b>Area {self.area:.2f} µm²</b> · mean {self.mean:.0f} · z{self.z}<br>"
+            f"FIJIDTAcc: {a0:.2f} µm² at z{int(float(self.row0['Slice']))}"
+            + (f"<br><b style='color:{BAD}'>Part of it is outside the measuring box: draw it smaller or centre it.</b>" if cut else "")
+            + (f"<br><b style='color:{WARN}'>Still looks wrong:</b> {txt}" if txt else ""))
+        self.use_btn.setEnabled(True)
+
+    def box_mask(self) -> np.ndarray | None:
+        """The selection cut to the measuring box at the current centre (n x n), or None."""
+        if self.mask_v is None:
+            return None
+        x0, y0 = self.box_xy()
+        ox, oy = x0 - self.v0[0], y0 - self.v0[1]
+        out = np.zeros((self.n, self.n), bool)
+        ys, xs = np.nonzero(self.mask_v)
+        ys, xs = ys - oy, xs - ox
+        ok = (ys >= 0) & (ys < self.n) & (xs >= 0) & (xs < self.n)
+        out[ys[ok], xs[ok]] = True
+        return out
+
+    # ---------------------------------------------------------------- outlining
+    def set_tool(self, t: str):
+        self.tool = t
+        self.help.setText(self.HELP[t])
+        self.thr.setEnabled(t == "Threshold")
+        self.clear_btn.setVisible(t == "Points")
+        self.points, self.circle = [], None
+        if t == "Threshold":
+            self.select_threshold()
+        else:
+            self.redraw()
+
+    def select_threshold(self):
+        mask, _, _, origin = self._reselect(self.dapi, self.at_row(), self.data.pixel_um, self.thr.value(),
+                                            self.win.cfg, self.data.z_um)
+        self._set_box_mask(mask, origin)
+        self.kind = "threshold"
+        self.redraw()
+
+    def _recentre(self):
+        """Move the measuring box onto the selection's middle."""
+        if self.mask_v is None or not self.mask_v.any():
+            return
+        ys, xs = np.nonzero(self.mask_v)
+        self.cx = int(self.v0[0] + xs.mean()) + 0.5
+        self.cy = int(self.v0[1] + ys.mean()) + 0.5
+
+    def press(self, x: float, y: float):
+        if self.tool == "Threshold":
+            self.cx, self.cy = int(self.v0[0] + x) + 0.5, int(self.v0[1] + y) + 0.5
+            self.select_threshold()
+        elif self.tool == "Circle":
+            self.circle = (x, y, 0.0)
+            self.redraw()
+        else:
+            self.points.append((x, y))
+            self.points_mask()
+
+    def drag(self, x: float, y: float):
+        if self.tool == "Circle" and self.circle is not None:
+            cx, cy, _ = self.circle
+            self.circle = (cx, cy, float(np.hypot(x - cx, y - cy)))
+            self._circle_mask()
+            self.redraw()
+
+    def release(self, x: float, y: float):
+        if self.tool == "Circle" and self.circle is not None:
+            self.drag(x, y)
+            self.circle = None
+            self._recentre()
+            self.redraw()
+
+    def _circle_mask(self):
+        cx, cy, r = self.circle
+        yy, xx = np.mgrid[: self.view_n, : self.view_n]
+        self.mask_v = (yy + 0.5 - cy) ** 2 + (xx + 0.5 - cx) ** 2 <= max(r, 0.5) ** 2
+        self.kind = "redrawn"
+
+    def points_mask(self):
+        if len(self.points) >= 3:
+            from skimage.draw import polygon
+
+            ys, xs = polygon([p[1] for p in self.points], [p[0] for p in self.points], (self.view_n, self.view_n))
+            m = np.zeros((self.view_n, self.view_n), bool)
+            m[ys, xs] = True
+            self.mask_v = m
+            self.kind = "redrawn"
+            self._recentre()
+        self.redraw()
+
+    def clear_points(self):
+        self.points = []
+        self.mask_v = None
+        self.redraw()
+
+    # ---------------------------------------------------------------- saving
+    def _moved(self) -> dict:
+        return {"slice": int(self.z), "center_x": round(self.cx, 1), "center_y": round(self.cy, 1)}
+
+    def use(self):
+        m = self.box_mask()
+        if m is None or not m.any():
+            return
+        iid, mark, data = self.ebrow.key
+        if self.kind == "threshold":
+            self.ebrow.set("selection", "threshold", advance=False, threshold=round(self.thr.value(), 2),
+                           area_um2=round(self.area, 4), mean=round(self.mean, 3), **self._moved())
+        else:
+            self.win.review.save_selection(iid, mark, m, self.box_xy(), int(self.z), data)
+            self.ebrow.set("selection", "redrawn", advance=False, threshold="", area_um2=round(self.area, 4),
+                           mean=round(self.mean, 3), **self._moved())
         self.accept()
 
+    def use_threshold(self):  # older name, kept for scripts
+        self.tool_btns["Threshold"].setChecked(True)
+        self.select_threshold()
+        self.use()
+
     def draw(self):
-        """Open the image in the viewer with the current outline as a labels layer to paint on."""
+        """Open the image in the viewer with the current selection as a labels layer to paint on."""
         main = self.win.main
         d = self.data
         if main.path is None or Path(main.path).resolve() != Path(d.path).resolve():
             main.load(d.path)
         H, W = main.dapi.shape[1:]
         lab = np.zeros((H, W), np.uint8)
-        x0, y0 = self.origin
-        n = self.mask.shape[0]
-        ys, xs = np.nonzero(self.mask)
-        ok = (ys + y0 >= 0) & (ys + y0 < H) & (xs + x0 >= 0) & (xs + x0 < W)
-        lab[ys[ok] + y0, xs[ok] + x0] = 1
+        if self.mask_v is not None:
+            ys, xs = np.nonzero(self.mask_v)
+            ys, xs = ys + self.v0[1], xs + self.v0[0]
+            ok = (ys >= 0) & (ys < H) & (xs >= 0) & (xs < W)
+            lab[ys[ok], xs[ok]] = 1
         if EDIT_LAYER in main.viewer.layers:
             main.viewer.layers.remove(EDIT_LAYER)
         layer = main.viewer.add_labels(lab, name=EDIT_LAYER, scale=main._scale()[1:], opacity=0.6)
@@ -513,33 +870,33 @@ class SelectionDialog(QDialog):
         layer.mode = "paint"
         main.viewer.layers.selection.active = layer
         z, py, px = main._scale()
-        main.viewer.dims.set_point(0, (int(self.row["Slice"]) - 1) * z)
-        main.viewer.camera.center = (main.viewer.camera.center[0], (y0 + n / 2) * py, (x0 + n / 2) * px)
+        main.viewer.dims.set_point(0, (self.z - 1) * z)
+        main.viewer.camera.center = (main.viewer.camera.center[0], self.cy * py, self.cx * px)
         main.viewer.camera.zoom = max(main.viewer.camera.zoom, 6.0)
-        self._box = (x0, y0, n)
         self.use_drawn.setEnabled(True)
-        self.info.setText("Paint the EB in the viewer (brush = 1, eraser = 0), then 'Use the drawn outline'.")
+        self.help.setText("Paint the EB in the viewer (brush = 1, eraser = 0), then 'Use the painted one'.")
 
     def use_drawing(self):
-        from ..review import measure_mask
-
         main = self.win.main
         layer = main.viewer.layers[EDIT_LAYER] if EDIT_LAYER in main.viewer.layers else None
         if layer is None:
             return
-        x0, y0, n = self._box
         full = np.asarray(layer.data) > 0
         H, W = full.shape
-        ys = np.clip(np.arange(y0, y0 + n), 0, H - 1)
-        xs = np.clip(np.arange(x0, x0 + n), 0, W - 1)
-        mask = full[np.ix_(ys, xs)]
-        d = self.data
-        area, mean = measure_mask(d.dapi, self.row, mask, d.pixel_um, self.win.cfg, d.z_um)
-        iid, mark, data = self.ebrow.key
-        self.win.review.save_selection(iid, mark, mask, (x0, y0), int(self.row["Slice"]), data)
-        self.ebrow.set("selection", "redrawn", advance=False, threshold="", area_um2=round(area, 4), mean=round(mean, 3))
+        ys = np.clip(np.arange(self.v0[1], self.v0[1] + self.view_n), 0, H - 1)
+        xs = np.clip(np.arange(self.v0[0], self.v0[0] + self.view_n), 0, W - 1)
+        self.mask_v = full[np.ix_(ys, xs)].copy()
+        self.kind = "redrawn"
+        self._recentre()
+        self.measure()
         main.viewer.layers.remove(EDIT_LAYER)
-        self.accept()
+        self.use()
+
+
+def _settings_box_um(cfg: dict | None) -> float:
+    from ..explain import _settings
+
+    return float(_settings(cfg)["box_um"])
 
 
 class CellRow(QFrame):
@@ -990,23 +1347,51 @@ class ReviewWindow(QWidget):
 
         QTimer.singleShot(300, run)
 
-    def strip(self, row: pd.Series, mask=None, checks: bool = True):
-        from ..review_pictures import eb_strip
-
+    def fixed(self, row: pd.Series):
+        """(row moved to where the reviewer put the selection, its fixed mask or None, the DAPI stack to cut
+        from, FIJIDTAcc's saved crop or None) for one EB row."""
         d = self.image_data(str(row["image_id"]))
         iid, mark, data = str(row["image_id"]), int(row["Mark"]), str(row.get("data", "raw"))
         raw = data == "raw"  # saved EB stacks are of the raw image
-        dapi = d.for_row(row, d.dapi_channel) if raw else d.dapi
-        crop = d.crop(row) if raw else None
-        st = self.review.eb(iid, mark, data) if mask is None else {}
+        st = self.review.eb(iid, mark, data)
+        from ..review import moved_row, reselect
+
+        r = moved_row(row, st) if st.get("selection") in ("threshold", "redrawn") else row
+        crop = d.crop(r) if raw else None  # None once moved: the saved crop is of FIJIDTAcc's selection
+        dapi = d.for_row(r, d.dapi_channel) if raw else d.dapi
+        mask = None
         if st.get("selection") == "redrawn":
             got = self.review.load_selection(iid, mark, data)
             mask = got[0] if got else None
         elif st.get("selection") == "threshold" and st.get("threshold", "") != "":
-            from ..review import reselect
+            mask = reselect(dapi, r, d.pixel_um, float(st["threshold"]), self.cfg, d.z_um)[0]
+        return r, mask, dapi, crop
 
-            thr = float(st["threshold"])
-            mask = reselect(dapi, row, d.pixel_um, thr, self.cfg, d.z_um)[0]
+    def selection_check(self, row: pd.Series) -> str:
+        """What looks wrong with this EB's (fixed) selection, as one line; "" = looks fine (:func:`ebmn.review.selection_check`)."""
+        from ..review import check_text, selection_check
+
+        d = self.image_data(str(row["image_id"]))
+        try:
+            r, mask, dapi, _ = self.fixed(row)
+            return check_text(selection_check(dapi, r, d.pixel_um, self.cfg, d.z_um, mask=mask))
+        except Exception:  # noqa: BLE001 - a check must never stop the review
+            return ""
+
+    def strip(self, row: pd.Series, mask=None, checks: bool = True, at: pd.Series | None = None):
+        """One EB's review picture. ``mask`` (with ``at``, the row moved to where it was drawn): a selection
+        being fixed, instead of the saved one."""
+        from ..review_pictures import eb_strip
+
+        d = self.image_data(str(row["image_id"]))
+        mark, data = int(row["Mark"]), str(row.get("data", "raw"))
+        raw = data == "raw"
+        if mask is None:
+            row, mask, dapi, crop = self.fixed(row)
+        else:
+            row = at if at is not None else row
+            crop = d.crop(row) if raw else None
+            dapi = d.for_row(row, d.dapi_channel) if raw else d.dapi
         extra = []
         if checks:
             for c in self.shown_channels(d):
@@ -1260,7 +1645,8 @@ class ReviewWindow(QWidget):
             t = self.review.with_reviews(res)
             q = t["Reviewed Quality"].astype(str)
             ebs = pd.DataFrame({"x": t["User X"].astype(float), "y": t["User Y"].astype(float),
-                                "mark": t["Mark"].astype(int), "quality": q})
+                                "mark": t["Mark"].astype(int), "quality": q,
+                                "slice": pd.to_numeric(t["Final Slice"] if "Final Slice" in t else t.get("Slice"), errors="coerce")})
             ebs["mitotic"] = self._mitotic(iid, ebs)
             title = (f"{len(t)} EBs: {int((q == 'G').sum())} G, {int((q == 'B').sum())} B"
                      + (f", {int((q == 'S').sum())} S" if (q == "S").any() else "")
@@ -1270,6 +1656,8 @@ class ReviewWindow(QWidget):
             if mf.exists():
                 m = pd.read_csv(mf)
                 ebs = pd.DataFrame({"x": m["x"], "y": m["y"], "mark": range(1, len(m) + 1)})
+                if "slice" in m:
+                    ebs["slice"] = pd.to_numeric(m["slice"], errors="coerce")
                 title = f"{len(m)} EBs marked, not measured yet"
         labels, nuc, _ = d.cells()
         if labels is not None:
@@ -1280,7 +1668,8 @@ class ReviewWindow(QWidget):
             if len(kept) and good.notna().any():
                 title += f" · {good.mean():.2f} good EBs per cell"
         return overview(d.projection, d.pixel_um, ebs, labels, nuc, d.mac(self.main._cells_cfg()), width=620,
-                        dapi_color=self.color(d.dapi_channel), style=self.style(), title=title)
+                        dapi_color=self.color(d.dapi_channel), style=self.style(), title=title,
+                        n_slices=d.dapi.shape[0])
 
     @loading.while_("Drawing the EBs…")
     def _fill_rows(self):
@@ -2000,6 +2389,8 @@ class ReviewWindow(QWidget):
     def save_tables(self):
         r = self.review.reviewed_results()
         c = self.review.reviewed_cells()
-        self.status.setText(f"Saved results/reviewed_results.csv ({len(r)} EBs) and results/reviewed_cells.csv "
-                            f"({len(c)} cells). " + self.review.summary_text())
+        self.review.counts(r, c)
+        self.status.setText(f"Saved results/reviewed_results.csv ({len(r)} EBs), results/reviewed_cells.csv "
+                            f"({len(c)} cells) and the counts per image and group (results/review_counts_*.csv). "
+                            + self.review.summary_text())
         return r, c
