@@ -665,3 +665,86 @@ def test_opening_a_workspace_takes_its_channel(app):
     widget.set_workspace(root)
     assert widget.channel.value() == 1 and Workspace(root).settings["dapi_channel"] == 1
     assert MARKS in widget.viewer.layers
+
+
+def test_number_of_outline_points_and_their_buttons(app):
+    """The number of points can change at any time without changing the cell or losing a drag; buttons for
+    drag / add / remove follow the keys; the next cell starts with the number chosen."""
+    widget, win, a, _ = app
+    on_cells(win)
+    assert not any(r.point_tools.isVisible() for r in win.cell_rows)
+    win.edit_cell(row_of(win, 3), "points")
+    tools = row_of(win, 3).point_tools
+    assert [r.key[1] for r in win.cell_rows if not r.point_tools.isHidden()] == [3]
+    assert not widget.cell_point_tools.isHidden()
+    lay = widget.viewer.layers[outline.POINTS_LAYER]
+    cells = widget._layer(CELLS)
+    saved = np.asarray(cells.data).copy()
+    for n in (6, 40, 8):
+        tools.count.setValue(n)
+        assert len(lay.data[0]) == n == widget.cell_point_tools.count.value() and lay.selected_data == {0}
+        assert (np.asarray(cells.data) == saved).all() and not widget.outlines_changed()
+    # buttons and keys show the same mode
+    lit = lambda: [m for m, b in tools.modes.items() if b.isChecked()]  # noqa: E731
+    assert lit() == ["direct"]
+    tools.modes["vertex_insert"].click()
+    assert str(lay.mode) == "vertex_insert" and lit() == ["vertex_insert"]
+    lay.mode = "vertex_remove"  # as the X key does
+    assert lit() == ["vertex_remove"]
+    lay.mode = "vertex_insert"
+    p = np.asarray(lay.data[0])
+    click(lay, (p[0] + p[1]) / 2)
+    assert tools.count.value() == len(lay.data[0]) == 9 and not widget.outlines_changed()
+    tools.modes["vertex_remove"].click()
+    click(lay, np.asarray(lay.data[0])[4])
+    assert tools.count.value() == len(lay.data[0]) == 8 and not widget.outlines_changed()
+    # a drag, then another number of points: the drag stays, and Cancel still goes back to the saved cell
+    tools.modes["direct"].click()
+    p = np.asarray(lay.data[0])
+    i = int(np.argmin(p[:, 0]))
+    click(lay, p[i], to=p[i] - (5, 0))
+    dragged = np.asarray(cells.data).copy()
+    assert widget.outlines_changed() and (dragged == 3).sum() > (saved == 3).sum()
+    tools.count.setValue(30)
+    assert (np.asarray(cells.data) == dragged).all()
+    row_of(win, 3).cancel_drawn.click()
+    assert (np.asarray(cells.data) == saved).all() and not widget.outlines_changed()
+    assert tools.isHidden() and outline.LINE_LAYER not in widget.viewer.layers
+    # the next cell starts with 30; saving keeps the full outline, not a polygon through the few points
+    win.edit_cell(row_of(win, 1), "points")
+    tools = row_of(win, 1).point_tools
+    assert tools.count.value() == 30
+    tools.count.setValue(4)
+    lay = widget.viewer.layers[outline.POINTS_LAYER]
+    p = np.asarray(lay.data[0])
+    i = int(np.argmin(p[:, 0]))
+    click(lay, p[i], to=p[i] - (3, 0))
+    shown = np.asarray(cells.data).copy()
+    row_of(win, 1).use_drawn.click()
+    assert (widget.ws.load_cells(a)[0] == shown).all() and not widget.outlines_changed()
+    # taking points away one by one never takes the cell away
+    win.edit_cell(row_of(win, 1), "points")
+    lay = widget.viewer.layers[outline.POINTS_LAYER]
+    row_of(win, 1).point_tools.modes["vertex_remove"].click()
+    for _ in range(4):
+        click(lay, np.asarray(lay.data[0])[0])
+    assert len(lay.data) == 1 and len(lay.data[0]) == 3 and (np.asarray(cells.data) == shown).all()
+
+
+def click(layer, at, to=None):
+    """Press on ``at`` (row, column in pixels), drag to ``to`` if given, let go: as the viewer passes it on."""
+    from napari.utils.interactions import mouse_move_callbacks, mouse_press_callbacks, mouse_release_callbacks
+    from napari.utils._test_utils import read_only_mouse_event
+
+    def event(kind, p):
+        world = tuple(layer.data_to_world(tuple(p)))
+        layer._value = layer.get_value(world, world=True)
+        layer._moving_coordinates = tuple(p)
+        return read_only_mouse_event(type=kind, position=world, is_dragging=kind != "mouse_press", dims_displayed=[0, 1],
+                                     view_direction=None, up_direction=None, modifiers=[], pos=np.array([0, 0]))
+
+    mouse_press_callbacks(layer, event("mouse_press", at))
+    if to is not None:
+        mouse_move_callbacks(layer, event("mouse_move", at))
+        mouse_move_callbacks(layer, event("mouse_move", to))
+    mouse_release_callbacks(layer, event("mouse_release", at if to is None else to))

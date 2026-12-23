@@ -32,7 +32,7 @@ from ..psf import IMMERSION, PSFSettings
 from ..workspace import Workspace
 from ..config import CONFIG_DIR, DEFAULTS, PARTS, choices, compose
 from ..groups import Groups
-from . import convert, loading
+from . import convert, loading, outline
 from .help import HelpDialog, LearnWindow, tooltip
 
 MARKS = "EB marks"
@@ -485,6 +485,8 @@ class EBMNWidget(QWidget):
                                         "label number): drag them and the cell follows.")
         self.cell_points_done_btn = self._button(row, "Done", lambda: self.cell_points(done=True))
         vb.addLayout(row)
+        self.cell_point_tools = outline.PointTools(self)
+        vb.addWidget(self.cell_point_tools)
         self.cells_note = QLabel("Outline the cells, fix them on the 'Cells' layer (paint, erase, fill), then save. "
                                  "Every cell counts, also cells with no EB.")
         self.cells_note.setWordWrap(True)
@@ -1764,8 +1766,6 @@ class EBMNWidget(QWidget):
     def cell_points(self, done: bool = False):
         """Points around the outline of the cell picked on the Cells layer (its selected label); dragging them
         reshapes it on the layer. Done takes the points away and keeps the shape (Save cells saves it)."""
-        from . import outline
-
         lay = self._layer(CELLS)
         if lay is None:
             return self._say("Find cells first.")
@@ -1817,7 +1817,6 @@ class EBMNWidget(QWidget):
 
     def drop_outlines(self):
         """The outlines as they were last saved."""
-        from . import outline
         from .review import DRAW_LAYER
 
         outline.stop(self, undo=True)
@@ -1874,8 +1873,6 @@ class EBMNWidget(QWidget):
         if self._ensure_workspace() is None:
             return self._say("Choose where to save outputs first.")
         from .. import cells
-        from . import outline
-
         from .review import DRAW_LAYER
 
         outline.stop(self)  # the cell numbers can change below; the points' cell would be stale

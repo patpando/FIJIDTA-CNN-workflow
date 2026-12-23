@@ -1469,7 +1469,7 @@ class CellRow(QFrame):
         r = QHBoxLayout()
         self.points_btn = QPushButton("Drag points…")
         self.points_btn.setToolTip("Points all around the outline in the viewer: drag them and the cell follows. "
-                                   "I adds a point (click the line), X removes one, D goes back to dragging.")
+                                   "Buttons to add or remove points, and how many there are, show below.")
         self.points_btn.clicked.connect(lambda _c=False: self.win.edit_cell(self, "points"))
         r.addWidget(self.points_btn)
         self.use_drawn = QPushButton("Save outline")
@@ -1483,6 +1483,8 @@ class CellRow(QFrame):
         self.cancel_drawn.clicked.connect(lambda _c=False: self.win.cancel_outline())
         r.addWidget(self.cancel_drawn)
         side.addLayout(r)
+        self.point_tools = outline.PointTools(self.win.main)
+        side.addWidget(self.point_tools)
         self.ebs_btn = QPushButton("Its EBs ▸")
         self.ebs_btn.setToolTip("Show the EBs in this cell on the EBs tab.")
         self.ebs_btn.clicked.connect(lambda _c=False: self.win.go_to_ebs(str(self.row["image_id"]), int(self.row["cell"])))
@@ -3096,6 +3098,7 @@ class ReviewWindow(QWidget):
             on = r.key == (iid, cell)
             r.use_drawn.setEnabled(on)
             r.cancel_drawn.setEnabled(on)
+            r.point_tools.show_tools(main._layer(outline.POINTS_LAYER) if on else None)
 
     def _start_points(self, row: CellRow):
         """The cell's outline as points in the viewer; dragging them reshapes the cell ('Save outline' keeps it)."""

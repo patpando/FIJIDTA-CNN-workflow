@@ -582,6 +582,18 @@ def outline_points(labels: np.ndarray, cell: int, spacing_px: float = 8.0, min_p
     The outline of the cell's biggest piece, traced on pixel edges, with a point every ``spacing_px``
     (at least ``min_points``, at most ``max_points``). ``polygon(labels, cell, points)`` turns the points
     back into the cell, so an unchanged outline gives (almost) the same pixels. None if the cell is empty."""
+    line = _contour(labels, cell)
+    if line is None:
+        return None
+    seg = np.hypot(*np.diff(line, axis=0).T)
+    s = np.concatenate([[0.0], np.cumsum(seg)])
+    k = int(np.clip(round(s[-1] / max(spacing_px, 1e-6)), min_points, max_points))
+    at = np.linspace(0, s[-1], k, endpoint=False)
+    return np.column_stack([np.interp(at, s, line[:, 0]), np.interp(at, s, line[:, 1])])
+
+
+def _contour(labels: np.ndarray, cell: int) -> np.ndarray | None:
+    """The pixel-edge outline of the cell's biggest piece, closed (first point = last). None if it is empty."""
     from scipy import ndimage as ndi
     from skimage.measure import find_contours
 
@@ -596,14 +608,94 @@ def outline_points(labels: np.ndarray, cell: int, spacing_px: float = 8.0, min_p
     r0, c0 = max(rows.min() - 2, 0), max(cols.min() - 2, 0)
     sub = np.pad(mask[r0:rows.max() + 1, c0:cols.max() + 1], 2)
     contours = find_contours(sub.astype(float), 0.5)
-    line = max(contours, key=len) + (r0 - 2, c0 - 2)  # pixel-edge outline, closed (first = last)
     # pixel centres are at integers: the 0.5 contour runs half a pixel outside the cell, which is what
     # polygon() needs to fill exactly the cell's pixels
-    seg = np.hypot(*np.diff(line, axis=0).T)
-    s = np.concatenate([[0.0], np.cumsum(seg)])
-    k = int(np.clip(round(s[-1] / max(spacing_px, 1e-6)), min_points, max_points))
-    at = np.linspace(0, s[-1], k, endpoint=False)
-    return np.column_stack([np.interp(at, s, line[:, 0]), np.interp(at, s, line[:, 1])])
+    return max(contours, key=len) + (r0 - 2, c0 - 2)
+
+
+class Outline:
+    """A cell's full outline with a few points to pull it by.
+
+    The outline itself is ``line``, traced on pixel edges. The points only sit on it: dragging one pulls the
+    outline smoothly between its two neighbours, and changing how many there are (``set_count``), adding one or
+    taking one away leaves the outline as it is. So an oval keeps its shape with 6 points as well as with 60."""
+
+    def __init__(self, labels: np.ndarray, cell: int, count: int | None = None, spacing_px: float = 8.0):
+        line = _contour(labels, cell)
+        if line is None:
+            raise ValueError(f"cell {cell} is empty")
+        self.moved = False  # has the outline changed since it was traced?
+        self._trace(line[:-1])
+        self.set_count(count or len(outline_points(labels, cell, spacing_px)))
+
+    def _trace(self, ring: np.ndarray):
+        """``ring``: the outline's points in order, not closed. ``_u`` is each one's place along it (0 to 1)."""
+        ring = np.asarray(ring, float)
+        s = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(np.vstack([ring, ring[:1]]), axis=0).T))])
+        self.line, self._u = ring, s[:-1] / max(s[-1], 1e-9)
+
+    def _on_line(self, at) -> np.ndarray:
+        return np.column_stack([np.interp(at, self._u, self.line[:, i], period=1.0) for i in (0, 1)])
+
+    def set_count(self, n: int) -> np.ndarray:
+        """``n`` points (at least 3), evenly spaced on the outline as it is now."""
+        self._trace(self.line)
+        self.at = np.arange(max(int(n), 3)) / max(int(n), 3)
+        self.points = self._on_line(self.at)
+        return self.points
+
+    def update(self, points) -> bool:
+        """The points as they are now in the viewer: dragged, one added or one removed. True if the outline moved."""
+        new, old = np.asarray(points, float), self.points
+        if len(new) == len(old):
+            if np.allclose(new, old, atol=1e-3):
+                return False
+            self.line, self._u = self.pulled(new)
+            self.points, self.moved = new.copy(), True
+            return True
+        if len(new) == len(old) + 1:
+            i = _odd_one(new, old)
+            if i is not None:  # its place: the nearest bit of outline between its neighbours
+                lo = self.at[i - 1] - (i == 0)
+                hi = self.at[i] if i < len(old) else self.at[0] + 1
+                places = np.linspace(lo, hi, 202)[1:-1]
+                place = places[np.argmin(((self._on_line(places) - new[i]) ** 2).sum(1))]
+                self.at, self.points = np.insert(self.at, i, place), new.copy()
+                return False
+        elif len(new) == len(old) - 1:
+            i = _odd_one(old, new)
+            if i is not None:
+                self.at, self.points = np.delete(self.at, i), new.copy()
+                return False
+        # something else (a new shape): the points are the outline
+        steps = np.vstack([new, new[:1]])
+        ring = [np.linspace(a, b, max(int(np.ceil(np.hypot(*(b - a)))), 1), endpoint=False)
+                for a, b in zip(steps[:-1], steps[1:])]
+        self._trace(np.vstack(ring))
+        self.moved = True
+        self.set_count(len(new))
+        return True
+
+    def pulled(self, points) -> tuple[np.ndarray, np.ndarray]:
+        """The outline (and places along it) with its points at ``points``. Nothing is kept: see ``update``."""
+        from scipy.interpolate import PchipInterpolator
+
+        shift = np.asarray(points, float) - self.points
+        knots = np.concatenate([self.at[-2:] - 1, self.at, self.at[:2] + 1])
+        by = PchipInterpolator(knots, np.vstack([shift[-2:], shift, shift[:2]]))  # smooth, never overshoots
+        # stretched parts need more points: about one per pixel
+        u, line = np.append(self._u, 1.0), np.vstack([self.line, self.line[:1]])
+        out = line + by(self.at[0] + (u - self.at[0]) % 1.0)
+        n = np.maximum(np.ceil(np.hypot(*np.diff(out, axis=0).T)).astype(int), 1)
+        fine = np.concatenate([np.linspace(u[i], u[i + 1], k, endpoint=False) for i, k in enumerate(n)])
+        return self._on_line(fine) + by(self.at[0] + (fine - self.at[0]) % 1.0), fine
+
+
+def _odd_one(more: np.ndarray, fewer: np.ndarray) -> int | None:
+    """Which row of ``more`` is not in ``fewer`` (the same rows but one), or None."""
+    same = np.isclose(more[:-1], fewer, atol=1e-3).all(1)
+    i = len(fewer) if same.all() else int(np.argmin(same))
+    return i if np.allclose(np.delete(more, i, axis=0), fewer, atol=1e-3) else None
 
 
 def split(labels: np.ndarray, cell: int, dapi, pixel_um: float, cfg: dict | None = None,
