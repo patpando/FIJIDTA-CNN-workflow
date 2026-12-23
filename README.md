@@ -202,7 +202,7 @@ saved with your name and the time. FIJIDTAcc's tables are never changed: the rev
 - **EBs**, one row each: the measured slice with FIJIDTAcc's outline (dotted square = its box), the
   slices it searched (the 9 µm `z_search_um`; the measured one framed, your mark's slice labelled), and
   the MIC channel (ch3) at the same spot with the outline and its ratio. Three separate reviews:
-  **Quality** G / B (keys G, B; moves on to the next EB), **MIC check** MIC / not MIC (keys M, N) and
+  **Quality** G / B (keys G, B; the frame moves to the EB below, never to the next page by itself; ✕ clears a call), **MIC check** MIC / not MIC (keys M, N) and
   **Selection** OK (key O) or **Fix…**. The Fix window shows twice FIJIDTAcc's box on any slice (slider), with
   its own black / white sliders (**Fit to the EB** sets them from the EB, not the bright MAC beside it) and a plot
   of the intensity at the centre on every slice. Outline the EB with a **Threshold** (FIJIDTAcc's rules; a click
@@ -219,13 +219,18 @@ saved with your name and the time. FIJIDTAcc's tables are never changed: the rev
   correct the MAC and MIC counts (the mouse wheel never changes them: type or use the arrows; a changed count is orange;
   0 MACs is flagged, since every cell has one, and left out of **All good**).
 - **✓ All good** (EBs: this page; cells: this image) confirms every automatic call not reviewed yet, in
-  one click: EB call + selection OK (+ the MIC check where it flagged one); unflagged cells kept with
+  one click (a second click while the next page opens does nothing): EB call + selection OK (+ the MIC check where it flagged one); unflagged cells kept with
   their outline OK. Flagged cells and saturated EBs are left for you; each change is logged as "All good".
 - **Cell tools**: **Split in 2** (midway between the cell's two MACs, through a MAC that is two touching
   ones, or across the middle; orange on cells flagged *large* or *2+ macronuclei*), **Merge** with a
   neighbour, **Grow** / **Shrink** 1 µm, **Drag points…** (points around the outline: drag them and the cell follows, then **Save outline**),
   **Redraw…** (polygon in the viewer, then **Save outline**) and
-  **Delete**. Saved and recounted at once, logged, cell numbers kept.
+  **Delete**. Saved and recounted at once, logged, cell numbers kept. After a split or merge, keep / exclude and
+  counts set by hand are cleared, since it is another cell. Outline changes not saved yet are asked about
+  (save, discard, cancel) before another button or image would drop them.
+- **Reviews stay with their EB and cell** when marks or cells are renumbered (`Review.follow_marks`,
+  `follow_cells`); a deleted mark's or cell's review is dropped and stays in the audit log. An EB marked twice says
+  **Duplicate of EB 1**, and calling it G asks first.
 - **The tabs follow each other**: click an EB and the Cells tab opens at its cell (**Its cell ▸**); click a
   cell and the EBs tab opens at its EBs (**Its EBs ▸**, dashed frames).
 - **Saved EB stacks**: measuring saves `images/<id>/eb_stacks/` (`ebmn/eb_stacks.py`): every EB's

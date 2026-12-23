@@ -74,7 +74,9 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
   `cells.csv` (counts as `macs`/`mics`), append-only `audit_log.csv` (reviewer, time, old -> new; "All good" =
   `accept_ebs`/`accept_cells`, edits = field `edit`); `results/reviewed_*.csv` are slim (`slim_results`/`slim_cells`); `make_sample` (random, even over
   group strata, capped per image, seeded); `export_labels` = `ebmn tune --labels` answer key. A fixed selection can move: `slice`/`center_x`/`center_y` in
-  `ebs.csv`, `moved_row` applies them, tables get `Final Slice`/`Final Center X/Y`. `selection_check` (tiny, far slice,
+  `ebs.csv`. Reviews are keyed by mark / cell number: `ws.save_results` and `ws.save_cells` call `follow_marks` /
+  `follow_cells` when numbers change (`relabel=False, follow=False` for edits that keep them). Unsaved outlines:
+  `widget.keep_outlines` before anything that replaces the Cells layer. `moved_row` applies the moved selection, tables get `Final Slice`/`Final Center X/Y`. `selection_check` (tiny, far slice,
   off the mark, smaller than the spot; look-only) + `ebmn review checks`; `counts` = per image / per group tallies. Pictures in
   `ebmn/review_pictures.py` (PIL), window in `ebmn/ui/review.py`. `cells.nuclei` counts MACs and MICs
   (MIC = brightest DoG spot on the MAC edge vs the MAC's texture) and flags EBs over a MAC (never excluded).

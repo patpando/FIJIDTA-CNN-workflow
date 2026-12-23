@@ -231,6 +231,9 @@ macronuclei (MACs) and micronuclei (MICs) are counted as well; an EB lying over 
    clicked around it; the plot below shows the EB's brightness on every slice. **Use this selection**: the EB
    is measured there (its own slice and centre); FIJIDTAcc's numbers stay beside yours. Tick *hide
    FIJIDTAcc's call* to judge blind.
+   **G** and **B** move the frame to the EB below but never open the next page; **✕** clears a call. An orange
+   **Duplicate of EB 1** means the same EB was marked twice: leave it B, or it counts twice (the app asks if you
+   press G). To undo a fixed selection: **Fix…**, then **Back to FIJIDTAcc's selection**.
    **✓ All good, next page**: every EB on the page is right as FIJIDTAcc called it (call, outline, and the
    MIC check where it flagged one); your own calls are kept, saturated EBs (S) are left for you, and each
    one is logged as "All good". **Saved stack…** opens that EB's saved stack (every slice and channel,
@@ -248,7 +251,8 @@ macronuclei (MACs) and micronuclei (MICs) are counted as well; an EB lying over 
    you have: **Drag points…** puts points all around it in the viewer; drag any point and the cell
    follows (press **I** and click the line to add a point, **X** and click a point to remove it, **D** to
    drag again), then **Save outline** (or **Cancel**). Each edit is saved at once and
-   logged; cell numbers stay the same, so your other reviews stay with their cells. (**Fix in viewer**
+   logged; cell numbers stay the same, so your other reviews stay with their cells. After a split or merge, set keep / exclude and the counts again.
+   If outline changes are not saved yet, the app asks before another button or image would drop them. (**Fix in viewer**
    still paints by hand.) **✓ All good, next image** keeps every unflagged cell with its outline OK;
    flagged cells are left for you (shown in orange: decide Keep or Exclude, then press it again). Cells are
    always whole: holes inside a cell are filled (also in cells saved before). Each cell shows its counts in
