@@ -402,7 +402,7 @@ largest, all on one intensity scale. Saved as `results/eb_gallery_groups.png`.
 
 ## Learn: how it works
 
-Twenty-one short animations, in reading order. The same ones are in the app: **Learn: how it works**
+Twenty-two short animations, in reading order. The same ones are in the app: **Learn: how it works**
 at the top of the panel, or the ⓘ next to each setting. They are drawn from formulas, synthetic
 images and the app's own code (PSF, Richardson-Lucy, the CNN) by `scripts/make_explainers.py`;
 captions live in `ebmn/ui/help.py` (`LEARN`).
@@ -449,7 +449,8 @@ captions live in `ebmn/ui/help.py` (`LEARN`).
 <td width="50%" valign="top"><img src="ebmn/ui/explainers/sample_size.gif" width="400" alt="Comparing strains: why many EBs"><br><b>20. Comparing strains: why many EBs.</b> Two strains whose EBs differ a little, as box-and-whisker plots. With few EBs neither the Mann-Whitney U test (EBs) nor the Wilcoxon signed-rank test (paired replicates), both two-sided, can tell them apart; with many EBs from several replicates they can. Then the same EBs as histograms, flat and in 3D.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/mic_check.gif" width="400" alt="Mitotic micronucleus check"><br><b>21. Mitotic micronucleus check.</b> Three DAPI spots outside the macronucleus look alike: one EB and a micronucleus dividing in two. α-pH3S10 lights up both halves, so they become bad selections and only the EB counts.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/eb_grouping.gif" width="400" alt="Which EBs belong together"><br><b>21. Which EBs belong together.</b> Every EB sits in a cell, on an image, in a set, on an imaging day. EBs that share these are alike, so they are not independent samples. In this made-up example some days made everything look bigger (strongly, on purpose), and counting every EB as independent finds a strain difference that is not there; the mixed model (day, image and cell as random effects) gets both strains right.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/mic_check.gif" width="400" alt="Mitotic micronucleus check"><br><b>22. Mitotic micronucleus check.</b> Three DAPI spots outside the macronucleus look alike: one EB and a micronucleus dividing in two. α-pH3S10 lights up both halves, so they become bad selections and only the EB counts.</td>
 </tr>
 </table>
 
