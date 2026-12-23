@@ -1891,8 +1891,18 @@ def circle_measurement():
     cm.make(OUT / "circle_measurement.gif")
 
 
+def eb_grouping():
+    """Made-up EBs sorted by strain, day, set, image and cell, and why that matters (scripts/eb_grouping_gif.py)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import eb_grouping_gif as eg
+
+    OUT.mkdir(parents=True, exist_ok=True)
+    eg.make(OUT / "eb_grouping.gif")
+
+
 if __name__ == "__main__":
     which = sys.argv[1:] or ["fluorescence", "magnification", "pixel_size", "numerical_aperture", "circularity", "filters", "pipeline", "cnn", "slices",
-                             "psf", "training", "unet", "threshold_3d", "dta", "zstack_3d", "watershed_3d", "sample_size", "mic_check", "dyes_antibodies", "widefield_confocal", "circle_measurement"]
+                             "psf", "training", "unet", "threshold_3d", "dta", "zstack_3d", "watershed_3d", "sample_size", "mic_check", "dyes_antibodies", "widefield_confocal", "circle_measurement",
+                             "eb_grouping"]
     for name in which:
         globals()[name]()

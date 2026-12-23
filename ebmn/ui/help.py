@@ -330,6 +330,11 @@ LEARN: list[tuple[str, str, str]] = [
      "With few EBs neither the Mann-Whitney U test (EBs) nor the Wilcoxon signed-rank test (paired replicates), both "
      "two-sided, can tell them apart; with many EBs from several replicates they can. Then the same EBs as "
      "histograms, flat and in 3D."),
+    ("Which EBs belong together", "eb_grouping.gif",
+     "Every EB sits in a cell, on an image, in a set, on an imaging day. EBs that share these are alike, so they are "
+     "not independent samples. In this made-up example some days made everything look bigger (strongly, on purpose), "
+     "and counting every EB as independent finds a strain difference that is not there; the mixed model (day, image "
+     "and cell as random effects) gets both strains right."),
     ("Mitotic micronucleus check", "mic_check.gif",
      "Three DAPI spots outside the macronucleus look alike: one EB and a micronucleus dividing in two. α-pH3S10 "
      "lights up both halves of the dividing micronucleus: inside FIJIDTAcc's outline they are many times brighter "
