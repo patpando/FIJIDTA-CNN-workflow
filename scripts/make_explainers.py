@@ -1882,8 +1882,17 @@ def _style3d_simple(ax):
     ax.tick_params(colors=FG, labelsize=7)
 
 
+def circle_measurement():
+    """One circle by hand, by threshold and by algorithm, at many pixel sizes (scripts/circle_measurement.py)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import circle_measurement as cm
+
+    OUT.mkdir(parents=True, exist_ok=True)
+    cm.make(OUT / "circle_measurement.gif")
+
+
 if __name__ == "__main__":
     which = sys.argv[1:] or ["fluorescence", "magnification", "pixel_size", "numerical_aperture", "circularity", "filters", "pipeline", "cnn", "slices",
-                             "psf", "training", "unet", "threshold_3d", "dta", "zstack_3d", "watershed_3d", "sample_size", "mic_check", "dyes_antibodies", "widefield_confocal"]
+                             "psf", "training", "unet", "threshold_3d", "dta", "zstack_3d", "watershed_3d", "sample_size", "mic_check", "dyes_antibodies", "widefield_confocal", "circle_measurement"]
     for name in which:
         globals()[name]()
