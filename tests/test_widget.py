@@ -1022,7 +1022,7 @@ def test_review_window_cells(widget, tmp_path, qtbot):
     rows = win.cell_area.widget().findChildren(CellRow)
     assert len(rows) == 3 and (widget.ws.image_dir(img) / "nuclei.csv").exists()
     assert rows[0].pic.pixmap().width() > 200 and rows[0].macs.value() == 1
-    # scrolling the list over a count box does not change it (only after a click into the box)
+    # scrolling the list over a count box never changes it
     from qtpy.QtCore import QPoint, QPointF
     from qtpy.QtGui import QWheelEvent
 
@@ -1031,6 +1031,8 @@ def test_review_window_cells(widget, tmp_path, qtbot):
                          Qt.NoButton, Qt.NoModifier, Qt.ScrollEnd, False)
         QApplication.sendEvent(w, ev)
 
+    wheel(rows[0].macs)
+    rows[0].macs.setFocus()  # also after a click into it (it keeps the focus)
     wheel(rows[0].macs)
     assert rows[0].macs.value() == 1 and Review(widget.ws).cell(widget.ws.image_id(img), int(rows[0].row["cell"])) == {}
     # a MAC count of 0: orange (changed from the automatic 1), warned, and left out of "All good"

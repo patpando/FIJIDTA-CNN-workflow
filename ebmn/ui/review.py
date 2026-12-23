@@ -138,18 +138,16 @@ def to_pixmap(img) -> QPixmap:
 
 
 class _NoStrayWheel:
-    """The mouse wheel changes the box only after a click into it: scrolling down the review list with the
-    pointer passing over a box must not change (and save) what is in it."""
+    """The mouse wheel never changes the box: scrolling down the review list with the pointer over a box must
+    not change (and save) what is in it, also right after a click into it (the box keeps the focus). Type a
+    number, or use the arrows."""
 
     def __init__(self):
         super().__init__()
         self.setFocusPolicy(Qt.StrongFocus)
 
     def wheelEvent(self, ev):
-        if self.hasFocus():
-            super().wheelEvent(ev)
-        else:
-            ev.ignore()  # the list scrolls instead
+        ev.ignore()  # the list scrolls instead
 
 
 class CountBox(_NoStrayWheel, QSpinBox):
