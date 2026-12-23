@@ -255,6 +255,100 @@ def test_dragged_outline_can_be_saved_after_paging(app):
     assert outline.POINTS_LAYER not in widget.viewer.layers and not widget.outlines_changed()
 
 
+@pytest.mark.parametrize("answer", ["save", "discard", "cancel"])
+@pytest.mark.parametrize("button", ["ok", "all good", "finished", "close review", "close app"])
+def test_outlines_on_screen_are_never_called_right_or_closed_unsaved(app, button, answer):
+    widget, win, a, _ = app
+    on_cells(win)
+    paint(widget)
+    asked = []
+    widget.ask_outlines = lambda: asked.append(1) or answer
+    if button == "ok":
+        row_of(win, 1).o_ok.click()
+    elif button == "all good":
+        win.all_good_cells()
+    elif button == "finished":
+        win.finished.setChecked(True)
+    elif button == "close review":
+        assert win.close() == (answer != "cancel")
+    else:
+        ev = QEvent(QEvent.Close)
+        assert widget._closing.eventFilter(None, ev) == (answer == "cancel")
+    saved = bool((widget.ws.load_cells(a)[0][0:10, 0:10] == 1).all())
+    r = Review(widget.ws)
+    assert asked == [1] and saved == (answer == "save") and widget.outlines_changed() == (answer == "cancel")
+    if button in ("ok", "all good"):
+        assert r.cell("a.tif", 1).get("outline", "") == {"save": "fixed", "discard": "ok", "cancel": ""}[answer]
+    if button == "finished":
+        assert win.finished.isChecked() == (answer != "cancel")
+    widget.ask_outlines = lambda: "discard"
+
+
+def test_ok_on_one_cell_after_saving_another(app):
+    widget, win, _, _ = app
+    on_cells(win)
+    paint(widget)
+    widget.ask_outlines = lambda: "save"
+    row_of(win, 3).o_ok.click()
+    r = Review(widget.ws)
+    assert (r.cell("a.tif", 1)["outline"], r.cell("a.tif", 3)["outline"]) == ("fixed", "ok") and row_of(win, 3).o_ok.isChecked()
+
+
+def test_the_window_shows_outlines_that_are_not_saved(app, qtbot):
+    widget, win, a, _ = app
+    on_cells(win)
+    qtbot.wait(700)
+    assert not win.unsaved.isVisible()
+    win.edit_cell(row_of(win, 3), "points")
+    lay = widget.viewer.layers[outline.POINTS_LAYER]
+    p = np.asarray(lay.data[0]).copy()
+    p[:, 0] += 6
+    lay.data = [p]
+    qtbot.waitUntil(win.unsaved.isVisible, timeout=3000)
+    win.tabs.setCurrentIndex(0)
+    assert win.unsaved.isVisible() and "a.tif" in win.unsaved_text.text()
+    before = widget.ws.load_cells(a)[0] == 3
+    win.unsaved_save.click()
+    assert not win.unsaved.isVisible() and outline.POINTS_LAYER not in widget.viewer.layers
+    assert ((widget.ws.load_cells(a)[0] == 3) != before).any()
+    assert Review(widget.ws).cell("a.tif", 3)["outline"] == "fixed"
+    paint(widget)
+    win.show_unsaved()
+    win.unsaved_drop.click()
+    assert not win.unsaved.isVisible() and not (widget.ws.load_cells(a)[0][0:10, 0:10] == 1).all()
+
+
+@pytest.mark.parametrize("how", ["points", "painted"])
+def test_a_failed_save_is_said_and_can_be_repeated(app, monkeypatch, how):
+    widget, win, a, _ = app
+    on_cells(win)
+    said = []
+    widget.outlines_failed = lambda e: said.append(str(e))
+    f = widget.ws.cells_path(a)
+    was = f.read_bytes()
+    if how == "points":
+        win.edit_cell(row_of(win, 3), "points")
+        lay = widget.viewer.layers[outline.POINTS_LAYER]
+        p = np.asarray(lay.data[0]).copy()
+        p[:, 0] += 6
+        lay.data = [p]
+        button = row_of(win, 3).use_drawn
+    else:
+        paint(widget)
+        button = row_of(win, 1).o_done
+    with monkeypatch.context() as m:
+        def locked(*_a):
+            raise PermissionError(13, "cells.tif is open in another program")
+
+        m.setattr("ebmn.workspace.os.replace", locked)
+        button.click()
+    assert len(said) == 1 and f.read_bytes() == was and not list(f.parent.glob("*.tmp"))
+    assert widget.outlines_changed() and win.unsaved.isVisible() and "NOT saved" in win.status.text()
+    assert not Review(widget.ws).cell("a.tif", 1).get("outline") and not Review(widget.ws).cell("a.tif", 3).get("outline")
+    win.unsaved_save.click()
+    assert f.read_bytes() != was and not widget.outlines_changed() and not win.unsaved.isVisible()
+
+
 # ---------------------------------------------------------------- counts, duplicates, moving around
 def test_good_ebs_of_a_cell_follow_the_review(app):
     _, win, *_ = app

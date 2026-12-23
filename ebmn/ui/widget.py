@@ -7,6 +7,7 @@ workspace folder with one subfolder per image; see :mod:`ebmn.workspace`.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import tempfile
@@ -22,7 +23,7 @@ from qtpy.QtWidgets import (
     QAbstractItemView, QLineEdit, QListWidget, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
-from qtpy.QtCore import QObject, Qt, QTimer, Signal
+from qtpy.QtCore import QEvent, QObject, Qt, QTimer, Signal
 
 from .. import io, overlay, stack
 from ..fiji_bridge import clean_exe
@@ -111,6 +112,21 @@ class InfoRow(QWidget):
             self.on_done(self.editor.value())
 
 
+class _BeforeClosing(QObject):
+    """Asks about outlines that are not saved before the napari window closes (closing drops them)."""
+
+    def __init__(self, panel, window):
+        super().__init__(panel)
+        self.panel = panel
+        window.installEventFilter(self)
+
+    def eventFilter(self, obj, ev):  # noqa: N802 - Qt name
+        if ev.type() == QEvent.Close and not self.panel.keep_outlines():
+            ev.ignore()
+            return True
+        return False
+
+
 class EBMNWidget(QWidget):
     def __init__(self, napari_viewer):
         super().__init__()
@@ -140,6 +156,9 @@ class EBMNWidget(QWidget):
         self.groups: Groups | None = None
         self.compare_window = None
         self.review_window = None
+        self._closing = None
+        with contextlib.suppress(Exception):  # no window (a viewer without one)
+            self._closing = _BeforeClosing(self, napari_viewer.window._qt_window)
         self._preview_dialog = None
         self._then = None           # run after the current job ends
 
@@ -1783,23 +1802,38 @@ class EBMNWidget(QWidget):
         return {QMessageBox.Save: "save", QMessageBox.Discard: "discard"}.get(r, "cancel")
 
     def keep_outlines(self) -> bool:
-        """Before anything that would drop unsaved outline changes: ask. False = cancelled, do nothing."""
+        """Before anything that would drop unsaved outline changes, or call them right: ask. False = cancelled,
+        or they could not be saved: do nothing."""
         if not self.outlines_changed():
             return True
         what = self.ask_outlines()
         if what == "cancel":
             return False
+        if what == "save":
+            self.save_cells()
+            return not self.outlines_changed()
+        self.drop_outlines()
+        return True
+
+    def drop_outlines(self):
+        """The outlines as they were last saved."""
         from . import outline
         from .review import DRAW_LAYER
 
-        if what == "save":
-            self.save_cells()
-        else:
-            outline.stop(self, undo=True)
-            if self._layer(DRAW_LAYER) is not None:
-                self.viewer.layers.remove(DRAW_LAYER)
+        outline.stop(self, undo=True)
+        if self._layer(DRAW_LAYER) is not None:
+            self.viewer.layers.remove(DRAW_LAYER)
+        if self._layer(CELLS) is not None and getattr(self, "_cells_base", None) is not None:
             self._layer(CELLS).data = self._cells_base.copy()
-        return True
+
+    def outlines_failed(self, error: Exception):
+        """Saving outlines did not work: say so in front of everything. They stay on the Cells layer."""
+        from qtpy.QtWidgets import QMessageBox
+
+        QMessageBox.critical(self.review_window or self, "Outlines NOT saved",
+                             f"The cell outlines of {self.path.name if self.path else 'this image'} could not be "
+                             f"saved:\n{error}\n\nThey are still on screen. Close any other program that has cells.tif or "
+                             "cells.csv open (Fiji, Excel), then save again.")
 
     def cells_now_saved(self, labels):
         """The Cells layer shows ``labels`` as they are on disk: nothing unsaved."""
@@ -1859,8 +1893,11 @@ class EBMNWidget(QWidget):
         fresh = before is None or getattr(self, "_cells_new", True)
         # saved cells keep their numbers, so their reviews stay theirs; cells found again get 1..n and the
         # reviews go with them
-        table = self.ws.save_cells(self.path, labels, px, self.marks(), dapi, self._cells_cfg(), relabel=fresh,
-                                   follow=fresh)
+        try:
+            table = self.ws.save_cells(self.path, labels, px, self.marks(), dapi, self._cells_cfg(), relabel=fresh,
+                                       follow=fresh)
+        except OSError as e:  # a full disk, or the file is open in another program
+            return self.outlines_failed(e)
         saved, _ = self.ws.load_cells(self.path)
         if before is not None and not fresh:
             from ..review import Review

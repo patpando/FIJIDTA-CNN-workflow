@@ -43,6 +43,7 @@ more data folders (``add_data_dir``); their ids start with that folder's name
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import zipfile
 from datetime import datetime
@@ -303,16 +304,23 @@ class Workspace:
         if relabel:
             labels = relabel_sequential(labels)[0]  # cells 1..n, no gaps
         labels = cells_mod.fill_holes(labels)  # cells are whole: no holes inside
-        if (self.root / "review").exists() and (d / "cells.tif").exists():
+        # written beside the old file and then swapped: a save that fails leaves the old outlines whole
+        tmp = d / "cells.tif.tmp"
+        try:
+            tifffile.imwrite(tmp, labels.astype("uint16" if labels.max() < 65536 else "uint32"),
+                             imagej=True, resolution=(1 / pixel_um, 1 / pixel_um), metadata={"unit": "micron"},
+                             compression="zlib")
+            before = tifffile.imread(d / "cells.tif") if (d / "cells.tif").exists() else None
+            os.replace(tmp, d / "cells.tif")
+        finally:
+            tmp.unlink(missing_ok=True)
+        if (self.root / "review").exists() and before is not None:
             from .review import Review, follow_mic_points
 
-            iid, before = self.image_id(image_path), tifffile.imread(d / "cells.tif")
+            iid = self.image_id(image_path)
             follow_mic_points(self, iid, before, labels)
             if follow:  # renumbered or found again: reviews stay with their cells
                 Review(self).follow_cells(iid, before, labels)
-        tifffile.imwrite(d / "cells.tif", labels.astype("uint16" if labels.max() < 65536 else "uint32"),
-                         imagej=True, resolution=(1 / pixel_um, 1 / pixel_um), metadata={"unit": "micron"},
-                         compression="zlib")
         if marks is None:
             marks = self.load_marks(image_path)
         results = self.load_results(image_path)

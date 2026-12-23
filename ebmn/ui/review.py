@@ -1531,6 +1531,14 @@ class CellRow(QFrame):
             auto = self.row.get(field)
             if pd.notna(auto) and int(value) == int(float(auto)) and cur == "":
                 return  # unchanged from the automatic count
+        if field == "outline" and value == "ok":  # OK is for the outline on screen
+            if not self.win.outlines_kept(iid):
+                return self.refresh()
+            row = next((r for r in self.win.cell_rows if r.key == (iid, cell)), None)
+            if row is not self:  # outlines were saved just now, so the rows are new ones
+                if row is not None and self.win.review.cell(iid, cell).get("outline", "") != "fixed":
+                    row.set(field, value)
+                return
         self.win.review.set_cell(iid, cell, field, value)
         self.refresh()
         self.win.rows_changed()
@@ -1687,6 +1695,27 @@ class ReviewWindow(QWidget):
         self.status = QLabel()
         self.status.setWordWrap(True)
         lay.addWidget(self.status)
+        # outlines changed in the viewer and not saved: always in sight, whatever tab, page or row is shown
+        self.unsaved = QFrame()
+        self.unsaved.setStyleSheet("QFrame { background-color: #f0a030; } QLabel { color: black; font-weight: bold; }")
+        r = QHBoxLayout(self.unsaved)
+        r.setContentsMargins(8, 4, 8, 4)
+        self.unsaved_text = QLabel()
+        self.unsaved_text.setWordWrap(True)
+        r.addWidget(self.unsaved_text, 1)
+        self.unsaved_save = QPushButton("Save outlines")
+        self.unsaved_save.clicked.connect(lambda _c=False: self.save_unsaved())
+        r.addWidget(self.unsaved_save)
+        self.unsaved_drop = QPushButton("Undo changes")
+        self.unsaved_drop.setToolTip("Put every outline of this image back as it was last saved.")
+        self.unsaved_drop.clicked.connect(lambda _c=False: self.drop_unsaved())
+        r.addWidget(self.unsaved_drop)
+        self.unsaved.hide()
+        lay.addWidget(self.unsaved)
+        self._watch = QTimer(self)
+        self._watch.setInterval(500)
+        self._watch.timeout.connect(self.show_unsaved)
+        self._watch.start()
         self.channel_box = QGroupBox("Channels shown (tick) and their colours")
         self.channel_row = QGridLayout(self.channel_box)  # 3 channels a line: 6 channels fit a laptop screen
         self.channel_row.setContentsMargins(6, 2, 6, 2)
@@ -1794,6 +1823,42 @@ class ReviewWindow(QWidget):
         super().resizeEvent(ev)
         _fit_rows(self.rows, self.eb_area)
         _fit_rows(self.cell_rows, self.cell_area)
+
+    def closeEvent(self, ev):  # noqa: N802 - Qt name
+        if not self.main.keep_outlines():
+            return ev.ignore()
+        super().closeEvent(ev)
+
+    # -------------------------------------------------------------- outlines not saved yet
+    def show_unsaved(self):
+        """The orange bar: shown as long as the viewer has outline changes that are not on disk."""
+        if not self.isVisible():
+            return
+        on = self.main.outlines_changed()
+        if on:
+            self.unsaved_text.setText(f"Cell outlines changed on {self.main.path.name} and NOT saved yet.")
+        self.unsaved.setVisible(on)
+
+    def save_unsaved(self):
+        name = self.main.path.name
+        self.main.save_cells()
+        self.show_unsaved()
+        if not self.main.outlines_changed():
+            self.status.setText(f"Outlines of {name} saved and recounted.")
+
+    def drop_unsaved(self):
+        self.main.drop_outlines()
+        self._outline_buttons()
+        self.show_unsaved()
+        self.status.setText("Outlines put back as they were last saved.")
+
+    def outlines_kept(self, iid: str) -> bool:
+        """Before outlines of image ``iid`` are called right: changes on screen are saved (or dropped) first."""
+        main = self.main
+        if main.path is None or main.ws.image_id(main.path) != iid or main.keep_outlines():
+            return True
+        self.status.setText("Still on the outlines that are not saved.")
+        return False
 
     def _fit_screen(self):
         """1320 x 900, or less on a smaller screen (a 1536 x 864 laptop): the whole window stays on it."""
@@ -2663,6 +2728,8 @@ class ReviewWindow(QWidget):
         if not images:
             return
         iid = images[self.cell_page]
+        if not self.outlines_kept(iid):
+            return
         n, left = self.review.accept_cells(self.cells[self.cells["image_id"].astype(str) == iid])
         for r in self.cell_rows:
             r.refresh()
@@ -2685,12 +2752,20 @@ class ReviewWindow(QWidget):
         _pause(self.good_cells_btn)
         self.status.setText(msg + " " + self.quick_status())
 
+    def _tick_finished(self, on: bool):
+        self.finished.blockSignals(True)
+        self.finished.setChecked(on)
+        self.finished.blockSignals(False)
+
     def set_finished(self, on: bool):
         """The image on this page is (not) ready for the cell model's training set; logged like every review."""
         images = list(dict.fromkeys(self.cells["image_id"].astype(str))) if len(self.cells) else []
         if not images:
             return
         iid = images[self.cell_page]
+        if on and not self.outlines_kept(iid):
+            return self._tick_finished(False)
+        self._tick_finished(on)  # saving outlines just now drew the page again
         r = masks.mark_done(self.main.ws, iid, on, self.review.reviewer)
         self.review.log(iid, "image", "", "cell outlines finished", "" if on else "yes", "yes" if on else "")
         t = masks.images(self.main.ws)
@@ -2751,7 +2826,14 @@ class ReviewWindow(QWidget):
                 marks = stack.read_marks(d.path)
             except Exception:  # noqa: BLE001
                 marks = None
-        self.main.ws.save_cells(d.path, out, d.pixel_um, marks, d.projection, cfg, relabel=False, follow=False)
+        try:
+            self.main.ws.save_cells(d.path, out, d.pixel_um, marks, d.projection, cfg, relabel=False, follow=False)
+        except OSError as e:
+            if self._in_viewer(d) and self.main._layer("Cells") is not None:
+                self.main._layer("Cells").data = out.astype(np.int32)  # the new outline stays, to save again
+            self.show_unsaved()
+            self.status.setText(f"Cell {cell}: NOT saved ({e}).")
+            return self.main.outlines_failed(e)
         verb = {"grow": "grown", "shrink": "shrunk", "merge": "merged", "delete": "deleted", "split": "split",
                 "polygon": "redrawn"}[what]
         self.review.cell_edited(iid, cell, verb, other=other, new=new)
@@ -3022,9 +3104,13 @@ class ReviewWindow(QWidget):
         iid, cell = row.key
         self._quiet = True
         try:
-            main.save_cells()  # cell numbers kept; every cell painted on is logged
+            saved = main.save_cells()  # cell numbers kept; every cell painted on is logged
         finally:
             self._quiet = False
+        if saved is None:  # it said why
+            row.refresh()
+            self.show_unsaved()
+            return self.status.setText("Outlines NOT saved.")
         d.cells_changed()
         if (d.cells()[0] == cell).any():
             self.review.set_cell(iid, cell, "outline", "fixed")
