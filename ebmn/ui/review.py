@@ -28,7 +28,7 @@ from qtpy.QtWidgets import (
 )
 
 from .. import masks, stack
-from ..review import MIC, QUALITY, Review, make_sample
+from ..review import EDGE_FLAG, MIC, QUALITY, Review, make_sample
 from ..review_pictures import (
     CELL_KEY, CELL_KEYS, EB_KEY, EB_KEYS, LINE_SHAPES, POINT_SHAPES, STYLE, SYMBOL, key, style_of,
 )
@@ -921,6 +921,410 @@ def _settings_box_um(cfg: dict | None) -> float:
     return float(_settings(cfg)["box_um"])
 
 
+class _ClickPic(QLabel):
+    """A picture that reports clicks in picture pixels. With ``owner`` (a :class:`CellSlicesDialog`) it also
+    reports the pointer (intensity read-out), left drags (line profile), right drags (pan) and the wheel (zoom):
+    all of them only change the view."""
+
+    def __init__(self, on_click, owner=None):
+        super().__init__()
+        self.on_click, self.owner = on_click, owner
+        self.setCursor(Qt.CrossCursor)
+        self.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        self.setMouseTracking(owner is not None)
+
+    @staticmethod
+    def _xy(ev):
+        p = ev.position() if hasattr(ev, "position") else ev.pos()
+        return float(p.x()), float(p.y())
+
+    def mousePressEvent(self, ev):
+        x, y = self._xy(ev)
+        if self.owner is not None and self.owner.press(x, y, ev.button() == Qt.LeftButton):
+            return
+        if ev.button() == Qt.LeftButton:
+            self.on_click(x, y)
+
+    def mouseMoveEvent(self, ev):
+        if self.owner is not None:
+            self.owner.move(*self._xy(ev))
+
+    def mouseReleaseEvent(self, ev):
+        if self.owner is not None:
+            self.owner.release(*self._xy(ev))
+
+    def wheelEvent(self, ev):
+        if self.owner is None:
+            return super().wheelEvent(ev)
+        x, y = self._xy(ev)
+        self.owner.zoom_at(x, y, ev.angleDelta().y())
+        ev.accept()
+
+    def leaveEvent(self, ev):
+        if self.owner is not None:
+            self.owner.readout.setText(self.owner.READOUT_HINT)
+        super().leaveEvent(ev)
+
+
+class CellSlicesDialog(QDialog):
+    """Look at one cell's signal slice by slice and mark its MICs where they show. DAPI and a second channel
+    (the MIC-check channel by default; any channel can be picked) side by side, each with its own black and white
+    levels; the wheel zooms at the pointer, a right drag pans, the pointer reads the intensity of both channels, and
+    in *Look* mode a drag draws a line profile. None of that changes a review: only a click in *Mark MICs* mode
+    changes the marks, and only **Save** stores them.
+    The automatic MIC search looks at the max projection, where a MIC above or below the bright MAC is hidden; here
+    each slice is shown on its own. A click marks a MIC (or a mitotic one), a click on a mark takes it away. Save
+    sets the cell's MIC and mitotic counts to what is marked (logged as reviews)."""
+
+    SIZE = 360
+    READOUT_HINT = "Point at the picture to read the intensity · wheel: zoom · right drag: move"
+
+    def __init__(self, win, cellrow: CellRow):
+        super().__init__(win)
+        from qtpy.QtWidgets import QButtonGroup, QRadioButton, QSlider
+
+        from ..review import mic_points
+        from ..review_pictures import cell_box
+
+        self.win, self.cellrow = win, cellrow
+        self.iid, self.cell = cellrow.key
+        d = self.data = win.image_data(self.iid)
+        self.labels, nuc, _ = d.cells()
+        self.mac = d.mac(win.main._cells_cfg())
+        self.box = cell_box(self.labels, self.cell, d.pixel_um)
+        self.view = list(self.box)
+        self.line = None
+        self._drag = None
+        self.nz = int(d.dapi.shape[0])
+        self.check = d.check_channel
+        others = [c for c in range(1, d.n_channels + 1) if c != d.dapi_channel]
+        self.second = self.check or (others[0] if others else None)
+        scr = win.screen() or QApplication.primaryScreen()
+        g = scr.availableGeometry() if scr is not None else None
+        if g is not None:  # two pictures side by side, the controls below: as big as the screen allows
+            self.SIZE = int(max(300, min(560, (g.width() - 120) // 2, g.height() - 470)))
+
+        def brightest(x, y) -> int:
+            xi, yi = int(x), int(y)
+            return int(np.argmax([float(d.dapi[z][yi, xi]) for z in range(self.nz)])) + 1
+
+        # MIC-like spots on an EB mark (not counted automatically): the reviewer says EB or MIC
+        self.candidates = pd.DataFrame(columns=["x", "y", "slice", "kind"])
+        if nuc is not None and len(nuc):
+            c = nuc[(nuc["kind"] == "MIC") & ~nuc["counted"].astype(bool) & (nuc["cell"] == self.cell)
+                    & nuc["note"].astype(str).str.contains("EB mark")]
+            self.candidates = pd.DataFrame([{"x": float(p.x), "y": float(p.y), "slice": brightest(p.x, p.y),
+                                             "kind": "EB or MIC?"} for p in c.itertuples()],
+                                           columns=["x", "y", "slice", "kind"])
+        saved = mic_points(win.main.ws, self.iid, self.cell)
+        if len(saved):
+            self.points = saved[["x", "y", "slice", "kind"]].copy()
+            self.source = "your marks"
+        else:  # start from the automatic MICs, each on the slice where it is brightest
+            rows = []
+            if nuc is not None and len(nuc):
+                n = nuc[(nuc["kind"] == "MIC") & nuc["counted"].astype(bool) & (nuc["cell"] == self.cell)]
+                for p in n.itertuples():
+                    rows.append({"x": float(p.x), "y": float(p.y), "slice": brightest(p.x, p.y),
+                                 "kind": "mitotic" if "away" in str(p.where) or "EB mark" in str(p.where) else "MIC"})
+            self.points = pd.DataFrame(rows, columns=["x", "y", "slice", "kind"])
+            self.source = "found automatically"
+        self.z = self._brightest_slice()
+        self.setWindowTitle(f"Cell {self.cell}: look at the signal and find the MICs, slice by slice")
+        lay = QVBoxLayout(self)
+        pics = QHBoxLayout()
+        self.pic = _ClickPic(self.click, self)
+        self.pic.setFixedSize(self.SIZE, self.SIZE)
+        pics.addWidget(self.pic)
+        self.pic_check = _ClickPic(self.click, self) if self.second else None
+        if self.pic_check is not None:
+            self.pic_check.setFixedSize(self.SIZE, self.SIZE)
+            pics.addWidget(self.pic_check)
+        lay.addLayout(pics)
+        self.readout = QLabel(self.READOUT_HINT)
+        self.readout.setStyleSheet("QLabel { font-family: monospace; }")
+        lay.addWidget(self.readout)
+        self.profile = QLabel()
+        self.profile.setVisible(False)
+        lay.addWidget(self.profile)
+        form = QFormLayout()
+        self.zs = QSlider(Qt.Horizontal)
+        self.zs.setRange(1, self.nz)
+        self.zs.setValue(self.z)
+        self.zs.valueChanged.connect(self.set_slice)
+        form.addRow("Slice", self.zs)
+
+        def levels(name):
+            row = QHBoxLayout()
+            sl = []
+            for text, v in (("black", 0), ("white", 1000)):
+                q = QSlider(Qt.Horizontal)
+                q.setRange(0, 1000)
+                q.setValue(v)
+                q.valueChanged.connect(self.redraw)
+                row.addWidget(QLabel(text))
+                row.addWidget(q, 1)
+                sl.append(q)
+            form.addRow(name, row)
+            return sl
+
+        self.black, self.white = levels("DAPI")
+        if self.second:
+            crow = QHBoxLayout()
+            self.chan = QComboBox()
+            for c in others:
+                self.chan.addItem(win.channel_label(c), c)
+            self.chan.setCurrentIndex(others.index(self.second))
+            self.chan.currentIndexChanged.connect(self.set_second)
+            crow.addWidget(self.chan)
+            crow.addStretch(1)
+            form.addRow("Right picture", crow)
+            self.black2, self.white2 = levels("Its levels")
+        vrow = QHBoxLayout()
+        auto = QPushButton("Auto levels")
+        auto.setToolTip("Black and white back to the darkest and brightest pixel of the cell on this slice.")
+        auto.clicked.connect(self.auto_levels)
+        vrow.addWidget(auto)
+        reset = QPushButton("Whole cell")
+        reset.setToolTip("Zoom back out to the whole cell.")
+        reset.clicked.connect(self.reset_view)
+        vrow.addWidget(reset)
+        vrow.addStretch(1)
+        form.addRow("View", vrow)
+        trow = QHBoxLayout()
+        self.mode_group = QButtonGroup(self)
+        self.kind_btns = {}
+        for k, text in (("MIC", "Mark MIC"), ("mitotic", "Mark mitotic MIC (ch3)"), ("look", "Look only: line profile")):
+            b = QRadioButton(text)
+            self.mode_group.addButton(b)
+            self.kind_btns[k] = b
+            trow.addWidget(b)
+        self.kind_btns["look"].setToolTip("A drag draws a line; the intensity along it is plotted for both pictures. "
+                                          "Nothing is marked in this mode.")
+        self.kind_btns["MIC"].setChecked(True)
+        trow.addStretch(1)
+        form.addRow("A click", trow)
+        lay.addLayout(form)
+        self.info = QLabel()
+        self.info.setWordWrap(True)
+        self.info.setTextFormat(Qt.RichText)
+        lay.addWidget(self.info)
+        brow = QHBoxLayout()
+        clear = QPushButton("Clear marks")
+        clear.clicked.connect(self.clear)
+        brow.addWidget(clear)
+        brow.addStretch(1)
+        self.save_btn = QPushButton("Save")
+        self.save_btn.setStyleSheet(f"QPushButton {{ background-color: {ACCENT}; color: black; font-weight: bold; }}")
+        self.save_btn.clicked.connect(self.save)
+        brow.addWidget(self.save_btn)
+        cancel = QPushButton("Cancel")
+        cancel.clicked.connect(self.reject)
+        brow.addWidget(cancel)
+        lay.addLayout(brow)
+        self.redraw()
+
+    def _cut(self, img):
+        from ..review_pictures import _cut
+
+        return _cut(np.asarray(img, np.float32), self.box)
+
+    def _brightest_slice(self) -> int:
+        """The slice where the cell's DAPI is brightest (its MAC in focus)."""
+        m = self._cut(self.labels) == self.cell
+        if not m.any():
+            return max(1, self.nz // 2)
+        return int(np.argmax([float(self._cut(self.data.dapi[z])[m].mean()) for z in range(self.nz)])) + 1
+
+    # ------------------------------------------------------------------ view only (never changes a review)
+    def _image_xy(self, px: float, py: float) -> tuple[float, float]:
+        x0, y0, side = self.view
+        s = self.SIZE / side
+        return x0 + px / s, y0 + py / s
+
+    def _plane(self, c: int) -> np.ndarray:
+        return np.asarray(self.data.stack(c)[self.z - 1], np.float32)
+
+    def _levels(self, plane, black, white) -> tuple[float, float]:
+        """Black and white from the sliders, as fractions of the cell's darkest to brightest pixel."""
+        crop = self._cut(plane)
+        lo, top = float(crop.min()), float(crop.max())
+        span = max(top - lo, 1.0)
+        b, w = lo + span * black.value() / 1000, lo + span * white.value() / 1000
+        return b, max(w, b + 1)
+
+    def set_second(self, *_):
+        self.second = int(self.chan.currentData())
+        self.redraw()
+
+    def auto_levels(self):
+        for q in (self.black, getattr(self, "black2", None)):
+            if q is not None:
+                q.setValue(0)
+        for q in (self.white, getattr(self, "white2", None)):
+            if q is not None:
+                q.setValue(1000)
+
+    def reset_view(self):
+        self.view = list(self.box)
+        self.redraw()
+
+    def zoom_at(self, px: float, py: float, delta: int):
+        """Zoom in (wheel up) or out around the pointer; from 12 px across to twice the cell's box."""
+        if not delta:
+            return
+        ix, iy = self._image_xy(px, py)
+        H, W = self.labels.shape
+        side = self.view[2] * (0.8 if delta > 0 else 1.25)
+        side = round(min(max(side, 12), min(max(H, W), 2 * self.box[2])))
+        self.view = [round(ix - px / self.SIZE * side), round(iy - py / self.SIZE * side), side]
+        self.redraw()
+
+    def press(self, px: float, py: float, left: bool) -> bool:
+        """Start a pan (right button) or a line profile (left button in Look mode). True = handled here."""
+        if not left:
+            self._drag = ("pan", px, py, list(self.view))
+            return True
+        if self.kind_btns["look"].isChecked():
+            x, y = self._image_xy(px, py)
+            self._drag = ("line", x, y)
+            self.line = (x, y, x, y)
+            return True
+        return False
+
+    def move(self, px: float, py: float):
+        x, y = self._image_xy(px, py)
+        if self._drag and self._drag[0] == "pan":
+            _, sx, sy, v = self._drag
+            s = self.SIZE / v[2]
+            self.view = [round(v[0] - (px - sx) / s), round(v[1] - (py - sy) / s), v[2]]
+            self.redraw()
+        elif self._drag and self._drag[0] == "line":
+            self.line = (self._drag[1], self._drag[2], x, y)
+            self.redraw()
+        self.read_at(x, y)
+
+    def release(self, px: float, py: float):
+        self._drag = None
+
+    def read_at(self, x: float, y: float):
+        """The intensity of both channels at image pixel (x, y) on the slice shown."""
+        H, W = self.labels.shape
+        xi, yi = int(np.floor(x)), int(np.floor(y))
+        if not (0 <= xi < W and 0 <= yi < H):
+            self.readout.setText(self.READOUT_HINT)
+            return
+        d = self.data
+        parts = [f"x {xi}  y {yi}  z {self.z}", f"DAPI {float(d.dapi[self.z - 1][yi, xi]):.0f}"]
+        if self.second:
+            parts.append(f"{self.win.channel_label(self.second)} {float(self.data.stack(self.second)[self.z - 1][yi, xi]):.0f}")
+        lab = int(self.labels[yi, xi])
+        parts.append(f"cell {lab}" if lab else "outside the cells")
+        self.readout.setText(" · ".join(parts))
+
+    def set_slice(self, z: int):
+        self.z = int(z)
+        self.redraw()
+
+    def redraw(self, *_):
+        from ..review_pictures import cell_slice, profile_plot, sample_line
+
+        d = self.data
+        plane = self._plane(d.dapi_channel)
+        lo, hi = self._levels(plane, self.black, self.white)
+        st = self.win.style()
+        shown = self._shown()
+        view = tuple(self.view)
+        self.pic.setPixmap(to_pixmap(cell_slice(plane, self.labels, self.cell, view, lo, hi, self.SIZE,
+                                                d.pixel_um, self.z, self.mac, shown,
+                                                self.win.color(d.dapi_channel), "DAPI", st, self.line)))
+        curves = []
+        if self.line is not None:
+            u, v = sample_line(plane, self.line, d.pixel_um)
+            curves.append(("DAPI", u, v, self.win.color(d.dapi_channel)))
+        if self.pic_check is not None:
+            cp = self._plane(self.second)
+            clo, chi = self._levels(cp, self.black2, self.white2)
+            self.pic_check.setPixmap(to_pixmap(cell_slice(cp, self.labels, self.cell, view, clo, chi,
+                                                          self.SIZE, d.pixel_um, self.z, self.mac, shown,
+                                                          self.win.color(self.second),
+                                                          self.win.channel_label(self.second), st, self.line)))
+            if self.line is not None:
+                u, v = sample_line(cp, self.line, d.pixel_um)
+                curves.append((self.win.channel_label(self.second), u, v, self.win.color(self.second)))
+        has_line = self.line is not None and self.line[:2] != self.line[2:]
+        if has_line:
+            self.profile.setPixmap(to_pixmap(profile_plot(curves, width=self.SIZE * (2 if self.pic_check else 1))))
+        self.profile.setVisible(has_line)
+        n = len(self.points)
+        n_mit = int((self.points["kind"].astype(str) == "mitotic").sum()) if n else 0
+        here = int((self.points["slice"].astype(int) == self.z).sum()) if n else 0
+        auto = self.cellrow.row.get("micronuclei")
+        auto = int(float(auto)) if auto is not None and pd.notna(auto) else 0
+        self.info.setText(
+            f"<b>{n} MIC{'s' if n != 1 else ''} marked</b> ({n_mit} mitotic; {here} on this slice) · start: {self.source}"
+            f" · found automatically: {auto}"
+            + (f"<br><b style='color:{WARN}'>No MIC yet:</b> move through the slices; a MIC often sits just above or "
+               "below the MAC, where the max projection hides it." if n == 0 else "")
+            + (f"<br><b style='color:{WARN}'>EB or MIC?</b> {len(self._open())} spot(s) on an EB mark look like a MIC "
+               "(blue, dashed). Click one to count it as a MIC. The EB's own call stays yours, on the EBs tab "
+               "(<b>Its EBs</b>)." if len(self._open()) else ""))
+        self.save_btn.setText(f"Save: {n} MIC{'s' if n != 1 else ''}")
+
+    def _open(self) -> pd.DataFrame:
+        """"EB or MIC?" spots not yet counted as a MIC."""
+        c = self.candidates
+        if not len(c) or not len(self.points):
+            return c
+        r = max(1.0, 0.8 / self.data.pixel_um)
+        taken = [bool((np.hypot(self.points["x"].astype(float) - p.x, self.points["y"].astype(float) - p.y) <= r).any())
+                 for p in c.itertuples()]
+        return c[~np.array(taken)]
+
+    def _shown(self) -> pd.DataFrame:
+        o = self._open()
+        return pd.concat([self.points, o], ignore_index=True) if len(o) else self.points
+
+    def click(self, px: float, py: float):
+        if self.kind_btns["look"].isChecked():
+            return  # looking only: nothing is marked
+        x, y = self._image_xy(px, py)
+        r = max(1.0, 0.8 / self.data.pixel_um)
+        o = self._open()
+        if len(o):
+            dist = np.hypot(o["x"].astype(float) - x, o["y"].astype(float) - y)
+            if (dist <= r).any():  # "EB or MIC?" -> the reviewer says MIC: counted, on its own slice
+                p = o[dist <= r].iloc[0]
+                kind = "mitotic" if self.kind_btns["mitotic"].isChecked() else "MIC"
+                new = pd.DataFrame([{"x": p["x"], "y": p["y"], "slice": int(p["slice"]), "kind": kind}])
+                self.points = pd.concat([self.points, new], ignore_index=True) if len(self.points) else new
+                self.redraw()
+                return
+        if len(self.points):
+            dist = np.hypot(self.points["x"].astype(float) - x, self.points["y"].astype(float) - y)
+            near = (dist <= r) & (self.points["slice"].astype(int) == self.z)
+            if near.any():  # a click on a mark takes it away
+                self.points = self.points[~near].reset_index(drop=True)
+                self.redraw()
+                return
+        kind = "mitotic" if self.kind_btns["mitotic"].isChecked() else "MIC"
+        new = pd.DataFrame([{"x": round(x, 1), "y": round(y, 1), "slice": self.z, "kind": kind}])
+        self.points = pd.concat([self.points, new], ignore_index=True) if len(self.points) else new
+        self.redraw()
+
+    def clear(self):
+        self.points = self.points.iloc[0:0]
+        self.redraw()
+
+    def save(self):
+        from ..review import save_mic_points
+
+        save_mic_points(self.win.review, self.iid, self.cell, self.points)
+        self.cellrow.refresh()
+        self.win.rows_changed()
+        self.accept()
+
+
 class CellRow(QFrame):
     def __init__(self, win, row: pd.Series):
         super().__init__()
@@ -1029,6 +1433,12 @@ class CellRow(QFrame):
             r.addWidget(QLabel(lab))
             r.addWidget(sp)
         side.addLayout(r)
+        self.slices_btn = QPushButton("Find MICs slice by slice…")
+        self.slices_btn.setToolTip("Step through this cell's z slices in DAPI and channel 3 and click each MIC where "
+                                   "it shows (one hidden above or below the MAC in the max projection too). The MIC "
+                                   "and mitotic counts follow what you mark.")
+        self.slices_btn.clicked.connect(lambda _c=False: self.win.find_mics(self))
+        side.addWidget(self.slices_btn)
         self.note = QLineEdit()
         self.note.setPlaceholderText("note (optional)")
         self.note.editingFinished.connect(lambda: self.set("note", self.note.text()))
@@ -1087,6 +1497,13 @@ class CellRow(QFrame):
         n_eb = int(r.get("ebs_marked", 0) or 0)
         good = r.get("ebs_good")
         big = "font-size:15px; font-weight:bold"
+        n_ask = 0
+        with contextlib.suppress(Exception):  # MIC-like spots on an EB mark: the reviewer says EB or MIC
+            nuc = self.win.image_data(iid).cells()[1]
+            if nuc is not None and len(nuc):
+                n_ask = int(((nuc["kind"] == "MIC") & ~nuc["counted"].astype(bool) & (nuc["cell"] == cell)
+                             & nuc["note"].astype(str).str.contains("EB mark")).sum())
+        self.n_ask = n_ask
 
         def count(label, field, color=""):
             """A count; orange, with the automatic one beside it, when the reviewer changed it."""
@@ -1102,7 +1519,13 @@ class CellRow(QFrame):
             + " &nbsp;·&nbsp; " + count("MIC", "micronuclei")
             + " &nbsp;·&nbsp; " + count("mitotic", "mitotic_mics", "#e05050")
             + (f"<br><b style='color:{WARN}'>⚑ No MAC: every cell needs one.</b> Fix the outline, or set MACs to "
-               "the number you see." if final["macronuclei"] == 0 else ""))
+               "the number you see." if final["macronuclei"] == 0 else "")
+            + (f"<br><b style='color:{WARN}'>⚑ No MIC: every cell has one.</b> It may be on another slice: "
+               "<b>Find MICs slice by slice…</b>" if final["micronuclei"] == 0 else "")
+            + (f"<br><b style='color:{WARN}'>⚑ EB or MIC?</b> {n_ask} MIC-like spot{'s' if n_ask > 1 else ''} on an EB "
+               "mark, not counted as a MIC: look in <b>Find MICs slice by slice…</b>" if n_ask else ""))
+        self.slices_btn.setStyleSheet("QPushButton { background-color: #f0a030; color: black; font-weight: bold; }"
+                                      if final["micronuclei"] == 0 or n_ask else "")
         self.note.setText(str(st.get("note", "")))
         flag = str(r.get("flag", "") or "")
         flag = "" if flag == "nan" else flag
@@ -1112,6 +1535,8 @@ class CellRow(QFrame):
             + (f", good {int(good)}" if pd.notna(good) else "")
             + (f" · over a MAC: {int(r['ebs_over_mac'])}" if pd.notna(r.get("ebs_over_mac")) and int(r["ebs_over_mac"]) else "")
             + (f"<br><b style='color:#f0a030'>⚑ {flag}</b>" if flag else "")
+            + ("<br><span style='color:#f0a030'>Not a whole cell: left out of EBs per cell (All good excludes it). "
+               "Its EBs still count.</span>" if flag.startswith(EDGE_FLAG) else "")
             + f"<br><span style='color:#aaa'>found: {r.get('macronuclei', '–')} MAC, {r.get('micronuclei', '–')} MIC</span>")
         mitotic = r.get("mitotic_mics")
         if pd.notna(mitotic) and str(mitotic) not in ("", "nan") and int(float(mitotic)):
@@ -1257,7 +1682,8 @@ class ReviewWindow(QWidget):
             pager.addWidget(b)
         b = QPushButton("✓ All good, next image")
         b.setStyleSheet(f"QPushButton {{ background-color: {GOOD}; color: black; font-weight: bold; }}")
-        b.setToolTip("Every cell of this image without a flag: keep it, outline OK. Flagged cells (orange) are left "
+        b.setToolTip("Every cell of this image without a flag: keep it, outline OK. Cells touching the image edge: "
+                     "exclude them (not whole cells; their EBs still count). Other flagged cells (orange) are left "
                      "for you. Calls you already made are kept. Logged as 'All good'. Then the next image.")
         b.clicked.connect(lambda _c=False: self.all_good_cells())
         pager.addWidget(b)
@@ -2085,7 +2511,7 @@ class ReviewWindow(QWidget):
                 self.cell_area.ensureWidgetVisible(todo[0])
                 self.cell_area.horizontalScrollBar().setValue(0)
             self.status.setText(msg + " Still on this image: decide Keep or Exclude for the orange one(s) "
-                                "(⚑ touching the edge, 2+ MACs, size), then press 'All good, next image' again.")
+                                "(⚑ 2+ MACs, size, no MAC or MIC), then press 'All good, next image' again.")
             return
         self.turn_cells(1)
         self.status.setText(msg + " " + self.quick_status())
@@ -2308,6 +2734,14 @@ class ReviewWindow(QWidget):
             if d is not None:
                 d.mitotic_cache = hits
         return [k in hits for k in key(marks["x"], marks["y"])]
+
+    def find_mics(self, row: CellRow):
+        """Mark this cell's MICs slice by slice (:class:`CellSlicesDialog`)."""
+        dlg = CellSlicesDialog(self, row)
+        dlg.setModal(False)
+        dlg.show()
+        self._dialog = dlg
+        return dlg
 
     def fix_cell(self, row: CellRow):
         """Open the image with its cells, select the cell's number for painting and centre on it."""

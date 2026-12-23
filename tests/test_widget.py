@@ -1055,6 +1055,79 @@ def test_review_window_cells(widget, tmp_path, qtbot):
     c2 = int(rows[2].row["cell"])
     r.accept_cells(r.cells_queue([iid]))
     assert r.cell(iid, c2).get("keep", "") == ""  # 0 MACs: not accepted by "All good"
+    # MICs slice by slice: starts from the automatic ones (each on its brightest slice); a click on a mark takes
+    # it away, a click elsewhere marks one on the slice shown; Save sets the counts
+    from ebmn.review import mic_points
+    from ebmn.ui.review import CellSlicesDialog
+
+    rows = win.cell_area.widget().findChildren(CellRow)
+    row1 = next(x for x in rows if int(x.row["cell"]) == c1)
+    dlg = win.find_mics(row1)
+    assert isinstance(dlg, CellSlicesDialog) and dlg.source == "found automatically"
+    n0 = len(dlg.points)
+    assert n0 == int(row1.row["micronuclei"]) and "Save: " in dlg.save_btn.text()
+    s = dlg.SIZE / dlg.box[2]
+    if n0:
+        p = dlg.points.iloc[0]
+        dlg.zs.setValue(int(p["slice"]))
+        dlg.click((p["x"] - dlg.box[0]) * s, (p["y"] - dlg.box[1]) * s)  # take it away
+        assert len(dlg.points) == n0 - 1
+    dlg.clear()
+    assert "No MIC yet" in dlg.info.text()
+    dlg.zs.setValue(2)
+    dlg.click(dlg.SIZE / 2, dlg.SIZE / 2)
+    dlg.kind_btns["mitotic"].setChecked(True)
+    dlg.zs.setValue(4)
+    dlg.click(dlg.SIZE / 3, dlg.SIZE / 3)
+    dlg.save()
+    r = Review(widget.ws)
+    assert r.cell(iid, c1)["micronuclei"] == "2" and r.cell(iid, c1)["mitotic_mics"] == "1"
+    pts = mic_points(widget.ws, iid, c1)
+    assert sorted(pts["slice"].astype(int)) == [2, 4] and sorted(pts["kind"]) == ["MIC", "mitotic"]
+    dlg = win.find_mics(row1)
+    assert dlg.source == "your marks" and len(dlg.points) == 2
+    # looking at the signal never changes a mark: zoom, pan, read-out, levels, line profile
+    before = dlg.points.copy()
+    side = dlg.view[2]
+    dlg.zoom_at(dlg.SIZE / 2, dlg.SIZE / 2, 120)
+    assert dlg.view[2] < side
+    dlg.press(10, 10, False)
+    dlg.move(30, 30)
+    dlg.release(30, 30)
+    dlg.move(dlg.SIZE / 2, dlg.SIZE / 2)
+    assert "DAPI" in dlg.readout.text() and "z " in dlg.readout.text()
+    dlg.white.setValue(500)
+    dlg.black.setValue(100)
+    dlg.auto_levels()
+    assert dlg.white.value() == 1000 and dlg.black.value() == 0
+    dlg.kind_btns["look"].setChecked(True)
+    assert dlg.press(dlg.SIZE / 4, dlg.SIZE / 4, True)
+    dlg.move(dlg.SIZE * 3 / 4, dlg.SIZE * 3 / 4)
+    dlg.release(dlg.SIZE * 3 / 4, dlg.SIZE * 3 / 4)
+    assert dlg.line is not None and not dlg.profile.isHidden()
+    dlg.click(dlg.SIZE / 2, dlg.SIZE / 2)
+    pd.testing.assert_frame_equal(dlg.points, before)
+    dlg.reset_view()
+    assert dlg.view == list(dlg.box)
+    dlg.reject()
+    # a MIC-like spot on an EB mark is not counted automatically: flagged "EB or MIC?", one click counts it
+    f = widget.ws.image_dir(img) / "nuclei.csv"
+    nuc = pd.read_csv(f)
+    mac = nuc[(nuc["kind"] == "MAC") & (nuc["cell"] == c1)].iloc[0]
+    nuc.loc[len(nuc)] = {"kind": "MIC", "x": mac["x"] + 6, "y": mac["y"], "cell": c1, "mac": mac["mac"],
+                         "area_um2": np.nan, "contrast": 0.5, "counted": False, "where": "MAC edge",
+                         "note": "at an EB mark"}
+    nuc.to_csv(f, index=False)
+    win.image_data(iid).cells_changed()
+    row1.refresh()
+    assert row1.n_ask == 1 and "EB or MIC?" in row1.counts.text()
+    dlg = win.find_mics(row1)
+    assert len(dlg._open()) == 1 and "EB or MIC?" in dlg.info.text()
+    ask = dlg._open().iloc[0]
+    dlg.click((ask["x"] - dlg.box[0]) * s, (ask["y"] - dlg.box[1]) * s)
+    assert len(dlg._open()) == 0 and len(dlg.points) == 3
+    dlg.save()
+    assert Review(widget.ws).cell(iid, c1)["micronuclei"] == "3"
     from ebmn.groups import Groups
 
     g = Groups(widget.ws.root)
