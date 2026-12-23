@@ -244,7 +244,17 @@ macronuclei (MACs) and micronuclei (MICs) are counted as well; an EB lying over 
    Keep or exclude each cell and correct the MAC and MIC counts if the circles are wrong (a cell can have
    3-4 MICs while they divide). The mouse wheel never changes a count box (scrolling the list over it is
    safe): type the number or use its arrows. A count you changed shows orange with the found one beside it, and a cell with
-   **No MAC** is flagged (every cell has one: fix the outline or the count); **All good** leaves it for you. Fix an outline with one click: **Split in 2** (orange when the cell is
+   **No MAC** is flagged (every cell has one: fix the outline or the count); **All good** leaves it for you.
+   The automatic MIC search looks at the max projection, where a MIC just above or below the bright MAC is
+   hidden, and it does not count a MIC-like spot that has an EB mark on it. So a cell with **No MIC**, or
+   with **EB or MIC?** (such a spot), is flagged: click **Find MICs slice by slice…**, move the Slice slider
+   through DAPI and channel 3, click each MIC where it shows (pick *mitotic MIC* first for a dividing one),
+   click a mark again to take it away, click an "EB or MIC?" ring to count it as a MIC, then **Save**: the
+   MIC and mitotic counts follow your marks (`review/mic_points.csv`). Use the same window to examine the
+   signal: pick the right picture's channel, set black and white for each, zoom with the wheel at the pointer,
+   move with a right drag (**Whole cell** zooms back out), read both intensities under the pointer, and pick
+   *Look only: line profile* to drag a line and see the intensity along it. Looking never changes a mark or a review. An EB's own call never changes here:
+   make it on the EBs tab (**Its EBs**). Fix an outline with one click: **Split in 2** (orange when the cell is
    flagged *large* or *2+ macronuclei*: cut midway between its MACs, or across the middle), **Merge** with
    the neighbour picked beside it, **Grow** / **Shrink** by 1 µm, **Delete** (not a cell), or **Redraw…**:
    click around the cell in the viewer, double-click, then **Save outline**. To move the outline
@@ -253,8 +263,9 @@ macronuclei (MACs) and micronuclei (MICs) are counted as well; an EB lying over 
    drag again), then **Save outline** (or **Cancel**). Each edit is saved at once and
    logged; cell numbers stay the same, so your other reviews stay with their cells. After a split or merge, set keep / exclude and the counts again.
    If outline changes are not saved yet, the app asks before another button or image would drop them. (**Fix in viewer**
-   still paints by hand.) **✓ All good, next image** keeps every unflagged cell with its outline OK;
-   flagged cells are left for you (shown in orange: decide Keep or Exclude, then press it again). Cells are
+   still paints by hand.) **✓ All good, next image** keeps every unflagged cell with its outline OK and
+   excludes every cell touching the image edge (not a whole cell: it is left out of EBs per cell, but its EBs
+   keep their own calls and still count; a Keep or Exclude you already gave stands). Other flagged cells are left for you (shown in orange: decide Keep or Exclude, then press it again). Cells are
    always whole: holes inside a cell are filled (also in cells saved before). Each cell shows its counts in
    large type (EBs, MAC, MIC, mitotic MICs); correct MACs, MICs and mitotic MICs in the boxes below it. **Its EBs ▸** jumps to the cell's EBs; the tab you switch to always
    opens at the EB or cell you clicked last. An EB without a blue cross

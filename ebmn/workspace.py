@@ -303,10 +303,13 @@ class Workspace:
         if relabel:
             labels = relabel_sequential(labels)[0]  # cells 1..n, no gaps
         labels = cells_mod.fill_holes(labels)  # cells are whole: no holes inside
-        if follow and (self.root / "review" / "cells.csv").exists() and (d / "cells.tif").exists():
-            from .review import Review  # renumbered or found again: reviews stay with their cells
+        if (self.root / "review").exists() and (d / "cells.tif").exists():
+            from .review import Review, follow_mic_points
 
-            Review(self).follow_cells(self.image_id(image_path), tifffile.imread(d / "cells.tif"), labels)
+            iid, before = self.image_id(image_path), tifffile.imread(d / "cells.tif")
+            follow_mic_points(self, iid, before, labels)
+            if follow:  # renumbered or found again: reviews stay with their cells
+                Review(self).follow_cells(iid, before, labels)
         tifffile.imwrite(d / "cells.tif", labels.astype("uint16" if labels.max() < 65536 else "uint32"),
                          imagej=True, resolution=(1 / pixel_um, 1 / pixel_um), metadata={"unit": "micron"},
                          compression="zlib")

@@ -298,6 +298,33 @@ def test_duplicates_need_the_same_centre():
     assert [None if pd.isna(x) else x for x in duplicates(t)] == [1, None, None]
 
 
+def test_marked_mics_go_with_their_cell(app):
+    from ebmn.review import mic_points, save_mic_points
+
+    widget, win, a, _ = app
+    on_cells(win)
+    labels, _ = widget.ws.load_cells(a)
+    ys, xs = np.nonzero(labels == 1)
+    ends = [(float(xs[k]) + 0.5, float(ys[k]) + 0.5) for k in (0, -1)]  # one MIC at each end of cell 1
+    dlg = win.find_mics(row_of(win, 1))
+    dlg.points = pd.DataFrame([{"x": x, "y": y, "slice": 2, "kind": "MIC"} for x, y in ends])
+    win.turn_cells(1)
+    dlg.save()  # its row is gone from the screen
+    assert not dlg.isVisible() and Review(widget.ws).cell("a.tif", 1)["mics"] == "2"
+    win.turn_cells(-1)
+    win.edit_cell(row_of(win, 1), "split")
+    labels, _ = widget.ws.load_cells(a)
+    p = mic_points(widget.ws, "a.tif")
+    assert sorted(p["cell"]) == [1, 4]
+    assert all(labels[int(y), int(x)] == c for x, y, c in zip(p["x"], p["y"], p["cell"]))
+    save_mic_points(win.review, "a.tif", 3, pd.DataFrame([{"x": 0.5, "y": 0.5, "slice": 1, "kind": "MIC"}]))
+    win.edit_cell(row_of(win, 1), "delete")
+    assert sorted(mic_points(widget.ws, "a.tif")["cell"]) == [3, 4]
+    widget._show_cells(np.where(labels == 3, 1, np.where(labels == 4, 2, 0)))  # found again, other numbers
+    widget.save_cells()
+    assert sorted(mic_points(widget.ws, "a.tif")["cell"]) == [1, 2]
+
+
 def test_an_outline_edit_keeps_the_list_where_it_was(app):
     _, win, *_ = app
     on_cells(win)
