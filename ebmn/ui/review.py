@@ -28,7 +28,7 @@ from qtpy.QtWidgets import (
 )
 
 from .. import masks, stack
-from ..review import MIC, QUALITY, Review, make_sample
+from ..review import EDGE_FLAG, MIC, QUALITY, Review, make_sample
 from ..review_pictures import (
     CELL_KEY, CELL_KEYS, EB_KEY, EB_KEYS, LINE_SHAPES, POINT_SHAPES, STYLE, SYMBOL, key, style_of,
 )
@@ -1535,6 +1535,8 @@ class CellRow(QFrame):
             + (f", good {int(good)}" if pd.notna(good) else "")
             + (f" · over a MAC: {int(r['ebs_over_mac'])}" if pd.notna(r.get("ebs_over_mac")) and int(r["ebs_over_mac"]) else "")
             + (f"<br><b style='color:#f0a030'>⚑ {flag}</b>" if flag else "")
+            + ("<br><span style='color:#f0a030'>Not a whole cell: left out of EBs per cell (All good excludes it). "
+               "Its EBs still count.</span>" if flag.startswith(EDGE_FLAG) else "")
             + f"<br><span style='color:#aaa'>found: {r.get('macronuclei', '–')} MAC, {r.get('micronuclei', '–')} MIC</span>")
         mitotic = r.get("mitotic_mics")
         if pd.notna(mitotic) and str(mitotic) not in ("", "nan") and int(float(mitotic)):
@@ -1680,7 +1682,8 @@ class ReviewWindow(QWidget):
             pager.addWidget(b)
         b = QPushButton("✓ All good, next image")
         b.setStyleSheet(f"QPushButton {{ background-color: {GOOD}; color: black; font-weight: bold; }}")
-        b.setToolTip("Every cell of this image without a flag: keep it, outline OK. Flagged cells (orange) are left "
+        b.setToolTip("Every cell of this image without a flag: keep it, outline OK. Cells touching the image edge: "
+                     "exclude them (not whole cells; their EBs still count). Other flagged cells (orange) are left "
                      "for you. Calls you already made are kept. Logged as 'All good'. Then the next image.")
         b.clicked.connect(lambda _c=False: self.all_good_cells())
         pager.addWidget(b)
@@ -2508,7 +2511,7 @@ class ReviewWindow(QWidget):
                 self.cell_area.ensureWidgetVisible(todo[0])
                 self.cell_area.horizontalScrollBar().setValue(0)
             self.status.setText(msg + " Still on this image: decide Keep or Exclude for the orange one(s) "
-                                "(⚑ touching the edge, 2+ MACs, size), then press 'All good, next image' again.")
+                                "(⚑ 2+ MACs, size, no MAC or MIC), then press 'All good, next image' again.")
             return
         self.turn_cells(1)
         self.status.setText(msg + " " + self.quick_status())

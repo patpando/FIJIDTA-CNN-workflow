@@ -247,6 +247,7 @@ def test_all_good_cells_leaves_flagged_ones_and_tables_are_slim(tmp_path):
     n, left = r.accept_cells(r.cells_queue([iid]))
     assert (n, left) == (1, 1) and r.cell(iid, 1)["keep"] == "keep" and r.cell(iid, 1)["outline"] == "ok"
     assert r.cell(iid, 2) == {}
+
     r.set_cell(iid, 2, "micronuclei", 3)
     r.reviewed_cells()
     out = pd.read_csv(ws.root / "results" / "reviewed_cells.csv")
@@ -258,6 +259,29 @@ def test_all_good_cells_leaves_flagged_ones_and_tables_are_slim(tmp_path):
     r.reviewed_results()
     rr = pd.read_csv(ws.root / "results" / "reviewed_results.csv")
     assert "Reviewed Quality" in rr and not any(c.startswith("Area") and c[4:].isdigit() for c in rr.columns)
+
+
+def test_all_good_excludes_edge_cells_but_keeps_their_ebs_and_your_calls(tmp_path):
+    ws, iid = _ws(tmp_path)
+    d = ws.root / "images" / iid
+    labels = np.zeros((9, 9), np.uint16)
+    labels[:3, :3], labels[3:6, 3:6], labels[6:, 6:] = 1, 2, 3
+    tifffile.imwrite(d / "cells.tif", labels)
+    pd.DataFrame({"cell": [1, 2, 3], "x": [1.0, 4.0, 7.0], "y": [1.0, 4.0, 7.0], "area_um2": [1.0] * 3,
+                  "macronuclei": [1, 1, 1], "micronuclei": [1, 1, 1], "mitotic_mics": [0] * 3, "ebs_marked": [2, 1, 1],
+                  "ebs_good": [2, 1, 1], "ebs_over_mac": [0] * 3,
+                  "flag": ["touches image edge", "", "touches image edge"]}).to_csv(d / "cells.csv", index=False)
+    r = review.Review(ws, "Pat")
+    r.set_cell(iid, 3, "keep", "keep")  # a call already made stands
+    n, left = r.accept_cells(r.cells_queue([iid]))
+    assert (n, left) == (2, 0)
+    assert r.cell(iid, 1)["keep"] == "exclude" and review.EDGE_NOTE in r.cell(iid, 1)["note"]
+    assert r.cell(iid, 2)["keep"] == "keep" and r.cell(iid, 3)["keep"] == "keep"
+    assert r.ebs.empty or not len(r.ebs)  # no EB call was touched
+    log = pd.read_csv(ws.root / "review" / "audit_log.csv")
+    assert ((log["field"] == "keep") & (log["new"] == "exclude")).sum() == 1
+    t = r.reviewed_cells().set_index("cell")
+    assert not t.loc[1, "counted"] and t.loc[2, "counted"] and t.loc[3, "counted"]
 
 
 def test_old_review_files_are_read(tmp_path):

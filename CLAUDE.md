@@ -71,7 +71,7 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
   gives cell area + centrality -> watershed; used as `cells: outline: model`. Input always via `masks.model_input`.
 - `ebmn/review.py`: hand review stored beside FIJIDTAcc's tables (never changes them): per EB quality G/B,
   MIC check, selection (ok / threshold / redrawn); per cell keep, outline, MAC/MIC counts. `review/ebs.csv`,
-  `cells.csv` (counts as `macs`/`mics`), append-only `audit_log.csv` (reviewer, time, old -> new; "All good" =
+  `cells.csv` (counts as `macs`/`mics`), append-only `audit_log.csv` (reviewer, time, old -> new; "All good" (edge cells -> exclude, EBs untouched) =
   `accept_ebs`/`accept_cells`, edits = field `edit`); `results/reviewed_*.csv` are slim (`slim_results`/`slim_cells`); `make_sample` (random, even over
   group strata, capped per image, seeded); `export_labels` = `ebmn tune --labels` answer key. A fixed selection can move: `slice`/`center_x`/`center_y` in
   `ebs.csv`, `moved_row` applies them, tables get `Final Slice`/`Final Center X/Y`. `selection_check` (tiny, far slice,

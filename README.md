@@ -225,7 +225,8 @@ saved with your name and the time. FIJIDTAcc's tables are never changed: the rev
   *Look only: line profile* plots the intensity along a line you drag (looking never changes a review). Cells with 0 MICs are flagged and left out of **All good** too.
 - **✓ All good** (EBs: this page; cells: this image) confirms every automatic call not reviewed yet, in
   one click: EB call + selection OK (+ the MIC check where it flagged one); unflagged cells kept with
-  their outline OK. Flagged cells and saturated EBs are left for you; each change is logged as "All good".
+  their outline OK; cells touching the image edge excluded (not whole cells: out of EBs per cell, their EBs
+  still count). Other flagged cells and saturated EBs are left for you; each change is logged as "All good".
 - **Cell tools**: **Split in 2** (midway between the cell's two MACs, through a MAC that is two touching
   ones, or across the middle; orange on cells flagged *large* or *2+ macronuclei*), **Merge** with a
   neighbour, **Grow** / **Shrink** 1 µm, **Drag points…** (points around the outline: drag them and the cell follows, then **Save outline**),

@@ -50,6 +50,8 @@ QUALITY = ("G", "B")
 MIC = ("MIC", "not MIC")
 SELECTION = ("ok", "threshold", "redrawn")
 KEEP = ("keep", "exclude")
+EDGE_FLAG = "touches image edge"  # cells.cell_table's flag for a cell cut by the image edge
+EDGE_NOTE = "touches image edge, not a whole cell (its EBs still count)"
 OUTLINE = ("ok", "fixed")
 EB_COLUMNS = ["image_id", "data", "mark", "user_x", "user_y", "user_slice", "quality", "mic", "selection",
               "threshold", "area_um2", "mean", "slice", "center_x", "center_y", "note", "reviewer", "updated"]
@@ -634,8 +636,9 @@ class Review:
 
     def accept_cells(self, rows: pd.DataFrame, note: str = "All good") -> tuple[int, int]:
         """Confirm the automatic cells (rows of :meth:`cells_queue`): unflagged cells with no review yet are
-        kept with their outline ok. Flagged cells (edge, 2 MACs, large...) and cells at 0 MACs or 0 MICs are left
-        for the reviewer.
+        kept with their outline ok. A cell touching the image edge is not a whole cell: it is excluded
+        (:data:`EDGE_NOTE`; left out of EBs per cell, its EBs' own calls untouched) unless the reviewer already
+        decided. Other flagged cells (2 MACs, large...) and cells at 0 MACs or 0 MICs are left for the reviewer.
         Returns (cells changed, flagged cells left)."""
         n = left = 0
         with self.many():
@@ -643,6 +646,13 @@ class Review:
                 iid, cell = str(r["image_id"]), int(r["cell"])
                 cur = self.cell(iid, cell)
                 flag = str(r.get("flag", "") or "")
+                if flag.startswith(EDGE_FLAG):
+                    if not cur.get("keep"):
+                        self.set_cell(iid, cell, "keep", "exclude", f"{note}: {EDGE_NOTE}")
+                        if not cur.get("note"):
+                            self.set_cell(iid, cell, "note", EDGE_NOTE, note)
+                        n += 1
+                    continue
                 mics = cur.get("mics", "")
                 mics = mics if str(mics) not in ("", "nan") else r.get("micronuclei", 1)
                 no_mic = str(mics) not in ("", "nan") and float(mics) == 0
