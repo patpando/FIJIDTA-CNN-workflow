@@ -235,8 +235,8 @@ macronuclei (MACs) and micronuclei (MICs) are counted as well; an EB lying over 
    **Duplicate of EB 1** means the same EB was marked twice: leave it B, or it counts twice (the app asks if you
    press G). To undo a fixed selection: **Fix…**, then **Back to FIJIDTAcc's selection**.
    **✓ All good, next page**: every EB on the page is right as FIJIDTAcc called it (call, outline, and the
-   MIC check where it flagged one); your own calls are kept, saturated EBs (S) are left for you, and each
-   one is logged as "All good". **Saved stack…** opens that EB's saved stack (every slice and channel,
+   MIC check where it flagged one); your own calls are kept and each one is logged as "All good". A saturated EB (S)
+   is left for you: the page stays open with it framed until you press G or B. **Saved stack…** opens that EB's saved stack (every slice and channel,
    FIJIDTAcc's selection as a mask) in its own small viewer. **Its cell ▸** jumps to the EB's cell.
 3. **Cells tab.** Each cell is shown on DAPI and DIC (tick more channels and pick colours at the top;
    the key explains the marks: yellow circle MIC, yellow dashed MAC, red cross mitotic MIC, blue cross EB).
@@ -266,7 +266,8 @@ macronuclei (MACs) and micronuclei (MICs) are counted as well; an EB lying over 
    **Undo changes**), and the app asks before another button, another image or closing would drop them. (**Fix in viewer**
    still paints by hand.) **✓ All good, next image** keeps every unflagged cell with its outline OK and
    excludes every cell touching the image edge (not a whole cell: it is left out of EBs per cell, but its EBs
-   keep their own calls and still count; a Keep or Exclude you already gave stands). Other flagged cells are left for you (shown in orange: decide Keep or Exclude, then press it again). Cells are
+   keep their own calls and still count; a Keep or Exclude you already gave stands). Other flagged cells are left for you (shown in orange: decide Keep or Exclude, then press it again).
+   It confirms cells only: if EBs of the image have no G or B yet, it lists them and offers to go to them. Cells are
    always whole: holes inside a cell are filled (also in cells saved before). Each cell shows its counts in
    large type (EBs, MAC, MIC, mitotic MICs); correct MACs, MICs and mitotic MICs in the boxes below it. **Its EBs ▸** jumps to the cell's EBs; the tab you switch to always
    opens at the EB or cell you clicked last. An EB without a blue cross

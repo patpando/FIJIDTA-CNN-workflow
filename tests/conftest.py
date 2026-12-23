@@ -28,9 +28,11 @@ def marked_stack(tmp_path):
 
 @pytest.fixture(autouse=True)
 def _no_waiting_dialogs(monkeypatch):
-    """A test that ends with unsaved outlines must not wait for an answer when its window closes."""
+    """Questions a test does not answer itself must not wait for one."""
     try:
+        from ebmn.ui.review import ReviewWindow
         from ebmn.ui.widget import EBMNWidget
     except Exception:  # noqa: BLE001 - napari is not installed: nothing to close
         return
     monkeypatch.setattr(EBMNWidget, "ask_outlines", lambda self: "discard")
+    monkeypatch.setattr(ReviewWindow, "ask_open_ebs", lambda self, iid, rows: "next")

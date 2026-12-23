@@ -149,6 +149,73 @@ def test_all_good_twice_leaves_the_next_page_alone(app, qtbot):
     assert set(Review(widget.ws).cells["image_id"]) == {"a.tif"} and win.cell_page == 1
 
 
+@pytest.mark.parametrize("answer", ["ebs", "next", "stay"])
+def test_cells_all_good_names_ebs_without_a_call(app, answer):
+    widget, win, a, _ = app
+    _, pts, _ = made_up_cells()
+    more = pd.concat([pts] + [pts.assign(x=pts["x"] + 4 * k) for k in (1, 2)], ignore_index=True)[:7]
+    widget.ws.save_results(a, table(more, "GGGBGGG"))  # two EB pages: marks 1-5 and 6-7
+    win.reload()
+    assert len([p for p in win._pages() if p[0] == "a.tif"]) == 2
+    win.page = 0
+    win._fill_rows()
+    win.all_good_ebs()
+    on_cells(win)
+    win.cell_page = 0
+    win._fill_cells()
+    asked = []
+    win.ask_open_ebs = lambda iid, rows: asked.append((iid, win._name_open(rows))) or answer
+    before = len(Review(widget.ws).ebs)
+    win.all_good_cells()
+    assert asked == [("a.tif", "EB 6, EB 7")]
+    assert len(Review(widget.ws).ebs) == before  # never called for the reviewer
+    assert Review(widget.ws).cell("a.tif", 1)["keep"] == "keep"
+    if answer == "ebs":
+        assert win.tabs.currentIndex() == 0 and win.rows[win.current].key[:2] == ("a.tif", 6)
+        win.all_good_ebs()
+        assert not win.open_ebs(image="a.tif")
+        on_cells(win)
+        win.cell_page = 0
+        win._fill_cells()
+        win.all_good_cells()
+        assert len(asked) == 1 and win.cell_page == 1  # every EB called: straight on
+    else:
+        assert win.tabs.currentIndex() == 1 and win.cell_page == (answer == "next")
+
+
+def test_all_good_stays_for_an_s(app, qtbot):
+    widget, win, a, _ = app
+    _, pts, _ = made_up_cells()
+    widget.ws.save_results(a, table(pts, "GSGB"))
+    win.reload()
+    win.all_good_ebs()
+    r = Review(widget.ws)
+    assert [r.eb("a.tif", k).get("quality", "") for k in (1, 2, 3, 4)] == ["G", "", "G", "B"]
+    assert win.page == 0 and win.rows[win.current].key[1] == 2 and "EB 2 (S) left for you" in win.status.text()
+    win.rows[1].set("quality", "B")
+    win.all_good_ebs()
+    assert win.page == 1 and Review(widget.ws).eb("a.tif", 2)["quality"] == "B"
+
+
+def test_all_good_leaves_ebs_that_were_not_drawn(app, monkeypatch):
+    from ebmn.ui import review as ui
+
+    widget, win, *_ = app
+    real = ui.EBRow.__init__
+
+    def broken(self, w, row):
+        if int(row["Mark"]) == 3:
+            raise OSError("cannot read this one")
+        real(self, w, row)
+
+    monkeypatch.setattr(ui.EBRow, "__init__", broken)
+    win._fill_rows()
+    win.all_good_ebs()
+    r = Review(widget.ws)
+    assert not r.eb("a.tif", 3).get("quality") and r.eb("a.tif", 4)["quality"] == "B"
+    assert win.page == 0 and "EB 3 left for you" in win.status.text()
+
+
 def test_g_and_b_never_open_the_next_page(app):
     widget, win, *_ = app
     win.setFocus()

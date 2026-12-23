@@ -1736,7 +1736,8 @@ class ReviewWindow(QWidget):
         b = QPushButton("✓ All good, next page")
         b.setStyleSheet(f"QPushButton {{ background-color: {GOOD}; color: black; font-weight: bold; }}")
         b.setToolTip("Every EB on this page: FIJIDTAcc's call and its selection are right (the MIC check too, "
-                     "where it flagged one). Calls you already made are kept. Logged as 'All good'. Then the next page.")
+                     "where it flagged one). Calls you already made are kept. Logged as 'All good'. Then the next page. "
+                     "An EB FIJIDTAcc called S (saturated) needs your own G or B first.")
         b.clicked.connect(lambda _c=False: self.all_good_ebs())
         self.good_ebs_btn = b
         pager.addWidget(b)
@@ -1773,7 +1774,8 @@ class ReviewWindow(QWidget):
         b.setStyleSheet(f"QPushButton {{ background-color: {GOOD}; color: black; font-weight: bold; }}")
         b.setToolTip("Every cell of this image without a flag: keep it, outline OK. Cells touching the image edge: "
                      "exclude them (not whole cells; their EBs still count). Other flagged cells (orange) are left "
-                     "for you. Calls you already made are kept. Logged as 'All good'. Then the next image.")
+                     "for you. Calls you already made are kept. Logged as 'All good'. Then the next image. Cells only: "
+                     "it says so if EBs of this image have no G or B yet.")
         b.clicked.connect(lambda _c=False: self.all_good_cells())
         self.good_cells_btn = b
         pager.addWidget(b)
@@ -2713,15 +2715,87 @@ class ReviewWindow(QWidget):
         if not pages:
             return
         idx = pages[self.page][1]
-        n = self.review.accept_ebs(self.queue.iloc[idx])
+        shown = {r.key for r in self.rows}  # an EB whose picture could not be drawn was not looked at
+        seen = [i for i in idx if self._eb_key(i) in shown]
+        n = self.review.accept_ebs(self.queue.iloc[seen])
         for r in self.rows:
             r.refresh()
         self.rows_changed()
         msg = f"All good: {n} EB(s) confirmed on this page."
+        left = self.open_ebs(idx)
+        if left:  # stay: these need the reviewer's own G or B, then this button goes on
+            self._mark_open(left)
+            _pause(self.good_ebs_btn)
+            return self.status.setText(f"{msg} {self._name_open(left)} left for you: 'All good' only confirms a G or B "
+                                       "from FIJIDTAcc (S = saturated). Still on this page: press G or B for the "
+                                       "orange one(s), then 'All good, next page' again.")
         if self.page < len(pages) - 1:
             self.turn(1)
+        elif self.open_ebs():
+            msg += (f" Last page, but {len(self.open_ebs())} EB(s) on earlier pages have no G or B yet: go back with "
+                    "'Previous', or tick 'only not reviewed'.")
         _pause(self.good_ebs_btn)
         self.status.setText(msg + " " + self.quick_status())
+
+    # -------------------------------------------------------------- EBs with no G or B yet
+    def _eb_key(self, i: int) -> tuple[str, int, str]:
+        r = self.queue.iloc[i]
+        return str(r["image_id"]), int(r["Mark"]), str(r.get("data", "raw"))
+
+    def open_ebs(self, idx=None, image: str | None = None) -> list[int]:
+        """Queue rows (of ``idx``, or of ``image``, or all) that the reviewer has not called G or B."""
+        if not len(self.queue):
+            return []
+        if idx is None:
+            ids = self.queue["image_id"].astype(str)
+            idx = [i for i, iid in enumerate(ids) if image is None or iid == image]
+        return [i for i in idx if self.review.eb(*self._eb_key(i)).get("quality") not in QUALITY]
+
+    def _name_open(self, rows: list[int]) -> str:
+        """'EB 6 (S), EB 8' for these queue rows."""
+        def call(i):
+            q = str(self.queue.iloc[i].get("Quality", ""))
+            return " (S)" if q == "S" else ""
+
+        names = [f"EB {self._eb_key(i)[1]}{call(i)}" for i in rows]
+        return ", ".join(names[:8]) + (f" and {len(names) - 8} more" if len(names) > 8 else "")
+
+    def _mark_open(self, rows: list[int]):
+        """The first of these EBs is current and in view, the others get an orange frame."""
+        keys = {self._eb_key(i) for i in rows}
+        todo = [r for r in self.rows if r.key in keys]
+        if todo:
+            self.select_eb(todo[0])
+            self.eb_area.ensureWidgetVisible(todo[0])
+        for r in todo[1:]:
+            r.setStyleSheet("EBRow { border: 3px solid #f0a030; }")
+
+    def ask_open_ebs(self, iid: str, rows: list[int]) -> str:
+        """The cells of ``iid`` are done but some of its EBs are not: ``ebs`` (go to them), ``next`` or ``stay``."""
+        from qtpy.QtWidgets import QMessageBox
+
+        box = QMessageBox(QMessageBox.Warning, "EBs without a call",
+                          f"{len(rows)} EB(s) of {iid} have no G or B yet: {self._name_open(rows)}.", parent=self)
+        box.setInformativeText("The cells are saved. 'All good' here is for cells only. The EBs have their own "
+                               "'All good' on the EBs tab.")
+        ebs = box.addButton("Go to these EBs", QMessageBox.AcceptRole)
+        on = box.addButton("Next image anyway", QMessageBox.DestructiveRole)
+        box.addButton("Stay here", QMessageBox.RejectRole)
+        box.setDefaultButton(ebs)
+        (box.exec_ if hasattr(box, "exec_") else box.exec)()
+        return {ebs: "ebs", on: "next"}.get(box.clickedButton(), "stay")
+
+    def go_to_open(self, i: int):
+        """EBs tab at queue row ``i``."""
+        self.tabs.blockSignals(True)
+        self.tabs.setCurrentIndex(0)
+        self.tabs.blockSignals(False)
+        for p, (_, idx) in enumerate(self._pages()):
+            if i in idx:
+                self.page, self.current = p, idx.index(i)
+                break
+        self._fill_rows()
+        self._mark_open([k for k in self.open_ebs(self._pages()[self.page][1])])
 
     def all_good_cells(self):
         images = list(dict.fromkeys(self.cells["image_id"].astype(str))) if len(self.cells) else []
@@ -2748,6 +2822,13 @@ class ReviewWindow(QWidget):
             self.status.setText(msg + " Still on this image: decide Keep or Exclude for the orange one(s) "
                                 "(⚑ 2+ MACs, size, no MAC or MIC), then press 'All good, next image' again.")
             return
+        rows = self.open_ebs(image=iid)
+        what = self.ask_open_ebs(iid, rows) if rows else "next"
+        if what == "ebs":
+            self.go_to_open(rows[0])
+            return self.status.setText(f"{msg} Now its EBs: {self._name_open(rows)} without a G or B.")
+        if what == "stay":
+            return self.status.setText(f"{msg} Still on this image: {len(rows)} EB(s) have no G or B yet.")
         self.turn_cells(1)
         _pause(self.good_cells_btn)
         self.status.setText(msg + " " + self.quick_status())
