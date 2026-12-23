@@ -3,7 +3,8 @@
 EBs tab, one row per EB: the measured slice with FIJIDTAcc's outline, the slices it searched (the
 ``z_search_um`` range), and the MIC channel at the same spot. Three separate reviews per EB: quality
 (G / B / S), the MIC check (MIC / not MIC) and the selection (OK, or Fix: a new threshold or an outline drawn
-in the viewer). Keys: G, B, M (MIC), N (not MIC), O (selection OK), ↓ / ↑ to move.
+in the viewer). Keys: G, B, S, M (MIC), N (not MIC), O (selection OK), ↓ / ↑ to move; every key has a button and is
+listed at the top of its tab. Cells tab: D / I / X drag, add and remove outline points.
 
 Cells tab, one row per cell: the cell's outline, its macronuclei (MAC) and micronuclei (yellow circles)
 and the EB marks (red when over a MAC). Reviews: keep / exclude the cell, its outline (OK, or fix it in
@@ -33,19 +34,20 @@ from ..review_pictures import (
     CELL_KEY, CELL_KEYS, EB_KEY, EB_KEYS, LINE_SHAPES, POINT_SHAPES, STYLE, SYMBOL, key, style_of,
 )
 from . import loading, outline
+from .hover import hover
 
 
 def _key_label(key) -> QLabel:
     """The colour key: symbol in its colour, then what it means."""
     parts = [f"<span style='color:rgb{c}; font-weight:bold'>{sym}</span> {what}" for sym, c, what in key]
-    lab = QLabel("Key: " + " &nbsp; ".join(parts))
+    lab = QLabel("Markers: " + " &nbsp; ".join(parts))
     lab.setTextFormat(Qt.RichText)
     lab.setWordWrap(True)  # wraps on a narrow screen instead of widening the window
     return lab
 
 
 def _key_text(k) -> str:
-    return "Key: " + " &nbsp; ".join(f"<span style='color:rgb{c}; font-weight:bold'>{sym}</span> {what}"
+    return "Markers: " + " &nbsp; ".join(f"<span style='color:rgb{c}; font-weight:bold'>{sym}</span> {what}"
                                      for sym, c, what in k)
 
 
@@ -89,6 +91,9 @@ class MarkersDialog(QDialog):
             width.setValue(int(spec.get("width", 1)))
             width.valueChanged.connect(lambda v, k=k: self.set(k, width=v))
             grid.addWidget(width, i, 4)
+            for w, tip in ((col, "Click to pick the colour."), (shape, "Shape of this marker or line."),
+                           (size, "Size of this marker."), (width, "How thick its line is.")):
+                w.setToolTip(tip)
             self.widgets[k] = (col, shape, size, width)
         lay.addLayout(grid)
         row = QHBoxLayout()
@@ -97,9 +102,11 @@ class MarkersDialog(QDialog):
         row.addWidget(reset)
         row.addStretch(1)
         done = QPushButton("Done")
+        done.setToolTip("Close. The markers are already changed.")
         done.clicked.connect(self.accept)
         row.addWidget(done)
         lay.addLayout(row)
+        hover(self)
 
     def pick_color(self, k):
         from qtpy.QtGui import QColor
@@ -367,7 +374,7 @@ class EBRow(QFrame):
         self.q_btns = _choice(r, QUALITY, [GOOD, BAD, SATURATED])
         for b, v in zip(self.q_btns, QUALITY):
             b.clicked.connect(lambda _c=False, v=v: self.set("quality", v))
-            b.setToolTip({"G": "Good: counted and measured.", "B": "Bad: not an EB, or not a right selection.",
+            b.setToolTip(f"Key {v}. " + {"G": "Good: counted and measured.", "B": "Bad: not an EB, or not a right selection.",
                           "S": "Saturated: the EB itself reaches the camera's maximum, so its size and brightness can't "
                                "be trusted. Never counted as good, and counted apart from bad. FIJIDTAcc says S for any "
                                "such pixel in the box, also one of a MAC beside the EB: then G can be right."}[v])
@@ -380,15 +387,21 @@ class EBRow(QFrame):
         self.m_btns = _choice(r, MIC, [BAD, GOOD])
         for b, v in zip(self.m_btns, MIC):
             b.clicked.connect(lambda _c=False, v=v: self.set("mic", v))
+            key, tip = {"MIC": ("M", "This is a dividing micronucleus, not an EB: it does not count as good."),
+                        "not MIC": ("N", "Not a micronucleus: the MIC check was wrong about this one.")}[v]
+            b.setText(f"{v} ({key})")
+            b.setToolTip(f"Key {key}. {tip}")
         self.m_clear = _clear_button(r, lambda: self.set("mic", ""))
         side.addWidget(self.mic_row)
         r = QHBoxLayout()
         r.addWidget(QLabel("Selection"))
-        self.s_ok = QPushButton("OK")
+        self.s_ok = QPushButton("OK (O)")
+        self.s_ok.setToolTip("Key O. The selection (the outline that was measured) fits the EB.")
         self.s_ok.setCheckable(True)
         self.s_ok.setStyleSheet(f"QPushButton:checked {{ background-color: {GOOD}; color: black; font-weight: bold; }}")
         self.s_ok.clicked.connect(lambda _c=False: self.set("selection", "ok"))
         self.s_fix = QPushButton("Fix…")
+        self.s_fix.setToolTip("Change the selection: another slice, threshold, a circle or points around the EB.")
         self.s_fix.setCheckable(True)
         self.s_fix.setStyleSheet(f"QPushButton:checked {{ background-color: {ACCENT}; color: black; font-weight: bold; }}")
         self.s_fix.clicked.connect(lambda _c=False: self.win.fix_selection(self))
@@ -405,6 +418,7 @@ class EBRow(QFrame):
         self.cell_btn.clicked.connect(lambda _c=False: self.win.go_to_cell(str(self.row["image_id"]), self.cell))
         self.cell_btn.setEnabled(self.cell is not None)
         r.addWidget(self.cell_btn)
+        self.note.setToolTip("Anything worth remembering about this EB. Saved in the reviewed tables.")
         self.stack_btn = QPushButton("Saved stack…")
         self.stack_btn.setToolTip("Open this EB's saved stack (every slice and channel, and FIJIDTAcc's selection "
                                   "mask) in its own viewer.")
@@ -423,6 +437,7 @@ class EBRow(QFrame):
         self.pic.setAlignment(Qt.AlignCenter)
         self.pic.setText("…")
         self.refresh()
+        hover(self)
         _hold_buttons(holder, 300)  # after refresh: its texts and lists are filled in
 
     def draw(self):
@@ -638,7 +653,11 @@ class SelectionDialog(QDialog):
             trow.addWidget(b)
             b.toggled.connect(lambda on, t=t: on and self.set_tool(t))
         form.addRow("Outline with", trow)
+        self.zs.setToolTip("Step through the slices. The selection is measured on the slice shown.")
+        self.black.setToolTip("Everything darker than this looks black. Only for looking.")
+        self.white.setToolTip("Everything brighter than this looks white. Only for looking.")
         self.thr = QDoubleSpinBox()
+        self.thr.setToolTip("Pixels brighter than this are the EB. Higher = a smaller selection.")
         self.thr.setRange(0, 1e6)
         self.thr.setDecimals(1)
         thr0 = float(self.row0.get("EB Threshold", np.nan))
@@ -680,6 +699,7 @@ class SelectionDialog(QDialog):
         right.addWidget(self.undo_btn)
         bb = QDialogButtonBox(QDialogButtonBox.Cancel)
         bb.rejected.connect(self.reject)
+        bb.button(QDialogButtonBox.Cancel).setToolTip("Close without saving.")
         right.addWidget(bb)
         holder = QWidget()
         holder.setLayout(right)
@@ -696,6 +716,7 @@ class SelectionDialog(QDialog):
         if self.kind == "redrawn":
             self.points = []
         self.fit_to_eb()
+        hover(self)
 
     # ---------------------------------------------------------------- what is shown
     def plane(self, z: int) -> np.ndarray:
@@ -1129,6 +1150,7 @@ class CellSlicesDialog(QDialog):
         self.zs.setRange(1, self.nz)
         self.zs.setValue(self.z)
         self.zs.valueChanged.connect(self.set_slice)
+        self.zs.setToolTip("Step through the slices of this cell.")
         form.addRow("Slice", self.zs)
 
         def levels(name):
@@ -1139,6 +1161,7 @@ class CellSlicesDialog(QDialog):
                 q.setRange(0, 1000)
                 q.setValue(v)
                 q.valueChanged.connect(self.redraw)
+                q.setToolTip(f"Everything {'darker' if v == 0 else 'brighter'} than this looks {text}. Only for looking.")
                 row.addWidget(QLabel(text))
                 row.addWidget(q, 1)
                 sl.append(q)
@@ -1149,6 +1172,7 @@ class CellSlicesDialog(QDialog):
         if self.second:
             crow = QHBoxLayout()
             self.chan = QComboBox()
+            self.chan.setToolTip("Which channel the right picture shows.")
             for c in others:
                 self.chan.addItem(win.channel_label(c), c)
             self.chan.setCurrentIndex(others.index(self.second))
@@ -1192,13 +1216,16 @@ class CellSlicesDialog(QDialog):
         brow.addWidget(clear)
         brow.addStretch(1)
         self.save_btn = QPushButton("Save")
+        self.save_btn.setToolTip("Save the marks; this cell's MIC and mitotic counts follow them.")
         self.save_btn.setStyleSheet(f"QPushButton {{ background-color: {ACCENT}; color: black; font-weight: bold; }}")
         self.save_btn.clicked.connect(self.save)
         brow.addWidget(self.save_btn)
         cancel = QPushButton("Cancel")
+        cancel.setToolTip("Close without saving.")
         cancel.clicked.connect(self.reject)
         brow.addWidget(cancel)
         lay.addLayout(brow)
+        hover(self)
         self.redraw()
 
     def _cut(self, img):
@@ -1427,6 +1454,7 @@ class CellRow(QFrame):
         r = QHBoxLayout()
         r.addWidget(QLabel("Outline"))
         self.o_ok = QPushButton("OK")
+        self.o_ok.setToolTip("The outline fits this cell.")
         self.o_ok.setCheckable(True)
         self.o_ok.setStyleSheet(f"QPushButton:checked {{ background-color: {GOOD}; color: black; font-weight: bold; }}")
         self.o_ok.clicked.connect(lambda _c=False: self.set("outline", "ok"))
@@ -1469,7 +1497,7 @@ class CellRow(QFrame):
         r = QHBoxLayout()
         self.points_btn = QPushButton("Drag points…")
         self.points_btn.setToolTip("Points all around the outline in the viewer: drag them and the cell follows. "
-                                   "I adds a point (click the line), X removes one, D goes back to dragging.")
+                                   "Buttons to add or remove points, and how many there are, show below.")
         self.points_btn.clicked.connect(lambda _c=False: self.win.edit_cell(self, "points"))
         r.addWidget(self.points_btn)
         self.use_drawn = QPushButton("Save outline")
@@ -1483,6 +1511,8 @@ class CellRow(QFrame):
         self.cancel_drawn.clicked.connect(lambda _c=False: self.win.cancel_outline())
         r.addWidget(self.cancel_drawn)
         side.addLayout(r)
+        self.point_tools = outline.PointTools(self.win.main)
+        side.addWidget(self.point_tools)
         self.ebs_btn = QPushButton("Its EBs ▸")
         self.ebs_btn.setToolTip("Show the EBs in this cell on the EBs tab.")
         self.ebs_btn.clicked.connect(lambda _c=False: self.win.go_to_ebs(str(self.row["image_id"]), int(self.row["cell"])))
@@ -1503,6 +1533,8 @@ class CellRow(QFrame):
         side.addWidget(self.counts)
         r = QHBoxLayout()
         self.macs, self.mics, self.mitotic = CountBox(), CountBox(), CountBox()
+        self.macs.setToolTip("How many macronuclei (MACs) this cell has. Orange: you changed what was found.")
+        self.mics.setToolTip("How many micronuclei (MICs) this cell has, the mitotic ones too.")
         self.mitotic.setToolTip("Mitotic MICs: of the MICs, how many are away from the MAC (dividing). "
                                 "Check them on channel 3.")
         for lab, sp, field in (("MACs", self.macs, "macronuclei"), ("MICs", self.mics, "micronuclei"),
@@ -1520,6 +1552,7 @@ class CellRow(QFrame):
         self.slices_btn.clicked.connect(lambda _c=False: self.win.find_mics(self))
         side.addWidget(self.slices_btn)
         self.note = QLineEdit()
+        self.note.setToolTip("Anything worth remembering about this cell. Saved in the reviewed tables.")
         self.note.setPlaceholderText("note (optional)")
         self.note.editingFinished.connect(lambda: self.set("note", self.note.text()))
         side.addWidget(self.note)
@@ -1530,6 +1563,7 @@ class CellRow(QFrame):
         lay.addWidget(holder)
         lay.addStretch(1)
         self.refresh(draw=True)
+        hover(self)
         _hold_buttons(holder, 440)  # after refresh: its texts and lists are filled in
 
     @property
@@ -1688,6 +1722,7 @@ class ReviewWindow(QWidget):
         self.scope.addItem("this image", "image")
         self.scope.addItem("images selected in the list", "selected")
         self.scope.addItem("cell model images", "cell_model")
+        self.scope.setToolTip("Which images' EBs and cells are listed here.")
         self.scope.currentIndexChanged.connect(lambda _i: self.reload())
         top.addWidget(self.scope)
         b = QPushButton("Make sample…")
@@ -1760,9 +1795,9 @@ class ReviewWindow(QWidget):
             b = QPushButton(text)
             b.clicked.connect(lambda _c=False, s=slot: s())
             pager.addWidget(b)
-            if text == "Next not reviewed":
-                b.setToolTip("The next EB with no G, B or S yet, on this image or another (after the last image it "
-                             "starts at the first again).")
+            b.setToolTip({"◀ Previous": "The image before this one.", "Next ▶": "The next image. No calls are made."}.get(
+                text, "The next EB with no G, B or S yet, on this image or another (after the last image it starts at "
+                      "the first again)."))
         b = QPushButton("✓ EBs all good, next image")
         b.setStyleSheet(f"QPushButton {{ background-color: {GOOD}; color: black; font-weight: bold; }}")
         b.setToolTip("Every EB of this image you have scrolled to: FIJIDTAcc's call and its selection are right (the MIC check too, "
@@ -1775,14 +1810,12 @@ class ReviewWindow(QWidget):
         pager.addWidget(self.page_label)
         pager.addStretch(1)
         wl.addLayout(pager)
-        keys = QLabel("Keys: G / B / S (saturated) quality · M / N MIC or not · O selection OK · ↑ ↓ move")
-        keys.setWordWrap(True)
-        wl.addWidget(keys)
+        wl.addLayout(self._keys("EB", (("G", "good"), ("B", "bad"), ("S", "saturated"), ("M", "MIC"), ("N", "not MIC"),
+                                       ("O", "selection OK"), ("↑ ↓", "EB above / below"))))
         r = QHBoxLayout()
         lab = _key_label(EB_KEY)
         self._key_labels.append((lab, EB_KEYS))
-        r.addWidget(lab)
-        r.addStretch(1)
+        r.addWidget(lab, 1)
         b = QPushButton("Markers…")
         b.setToolTip("Change the colour, shape and size of every marker and outline.")
         b.clicked.connect(lambda _c=False: self.edit_markers())
@@ -1800,6 +1833,7 @@ class ReviewWindow(QWidget):
         for text, d in (("◀ Previous", -1), ("Next ▶", 1)):
             b = QPushButton(text)
             b.clicked.connect(lambda _c=False, d=d: self.turn_cells(d))
+            b.setToolTip("The image before this one." if d < 0 else "The next image. No calls are made.")
             pager.addWidget(b)
         b = QPushButton("✓ Cells all good, next image")
         b.setStyleSheet(f"QPushButton {{ background-color: {GOOD}; color: black; font-weight: bold; }}")
@@ -1822,10 +1856,12 @@ class ReviewWindow(QWidget):
         pager.addWidget(self.finished)
         pager.addStretch(1)
         wl.addLayout(pager)
+        wl.addLayout(self._keys("cell", (("↑ ↓", "cell above / below"), ("D", "drag points"), ("I", "add a point"),
+                                         ("X", "remove a point")), " (D, I and X once Drag points… is on)"))
         pager = QHBoxLayout()
         lab = _key_label(CELL_KEY)
         self._key_labels.append((lab, CELL_KEYS))
-        pager.addWidget(lab)
+        pager.addWidget(lab, 1)
         b = QPushButton("Markers…")
         b.clicked.connect(lambda _c=False: self.edit_markers())
         pager.addWidget(b)
@@ -1840,13 +1876,38 @@ class ReviewWindow(QWidget):
         for key, fn in (("G", lambda: self._key("quality", "G")), ("B", lambda: self._key("quality", "B")),
                         ("S", lambda: self._key("quality", "S")),
                         ("M", lambda: self._key("mic", "MIC")), ("N", lambda: self._key("mic", "not MIC")),
-                        ("O", lambda: self._key("selection", "ok")), ("Down", lambda: self._arrow(1)),
+                        ("O", lambda: self._key("selection", "ok")), ("D", lambda: self._point_key("direct")),
+                        ("I", lambda: self._point_key("vertex_insert")),
+                        ("X", lambda: self._point_key("vertex_remove")), ("Down", lambda: self._arrow(1)),
                         ("Up", lambda: self._arrow(-1))):
             sc = QShortcut(QKeySequence(key), self)
             sc.setAutoRepeat(key in ("Down", "Up"))  # a key held down makes one call, not one per EB
             sc.setContext(Qt.WindowShortcut)
             sc.activated.connect(fn)
+        hover(self)
         self.reload()
+
+    def _keys(self, what: str, keys, after: str = "") -> QHBoxLayout:
+        """The key: what each shortcut does, then buttons for the arrows (the other shortcuts' buttons are in each
+        row, with their letter)."""
+        r = QHBoxLayout()
+        lab = QLabel("<b>Keys</b> &nbsp;" + " &nbsp; ".join(
+            f"<span style='background-color:#e8e8e8; color:black; font-weight:bold'>&nbsp;{k}&nbsp;</span>&nbsp;"
+            f"{t.replace(' ', '&nbsp;')}" for k, t in keys) + after)
+        lab.setTextFormat(Qt.RichText)
+        lab.setWordWrap(True)
+        r.addWidget(lab, 1)
+        for text, d, name in (("▲ (↑)", -1, "above"), ("▼ (↓)", 1, "below")):
+            b = QPushButton(text)
+            b.setToolTip(f"Key {text[3]}. Go to the {what} {name}.")
+            b.clicked.connect(lambda _c=False, d=d: self._arrow(d))
+            r.addWidget(b)
+        return r
+
+    def _point_key(self, mode: str):
+        """D / I / X here do the same as in the viewer, while a cell's points are up."""
+        if self.tabs.currentIndex() == 1:
+            outline.set_mode(self.main, mode)
 
     def showEvent(self, ev):
         super().showEvent(ev)
@@ -2102,7 +2163,9 @@ class ReviewWindow(QWidget):
             box.setChecked(c == d.dapi_channel or c in shown)
             box.setEnabled(c != d.dapi_channel)
             box.toggled.connect(lambda _on: self._channels_changed())
+            box.setToolTip("DAPI is always shown." if c == d.dapi_channel else "Show this channel in the pictures below.")
             col = ChoiceBox()
+            col.setToolTip("Colour of this channel in the pictures. Only for looking.")
             for name in COLORS:
                 col.addItem(name)
             cur = self.color(c)
@@ -2282,6 +2345,7 @@ class ReviewWindow(QWidget):
         btn = QPushButton("Hide overview" if self.show_overview else "Show overview")
         top.addWidget(btn)
         lay.addLayout(top)
+        hover(w)
         st = self.style()
         sym = lambda k: f"<span style='color:{st[k]['color']}; font-weight:bold'>{SYMBOL[st[k]['shape']]}</span>"  # noqa: E731
         okey = QLabel(f"Overview key: EBs coloured by call <span style='color:#5fd068'><b>G</b></span> "
@@ -3096,6 +3160,7 @@ class ReviewWindow(QWidget):
             on = r.key == (iid, cell)
             r.use_drawn.setEnabled(on)
             r.cancel_drawn.setEnabled(on)
+            r.point_tools.show_tools(main._layer(outline.POINTS_LAYER) if on else None)
 
     def _start_points(self, row: CellRow):
         """The cell's outline as points in the viewer; dragging them reshapes the cell ('Save outline' keeps it)."""
@@ -3131,7 +3196,7 @@ class ReviewWindow(QWidget):
             main.viewer.layers.remove(DRAW_LAYER)
         outline.stop(main, undo=True)
         layer = main.viewer.add_shapes(name=DRAW_LAYER, scale=main._scale()[1:], edge_color="yellow",
-                                       face_color="transparent", edge_width=0.4)
+                                       face_color="transparent", edge_width=0.4, blending=outline.ON_TOP)
         layer.metadata["ebmn_cell"] = int(row.row["cell"])
         layer.mode = "add_polygon"
         main.viewer.layers.selection.active = layer
@@ -3347,6 +3412,9 @@ class ReviewWindow(QWidget):
         seed.setRange(0, 10**6)
         cap.setRange(1, 1000)
         cap.setValue(10)
+        n.setToolTip("How many EBs to review in all.")
+        cap.setToolTip("No more than this many EBs from one image, so one image can't fill the sample.")
+        seed.setToolTip("The same number picks the same EBs again.")
         form.addRow("EBs", n)
         form.addRow("At most per image", cap)
         form.addRow("Random seed", seed)
@@ -3358,6 +3426,9 @@ class ReviewWindow(QWidget):
         bb.accepted.connect(dlg.accept)
         bb.rejected.connect(dlg.reject)
         form.addRow(bb)
+        bb.button(QDialogButtonBox.Ok).setToolTip("Make the sample.")
+        bb.button(QDialogButtonBox.Cancel).setToolTip("Close; the old sample stays.")
+        hover(dlg)
         if dlg.exec_() != QDialog.Accepted:
             return None
         return self.make_sample(n.value(), seed.value(), cap.value())

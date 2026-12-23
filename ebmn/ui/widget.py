@@ -32,7 +32,8 @@ from ..psf import IMMERSION, PSFSettings
 from ..workspace import Workspace
 from ..config import CONFIG_DIR, DEFAULTS, PARTS, choices, compose
 from ..groups import Groups
-from . import convert, loading
+from . import convert, loading, outline
+from .hover import hover
 from .help import HelpDialog, LearnWindow, tooltip
 
 MARKS = "EB marks"
@@ -180,6 +181,7 @@ class EBMNWidget(QWidget):
         self.job_bar.setTextVisible(False)
         self.job_bar.setMaximumHeight(14)
         self.cancel_btn = QPushButton("Cancel")
+        self.cancel_btn.setToolTip("Stop this job. What is finished is kept.")
         self.cancel_btn.clicked.connect(self.cancel_job)
         jl.addWidget(self.job_label)
         jl.addWidget(self.job_bar, 1)
@@ -484,7 +486,10 @@ class EBMNWidget(QWidget):
         self.cell_points_btn.setToolTip("Points around the outline of the cell picked on the 'Cells' layer (its "
                                         "label number): drag them and the cell follows.")
         self.cell_points_done_btn = self._button(row, "Done", lambda: self.cell_points(done=True))
+        self.cell_points_done_btn.setToolTip("Take the points away and keep the shape. Save cells + count EBs saves it.")
         vb.addLayout(row)
+        self.cell_point_tools = outline.PointTools(self)
+        vb.addWidget(self.cell_point_tools)
         self.cells_note = QLabel("Outline the cells, fix them on the 'Cells' layer (paint, erase, fill), then save. "
                                  "Every cell counts, also cells with no EB.")
         self.cells_note.setWordWrap(True)
@@ -566,6 +571,25 @@ class EBMNWidget(QWidget):
                        (self.batch_measure_btn, "batch"), (self.decon_btn, "psf"), (self.group_pick, "groups"),
                        (self.find_cells_btn, "cells"), (self.save_cells_btn, "cells"), (self.batch_cells_btn, "batch")):
             w.setToolTip(tooltip(key))
+        for w, tip in ((self.psf_emission, "Colour of the light DAPI gives off (461 nm)."),
+                       (self.psf_iter, "Rounds of deconvolution: more is sharper, but also noisier."),
+                       (self.psf_bead, "A stack of one tiny bead from your microscope. Empty: the blur is calculated."),
+                       (self.batch_scope, "Which images the two buttons beside it work on."),
+                       (self.slice_slider, "Step through the slices."), (self.lut_layer, "Which layer to recolour."),
+                       (self.lut, "Its colour. Only for looking."),
+                       (self.epochs, "How many times training goes over the training set."),
+                       (self.f_tophat_size, "Bigger than the biggest spot to keep."),
+                       (self.f_dog_s1, "Width of the narrow blur."), (self.f_dog_s2, "Width of the wide blur."),
+                       (self.f_clahe_clip, "Higher = more contrast (and more noise)."),
+                       (self.f_gauss_sigma, "Width of the blur."), (self.f_extra_size, "Size of the look-only filter."),
+                       (self.table, "The measurements. Click a row to go to that EB.")):
+            w.setToolTip(tip)
+        for text, tip in (("◀ Previous", "Open the image before this one in the list."),
+                          ("Next ▶", "Open the next image in the list.")):
+            next(b for b in self.image_list.parentWidget().findChildren(QPushButton) if b.text() == text).setToolTip(tip)
+        for r in (self.pixel_row, self.z_row, self.na_row):
+            r.ok.setToolTip("Use this value.")
+        hover(self)
         self._config_changed()
         self._show_info()
 
@@ -1764,8 +1788,6 @@ class EBMNWidget(QWidget):
     def cell_points(self, done: bool = False):
         """Points around the outline of the cell picked on the Cells layer (its selected label); dragging them
         reshapes it on the layer. Done takes the points away and keeps the shape (Save cells saves it)."""
-        from . import outline
-
         lay = self._layer(CELLS)
         if lay is None:
             return self._say("Find cells first.")
@@ -1817,7 +1839,6 @@ class EBMNWidget(QWidget):
 
     def drop_outlines(self):
         """The outlines as they were last saved."""
-        from . import outline
         from .review import DRAW_LAYER
 
         outline.stop(self, undo=True)
@@ -1863,7 +1884,8 @@ class EBMNWidget(QWidget):
         text = [f"{int(c)}: {int(k)} EB" + (" ⚑" if f else "") for c, k, f in zip(table["cell"], n, flag)]
         self.viewer.add_points(pts, name=CELL_COUNTS, scale=self._scale()[1:], size=1, face_color="transparent",
                                border_width=0, features={"text": text, "flagged": flag != ""},
-                               text={"string": "{text}", "color": "yellow", "size": 10})
+                               text={"string": "{text}", "color": "yellow", "size": 10},
+                               blending=outline.ON_TOP)
         return table
 
     def save_cells(self):
@@ -1874,8 +1896,6 @@ class EBMNWidget(QWidget):
         if self._ensure_workspace() is None:
             return self._say("Choose where to save outputs first.")
         from .. import cells
-        from . import outline
-
         from .review import DRAW_LAYER
 
         outline.stop(self)  # the cell numbers can change below; the points' cell would be stale

@@ -332,3 +332,39 @@ def test_outline_points_give_back_the_cell():
     pts[far] = (pts[far][0], pts[far][1] + 20)
     out = cells.polygon(labels, 3, pts)
     assert (out == 3).sum() > (labels == 3).sum() and ((out == 5) == (labels == 5)).all()
+
+
+def test_number_of_outline_points_never_changes_the_cell():
+    """Few or many points sit on the same outline; a drag stays when their number changes afterwards."""
+    from skimage.draw import ellipse
+
+    labels = np.zeros((200, 200), np.int32)
+    labels[ellipse(100, 80, 40, 25, rotation=0.4)] = 3
+    shape = cells.Outline(labels, 3, spacing_px=8)
+    for n in (4, 6, 24, 120, 5):
+        assert len(shape.set_count(n)) == n
+        assert (cells.polygon(labels, 3, shape.line) == labels).all() and not shape.moved
+    # one of 6 points pulled out: the outline passes through it, the far side stays exactly where it was
+    pts = shape.set_count(6).copy()
+    i = int(np.argmax(pts[:, 1]))
+    pts[i] += (0, 20)
+    assert shape.update(pts) and shape.moved
+    assert np.hypot(*(shape.line - pts[i]).T).min() < 1
+    out = cells.polygon(labels, 3, shape.line)
+    assert (out == 3).sum() > (labels == 3).sum()
+    j = (i + 3) % 6
+    near = np.hypot(*(np.indices(labels.shape) - pts[j][:, None, None])) < 10
+    assert (out[near] == labels[near]).all()
+    # another number, one more, one fewer: the dragged cell stays
+    for n in (40, 4, 9):
+        shape.set_count(n)
+        assert (cells.polygon(labels, 3, shape.line) == out).all()
+    for at in range(1, 10):  # after any point, the last too
+        pts = shape.points
+        assert not shape.update(np.insert(pts, at, (pts[at - 1] + pts[at % len(pts)]) / 2, axis=0))
+        assert (np.diff(shape.at) > 0).all() and len(shape.at) == 10
+        assert not shape.update(np.delete(shape.points, at, axis=0))
+    assert not shape.update(np.delete(shape.points, 0, axis=0)) and len(shape.points) == 8
+    assert (cells.polygon(labels, 3, shape.line) == out).all()
+    with pytest.raises(ValueError):
+        cells.Outline(labels, 9)
