@@ -23,7 +23,7 @@ import pandas as pd
 from qtpy.QtCore import Qt
 from qtpy.QtGui import QImage, QKeySequence, QPixmap
 from qtpy.QtWidgets import (
-    QCheckBox, QComboBox, QGroupBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
+    QApplication, QCheckBox, QComboBox, QGroupBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout,
     QLabel, QLineEdit, QPushButton, QScrollArea, QShortcut, QSpinBox, QTabWidget, QVBoxLayout, QWidget,
 )
 
@@ -127,6 +127,7 @@ CELL_PAGE = 6
 EDIT_LAYER = "EB selection (edit)"
 DRAW_LAYER = "Draw cell outline"
 GOOD, BAD, ACCENT = "#5fd068", "#ff6b6b", "#6ab0ff"
+CHANNELS_PER_LINE = 3
 WARN = "#f0a030"  # something to look at again (as "over a MAC")
 
 
@@ -1169,7 +1170,7 @@ class ReviewWindow(QWidget):
         self.status.setWordWrap(True)
         lay.addWidget(self.status)
         self.channel_box = QGroupBox("Channels shown (tick) and their colours")
-        self.channel_row = QHBoxLayout(self.channel_box)
+        self.channel_row = QGridLayout(self.channel_box)  # 3 channels a line: 6 channels fit a laptop screen
         self.channel_row.setContentsMargins(6, 2, 6, 2)
         self._channel_widgets: dict[int, tuple] = {}
         lay.addWidget(self.channel_box)
@@ -1452,7 +1453,9 @@ class ReviewWindow(QWidget):
             return "magenta"
         return {1: "yellow", 3: "magenta", 4: "yellow"}.get(c, "green")
 
-    def _build_channels(self):
+    def _build_channels(self, per_line: int = CHANNELS_PER_LINE):
+        """A tick box and a colour per channel, ``per_line`` channels a line; fewer a line when long channel names
+        would make the window wider than the screen (Patrick's 6 named channels pushed it past 1536 px)."""
         while self.channel_row.count():
             w = self.channel_row.takeAt(0).widget()
             if w is not None:
@@ -1480,10 +1483,28 @@ class ReviewWindow(QWidget):
                 col.addItem(cur)
             col.setCurrentText(cur)
             col.currentTextChanged.connect(lambda _t: self._channels_changed())
-            self.channel_row.addWidget(box)
-            self.channel_row.addWidget(col)
+            k = c - 1
+            self.channel_row.addWidget(box, k // per_line, 2 * (k % per_line))
+            self.channel_row.addWidget(col, k // per_line, 2 * (k % per_line) + 1)
             self._channel_widgets[c] = (box, col)
-        self.channel_row.addStretch(1)
+        for j in range(2 * CHANNELS_PER_LINE + 1):
+            self.channel_row.setColumnStretch(j, 1 if j == 2 * per_line else 0)
+        if per_line > 1 and self._channels_width(per_line) > 0.6 * self._screen_width():
+            self._build_channels(per_line - 1)
+
+    def _channels_width(self, per_line: int) -> int:
+        """Width of the widest line of channel boxes (each tick box + colour, styled)."""
+        widths = []
+        for box, col in self._channel_widgets.values():
+            box.ensurePolished()
+            col.ensurePolished()
+            widths.append(box.sizeHint().width() + col.sizeHint().width() + 2 * self.channel_row.horizontalSpacing())
+        return max((sum(widths[i:i + per_line]) for i in range(0, len(widths), per_line)), default=0) + 24
+
+    def _screen_width(self) -> int:
+        scr = self.screen() or QApplication.primaryScreen()
+        return scr.availableGeometry().width() if scr is not None else 1536
+
 
     def _channels_changed(self):
         d = self._first_image()
