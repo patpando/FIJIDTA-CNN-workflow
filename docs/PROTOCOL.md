@@ -389,9 +389,9 @@ by side, are in [Macro and Python side by side](MACRO_VS_PYTHON.md) and
 
 ## Learn: how it works
 
-Twenty short animations explain the ideas behind each step. In the app, click
+Twenty-one short animations explain the ideas behind each step. In the app, click
 **Learn: how it works (animations)…** at the top of the panel (◀ Previous / Next ▶ to page
-through), or the ⓘ next to any setting. All twenty are also in the
+through), or the ⓘ next to any setting. All twenty-one are also in the
 [README's Learn section](../README.md#learn-how-it-works).
 
 1. **Fluorescence and DAPI:** DAPI sits in AT-rich DNA, absorbs UV (~358 nm) and emits blue
@@ -418,17 +418,21 @@ through), or the ⓘ next to any setting. All twenty are also in the
     drops fastest is the edge, and the mean of those 8 values is the EB's threshold.
 15. **Z-stack:** slices about 1 µm apart stack into a 3D volume; FIJIDTAcc checks every slice
     within 9 µm and keeps the brightest good one.
-16. **Watershed in 3D:** splits an EB from a touching nucleus.
-17. **Comparing strains: why many EBs:** with few EBs a real difference hides in the spread; with
+16. **Hand, threshold or algorithm:** one made-up circle whose real size is known (the ground truth).
+    Every hand tracing (simulated) and every threshold cutoff gives another area; an algorithm picks
+    the cutoff by the same rule every time. Pixel size changes the answers too, so compare only areas
+    measured with one algorithm and one pixel size.
+17. **Watershed in 3D:** splits an EB from a touching nucleus.
+18. **Comparing strains: why many EBs:** with few EBs a real difference hides in the spread; with
     many EBs from several images and replicates the test can see it.
-18. **Mitotic micronucleus check:** three DAPI spots outside the macronucleus look alike: one EB and a
+19. **Mitotic micronucleus check:** three DAPI spots outside the macronucleus look alike: one EB and a
     micronucleus dividing in two. α-pH3S10 lights up both halves, so they become bad selections and only
     the EB counts.
-19. **DAPI vs antibody staining:** DAPI binds DNA itself, so every bit of DNA glows. An antibody stain
+20. **DAPI vs antibody staining:** DAPI binds DNA itself, so every bit of DNA glows. An antibody stain
     finds one target (for example pH3S10): the primary antibody binds it, and secondary antibodies
     carrying fluorophores bind the primary and amplify the signal. Only DAPI's intensity follows the
     amount of DNA.
-20. **Widefield vs confocal:** a widefield camera also collects light from above and below focus, so
+21. **Widefield vs confocal:** a widefield camera also collects light from above and below focus, so
     every slice carries haze (the macronucleus glows in slices where it isn't). A confocal's pinhole
     blocks that light, so each slice shows only its own plane. Choose the microscope in Settings
     (widefield or confocal), so deconvolution uses the right PSF.

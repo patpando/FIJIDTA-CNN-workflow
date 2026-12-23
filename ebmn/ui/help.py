@@ -301,6 +301,11 @@ LEARN: list[tuple[str, str, str]] = [
     ("How FIJIDTAcc picks the threshold", "dta.gif",
      "Derivative threshold analysis: 8 lines from the centre, 4.25 µm long and 0.85 µm wide; on each, the "
      "intensity where it drops fastest; their mean is the EB's threshold."),
+    ("Hand, threshold or algorithm", "circle_measurement.gif",
+     "One made-up circle whose real size is known (the ground truth). Every hand tracing and every threshold "
+     "cutoff gives another area, and about 2,000 cutoffs are possible in this picture. An algorithm picks the cutoff "
+     "by the same rule every time. Pixel size changes the answers too, so compare only areas measured with one "
+     "algorithm and one pixel size. The hand tracings are simulated."),
     ("Watershed in 3D", "watershed_3d.gif",
      "When an EB touches a MIC or MAC, one threshold merges them. Watershed treats the mask as a landscape and "
      "cuts at the narrow neck, so the EB is measured alone."),
