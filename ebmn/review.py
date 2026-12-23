@@ -642,7 +642,7 @@ class Review:
                 iid, cell = str(r["image_id"]), int(r["cell"])
                 cur = self.cell(iid, cell)
                 flag = str(r.get("flag", "") or "")
-                if flag and flag != "nan":
+                if (flag and flag != "nan") or str(cur.get("macs", "")) == "0":  # every cell has a MAC: look again
                     left += not cur.get("keep")
                     continue
                 did = False

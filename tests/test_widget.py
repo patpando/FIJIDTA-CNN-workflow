@@ -993,6 +993,9 @@ def test_review_window_ebs(widget, tmp_path, qtbot):
 
 def test_review_window_cells(widget, tmp_path, qtbot):
     """Review cells: MAC / MIC counts, keep / exclude, outline fixed in the viewer."""
+    from qtpy.QtCore import Qt
+    from qtpy.QtWidgets import QApplication
+
     from ebmn.review import Review
     from ebmn.ui.review import CellRow
     from test_cells import PX, made_up_cells
@@ -1019,6 +1022,23 @@ def test_review_window_cells(widget, tmp_path, qtbot):
     rows = win.cell_area.widget().findChildren(CellRow)
     assert len(rows) == 3 and (widget.ws.image_dir(img) / "nuclei.csv").exists()
     assert rows[0].pic.pixmap().width() > 200 and rows[0].macs.value() == 1
+    # scrolling the list over a count box never changes it
+    from qtpy.QtCore import QPoint, QPointF
+    from qtpy.QtGui import QWheelEvent
+
+    def wheel(w):
+        ev = QWheelEvent(QPointF(5, 5), QPointF(w.mapToGlobal(QPoint(5, 5))), QPoint(0, 0), QPoint(0, -120),
+                         Qt.NoButton, Qt.NoModifier, Qt.ScrollEnd, False)
+        QApplication.sendEvent(w, ev)
+
+    wheel(rows[0].macs)
+    rows[0].macs.setFocus()  # also after a click into it (it keeps the focus)
+    wheel(rows[0].macs)
+    assert rows[0].macs.value() == 1 and Review(widget.ws).cell(widget.ws.image_id(img), int(rows[0].row["cell"])) == {}
+    # a MAC count of 0: orange (changed from the automatic 1), warned, and left out of "All good"
+    rows[2].macs.setValue(0)
+    t = rows[2].counts.text()
+    assert "No MAC" in t and "found 1" in t
     rows[0].k_btns[1].click()
     rows[0].mics.setValue(2)
     win.fix_cell(rows[1])
@@ -1032,6 +1052,9 @@ def test_review_window_cells(widget, tmp_path, qtbot):
     assert r.cell(iid, c1)["outline"] == "fixed"
     q = r.cells_queue([iid]).set_index("cell")
     assert not bool(q.loc[c0, "counted"]) and q.loc[c0, "micronuclei_final"] == 2
+    c2 = int(rows[2].row["cell"])
+    r.accept_cells(r.cells_queue([iid]))
+    assert r.cell(iid, c2).get("keep", "") == ""  # 0 MACs: not accepted by "All good"
     from ebmn.groups import Groups
 
     g = Groups(widget.ws.root)

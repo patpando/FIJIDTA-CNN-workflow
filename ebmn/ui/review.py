@@ -137,6 +137,27 @@ def to_pixmap(img) -> QPixmap:
     return QPixmap.fromImage(QImage(a.data, w, h, 3 * w, QImage.Format_RGB888).copy())
 
 
+class _NoStrayWheel:
+    """The mouse wheel never changes the box: scrolling down the review list with the pointer over a box must
+    not change (and save) what is in it, also right after a click into it (the box keeps the focus). Type a
+    number, or use the arrows."""
+
+    def __init__(self):
+        super().__init__()
+        self.setFocusPolicy(Qt.StrongFocus)
+
+    def wheelEvent(self, ev):
+        ev.ignore()  # the list scrolls instead
+
+
+class CountBox(_NoStrayWheel, QSpinBox):
+    """A cell's count (MACs, MICs, mitotic)."""
+
+
+class ChoiceBox(_NoStrayWheel, QComboBox):
+    """A drop-down in a review row (e.g. the cell to merge with)."""
+
+
 def _hold_buttons(holder: QWidget, at_least: int):
     """The button column as wide as its buttons need (Windows fonts and the app's style make them wider than
     here), never cut off. Called again once the row is in the window and styled (``_fit_rows``)."""
@@ -944,7 +965,7 @@ class CellRow(QFrame):
             self.split_btn.setStyleSheet("QPushButton { background-color: #f0a030; color: black; font-weight: bold; }")
         self.split_btn.clicked.connect(lambda _c=False: self.win.edit_cell(self, "split"))
         r.addWidget(self.split_btn)
-        self.merge_with = QComboBox()
+        self.merge_with = ChoiceBox()
         self.merge_with.setToolTip("Neighbouring cells: pick one and click Merge (two halves of one cell).")
         r.addWidget(self.merge_with)
         b = QPushButton("Merge")
@@ -997,7 +1018,7 @@ class CellRow(QFrame):
                                "an EB mark the channel 3 check says is a MIC).")
         side.addWidget(self.counts)
         r = QHBoxLayout()
-        self.macs, self.mics, self.mitotic = QSpinBox(), QSpinBox(), QSpinBox()
+        self.macs, self.mics, self.mitotic = CountBox(), CountBox(), CountBox()
         self.mitotic.setToolTip("Mitotic MICs: of the MICs, how many are away from the MAC (dividing). "
                                 "Check them on channel 3.")
         for lab, sp, field in (("MACs", self.macs, "macronuclei"), ("MICs", self.mics, "micronuclei"),
@@ -1052,23 +1073,36 @@ class CellRow(QFrame):
         self.o_ok.setChecked(st.get("outline", "") == "ok")
         self.o_done.setChecked(st.get("outline", "") == "fixed")
         r = self.row
-        final = {}
+        final, changed, autos = {}, {}, {}
         for sp, field in ((self.macs, "macronuclei"), (self.mics, "micronuclei"), (self.mitotic, "mitotic_mics")):
+            auto = r.get(field)
+            auto = int(float(auto)) if auto is not None and pd.notna(auto) and str(auto) not in ("", "nan") else 0
             v = st.get(field, "")
-            v = v if v != "" else r.get(field)
-            final[field] = int(float(v)) if pd.notna(v) and str(v) not in ("", "nan") else 0
+            final[field] = int(float(v)) if v != "" and str(v) != "nan" else auto
+            changed[field] = final[field] != auto
+            autos[field] = auto
             sp.blockSignals(True)
             sp.setValue(final[field])
             sp.blockSignals(False)
         n_eb = int(r.get("ebs_marked", 0) or 0)
         good = r.get("ebs_good")
         big = "font-size:15px; font-weight:bold"
+
+        def count(label, field, color=""):
+            """A count; orange, with the automatic one beside it, when the reviewer changed it."""
+            if changed[field]:
+                return (f"<span style='{big}; color:{WARN}'>{label} {final[field]}</span>"
+                        f" <span style='color:{WARN}'>(found {autos[field]})</span>")
+            return f"<span style='{big}{'; color:' + color if color else ''}'>{label} {final[field]}</span>"
+
         self.counts.setText(
             f"<span style='{big}'>EBs {n_eb}</span>"
             + (f" <span style='color:#aaa'>({int(good)} good)</span>" if pd.notna(good) else "")
-            + f" &nbsp;·&nbsp; <span style='{big}'>MAC {final['macronuclei']}</span>"
-            + f" &nbsp;·&nbsp; <span style='{big}'>MIC {final['micronuclei']}</span>"
-            + f" &nbsp;·&nbsp; <span style='{big}; color:#e05050'>mitotic {final['mitotic_mics']}</span>")
+            + " &nbsp;·&nbsp; " + count("MAC", "macronuclei")
+            + " &nbsp;·&nbsp; " + count("MIC", "micronuclei")
+            + " &nbsp;·&nbsp; " + count("mitotic", "mitotic_mics", "#e05050")
+            + (f"<br><b style='color:{WARN}'>⚑ No MAC: every cell needs one.</b> Fix the outline, or set MACs to "
+               "the number you see." if final["macronuclei"] == 0 else ""))
         self.note.setText(str(st.get("note", "")))
         flag = str(r.get("flag", "") or "")
         flag = "" if flag == "nan" else flag

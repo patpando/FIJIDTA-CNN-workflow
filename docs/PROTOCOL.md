@@ -239,7 +239,9 @@ macronuclei (MACs) and micronuclei (MICs) are counted as well; an EB lying over 
    the key explains the marks: yellow circle MIC, yellow dashed MAC, red cross mitotic MIC, blue cross EB).
    **Markers…** changes the marker colours, shapes and sizes.
    Keep or exclude each cell and correct the MAC and MIC counts if the circles are wrong (a cell can have
-   3-4 MICs while they divide). Fix an outline with one click: **Split in 2** (orange when the cell is
+   3-4 MICs while they divide). The mouse wheel never changes a count box (scrolling the list over it is
+   safe): type the number or use its arrows. A count you changed shows orange with the found one beside it, and a cell with
+   **No MAC** is flagged (every cell has one: fix the outline or the count); **All good** leaves it for you. Fix an outline with one click: **Split in 2** (orange when the cell is
    flagged *large* or *2+ macronuclei*: cut midway between its MACs, or across the middle), **Merge** with
    the neighbour picked beside it, **Grow** / **Shrink** by 1 µm, **Delete** (not a cell), or **Redraw…**:
    click around the cell in the viewer, double-click, then **Save outline**. To move the outline
