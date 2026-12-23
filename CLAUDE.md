@@ -69,7 +69,7 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
   on the review's Cells tab), `export` writes image + black and white mask + labels at 0.5 µm/px in `training/cell/`. Inputs: DIC (sharpest slice, texture;
   `channels.dic_channel`, blank if none) and DAPI (stretched, max). The model
   gives cell area + centrality -> watershed; used as `cells: outline: model`. Input always via `masks.model_input`.
-- `ebmn/review.py`: hand review stored beside FIJIDTAcc's tables (never changes them): per EB quality G/B,
+- `ebmn/review.py`: hand review stored beside FIJIDTAcc's tables (never changes them): per EB quality G/B/S (S = saturated, never good, "All good" leaves it to the reviewer),
   MIC check, selection (ok / threshold / redrawn); per cell keep, outline, MAC/MIC counts. `review/ebs.csv`,
   `cells.csv` (counts as `macs`/`mics`), append-only `audit_log.csv` (reviewer, time, old -> new; "All good" (edge cells -> exclude, EBs untouched) =
   `accept_ebs`/`accept_cells`, edits = field `edit`); `results/reviewed_*.csv` are slim (`slim_results`/`slim_cells`); `make_sample` (random, even over
@@ -81,7 +81,7 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
   off the mark, smaller than the spot; look-only) + `ebmn review checks`; `counts` = per image / per group tallies. MICs marked slice by slice: `mic_points`/`save_mic_points`
   (`review/mic_points.csv`, sets the cell's `mics`/`mitotic`), window `CellSlicesDialog` (also look-only: per-channel levels, zoom/pan, intensity read-out, line profile `review_pictures.profile_plot`); MIC-like spots at an EB mark
   (not counted by `cells.nuclei`) are offered as "EB or MIC?". Count boxes ignore a stray mouse wheel (`CountBox`). Pictures in
-  `ebmn/review_pictures.py` (PIL), window in `ebmn/ui/review.py`. `cells.nuclei` counts MACs and MICs
+  `ebmn/review_pictures.py` (PIL; EB rows are drawn when scrolled to, `_draw_visible`; "All good" confirms only EBs in `_seen`), window in `ebmn/ui/review.py`. `cells.nuclei` counts MACs and MICs
   (MIC = brightest DoG spot on the MAC edge vs the MAC's texture) and flags EBs over a MAC (never excluded).
 - `ebmn/eb_stacks.py`: after each measurement (batch and single, raw only) every EB's box over all slices and
   channels + FIJIDTAcc's selection mask (the Python engine's `measure_box` again: same selection as the table, also

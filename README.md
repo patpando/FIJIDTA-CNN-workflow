@@ -202,7 +202,7 @@ saved with your name and the time. FIJIDTAcc's tables are never changed: the rev
 - **EBs**, one row each: the measured slice with FIJIDTAcc's outline (dotted square = its box), the
   slices it searched (the 9 µm `z_search_um`; the measured one framed, your mark's slice labelled), and
   the MIC channel (ch3) at the same spot with the outline and its ratio. Three separate reviews:
-  **Quality** G / B (keys G, B; the frame moves to the EB below, never to the next page by itself; ✕ clears a call), **MIC check** MIC / not MIC (keys M, N) and
+  **Quality** G / B / S = saturated (keys G, B, S; S is never good and counted apart from bad; the frame moves to the EB below, never to the next page by itself; ✕ clears a call), **MIC check** MIC / not MIC (keys M, N) and
   **Selection** OK (key O) or **Fix…**. The Fix window shows twice FIJIDTAcc's box on any slice (slider), with
   its own black / white sliders (**Fit to the EB** sets them from the EB, not the bright MAC beside it) and a plot
   of the intensity at the centre on every slice. Outline the EB with a **Threshold** (FIJIDTAcc's rules; a click
@@ -223,10 +223,11 @@ saved with your name and the time. FIJIDTAcc's tables are never changed: the rev
   (`review/mic_points.csv`). The same window is for looking at the signal: DAPI beside any other channel, black and
   white levels per channel, the wheel zooms at the pointer, a right drag moves, the pointer reads both intensities, and
   *Look only: line profile* plots the intensity along a line you drag (looking never changes a review). Cells with 0 MICs are flagged and left out of **All good** too.
-- **✓ All good** (EBs: this page; cells: this image) confirms every automatic call not reviewed yet, in
+- **✓ All good** (EBs: those of this image you have scrolled to, then it shows the rest; cells: this image) confirms every automatic call not reviewed yet, in
   one click (a second click while the next page opens does nothing): EB call + selection OK (+ the MIC check where it flagged one); unflagged cells kept with
   their outline OK; cells touching the image edge excluded (not whole cells: out of EBs per cell, their EBs
-  still count). Other flagged cells and saturated EBs are left for you; each change is logged as "All good".
+  still count). Other flagged cells and saturated EBs (S) are left for you, and it says so. The cells' button also
+  says when EBs of the image have no call yet and offers to go to them; each change is logged as "All good".
 - **Cell tools**: **Split in 2** (midway between the cell's two MACs, through a MAC that is two touching
   ones, or across the middle; orange on cells flagged *large* or *2+ macronuclei*), **Merge** with a
   neighbour, **Grow** / **Shrink** 1 µm, **Drag points…** (points around the outline: drag them and the cell follows, then **Save outline**),
@@ -252,9 +253,9 @@ saved with your name and the time. FIJIDTAcc's tables are never changed: the rev
   DIC's sharpest slice and the max projection of fluorescence channels. Each tab has a colour key:
   yellow circle = MIC, yellow dashed = MAC, red cross = mitotic MIC (flagged by the MIC check, or you
   said MIC), blue cross = EB.
-- **One image per page.** Each page starts with the image's name, group and an **overview**: the whole
+- **One image per page**, with all its EBs. Pictures load as you scroll. **Next not reviewed** finds the next EB without a call. Each page starts with the image's name, group and an **overview**: the whole
   image zoomed out with every EB numbered and coloured by its call (G green, B red, S yellow), the cells
-  (numbered), MACs and MICs, and the counts (EBs G / B, cells counted, good EBs per cell).
+  (numbered), MACs and MICs, and the counts (EBs G / B / S, cells counted, good EBs per cell).
 - **Markers…** changes the colour, shape (circle, cross, x, square, diamond, dot; line or dashed for
   outlines), size and line width of every marker; the keys follow, and the choice is saved.
 - **Make sample…** draws a random review sample (300 EBs by default) spread evenly over the groups the
@@ -318,7 +319,7 @@ ebmn stats old_results.xlsx --control SB210                       # the sheet ha
 
 **All stats + animation** (next to *Run mixed model*, or **Statistics…** in the review window) runs
 the mixed model plus a Welch t-test and Mann-Whitney U against the reference (per EB, per cell mean and
-EBs per cell; Holm-corrected), on the *reviewed* calls (your G/B, fixed areas, cells kept or excluded;
+EBs per cell; Holm-corrected), on the *reviewed* calls (your G/B/S, fixed areas, cells kept or excluded;
 the mixed model uses them too, `--not-reviewed` to skip). It plays an animation: every Good EB starts in
 a bin per strain, drops to its value, and the median, box and p-values appear. Everything goes to
 `results/stats/<measure>_raw/` (`report.md`, `classic_tests.csv`, the GIFs, and `graphs/`: strip plots

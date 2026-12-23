@@ -46,7 +46,7 @@ import pandas as pd
 import yaml
 
 REVIEW_DIR = "review"
-QUALITY = ("G", "B")
+QUALITY = ("G", "B", "S")  # good, bad, saturated (S: never good, counted apart from bad)
 MIC = ("MIC", "not MIC")
 SELECTION = ("ok", "threshold", "redrawn")
 KEEP = ("keep", "exclude")
@@ -768,10 +768,11 @@ class Review:
                 cur = self.eb(iid, mark, data)
                 auto = str(r.get("Quality", ""))
                 did = False
-                if not cur.get("quality") and auto in QUALITY:
+                sure = auto in ("G", "B")  # S can come from a bright MAC beside the EB: the reviewer decides
+                if not cur.get("quality") and sure:
                     self.set_eb(iid, mark, "quality", auto, data, note, row=r)
                     did = True
-                if not cur.get("selection") and auto in QUALITY:
+                if not cur.get("selection") and sure:
                     self.set_eb(iid, mark, "selection", "ok", data, note, row=r)
                     did = True
                 if not cur.get("mic") and str(r.get("MIC check", "") or "").startswith("MIC"):
@@ -860,14 +861,15 @@ class Review:
     def export_labels(self, dst: str | Path | None = None, group_level: int | None = None) -> Path:
         """The answer key for ``ebmn tune fijidtacc --labels``: one row per EB whose quality was reviewed
         (``image_path``, ``x``, ``y``, ``slice`` = the user's mark, ``quality`` = the final call, ``group`` =
-        the stratum, cut to ``group_level`` levels, e.g. 1 for the strain only)."""
+        the stratum, cut to ``group_level`` levels, e.g. 1 for the strain only). Saturated EBs (S) are left out:
+        no setting can make them good or bad."""
         res = self.ws.collect_results()
         if res.empty:
             raise ValueError("nothing measured yet")
         t = self.with_reviews(res[res["data"] == "raw"])
-        t = t[t["Quality review"].isin(QUALITY) | t["MIC review"].isin(MIC)]
+        t = t[(t["Quality review"].isin(QUALITY) | t["MIC review"].isin(MIC)) & t["Reviewed Quality"].isin(["G", "B"])]
         if t.empty:
-            raise ValueError("no EB has a reviewed quality yet")
+            raise ValueError("no EB is reviewed as G or B yet")
         st = strata(self.ws, sorted(t["image_id"].unique()))
         paths = {iid: self.image_path(iid) for iid in t["image_id"].unique()}
         group = t["image_id"].map(st)
@@ -897,6 +899,7 @@ class Review:
             out.update(ebs_reviewed=int(t["reviewed"].sum()), quality_reviewed=int(len(rq)),
                        flipped_G_to_B=int(((rq["Quality"] == "G") & (rq["Quality review"] == "B")).sum()),
                        flipped_B_to_G=int(((rq["Quality"] == "B") & (rq["Quality review"] == "G")).sum()),
+                       called_S=int((rq["Quality review"] == "S").sum()),
                        mic_confirmed=int((t["MIC review"] == "MIC").sum()),
                        mic_rejected=int((t["MIC review"] == "not MIC").sum()),
                        selections_fixed=int(t["Selection review"].isin(["threshold", "redrawn"]).sum()),
@@ -926,7 +929,8 @@ class Review:
         if "sample" in s:
             parts.append(f"Sample: {s['sample_reviewed']} of {s['sample']} EBs reviewed.")
         if s.get("quality_reviewed"):
-            parts.append(f"{s['quality_reviewed']} EB calls reviewed: {s['flipped_G_to_B']} G→B, {s['flipped_B_to_G']} B→G "
+            parts.append(f"{s['quality_reviewed']} EB calls reviewed: {s['flipped_G_to_B']} G→B, {s['flipped_B_to_G']} B→G, "
+                         f"{s['called_S']} saturated (S) "
                          f"(FIJIDTAcc agreed on {100 * s['agreement']:.0f}%, kappa {s['kappa']:.2f}).")
         if s.get("mic_confirmed") or s.get("mic_rejected"):
             parts.append(f"MIC check: {s['mic_confirmed']} confirmed, {s['mic_rejected']} not a MIC.")

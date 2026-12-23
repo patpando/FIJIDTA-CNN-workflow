@@ -16,6 +16,13 @@ from ebmn.io import read_points, read_fijidtacc_table  # noqa: E402
 from ebmn.ui.widget import CANDIDATES, MARKS, RESULTS, EBMNWidget  # noqa: E402
 
 
+def scroll_through(win):
+    """Every EB of the review page into view: pictures are drawn, and 'All good' takes them as looked at."""
+    for k in range(len(win.rows)):
+        win._scroll_to(k)
+        win._note_seen()
+
+
 @pytest.fixture
 def widget(make_napari_viewer):
     viewer = make_napari_viewer()
@@ -932,12 +939,14 @@ def test_review_window_ebs(widget, tmp_path, qtbot):
     win.scope.setCurrentIndex(win.scope.findData("image"))
     assert len(win.rows) == 2 and all(isinstance(r, EBRow) for r in win.rows)
     assert not win.rows[0].mic_row.isHidden() and "MIC check" in win.rows[1].title.text()
+    scroll_through(win)
     assert win.rows[0]._pix.width() > 600  # measured slice, z slices, ch3 (full size; shown shrunk on a narrow window)
     assert sorted(win._channel_widgets) == [1, 2, 3, 4] and not win._channel_widgets[2][0].isEnabled()
     assert win._channel_widgets[1][0].isChecked() and win._channel_widgets[3][0].isChecked()  # DIC + MIC check
-    w0 = win.rows[0].pic.pixmap().width()
+    w0 = win.rows[0]._pix.width()
     win._channel_widgets[1][0].setChecked(False)  # no DIC tile
-    assert win.rows[0].pic.pixmap().width() < w0 and widget.ws.settings["review_channels"] == [3]
+    scroll_through(win)
+    assert win.rows[0]._pix.width() < w0 and widget.ws.settings["review_channels"] == [3]
     win._channel_widgets[3][1].setCurrentText("yellow")
     assert widget.ws.settings["review_colors"]["3"] == "yellow"
     # long channel names go on more lines, so the window still fits a 1536 px laptop screen (it was 1638 wide)
@@ -1211,6 +1220,7 @@ def test_review_window_all_good_sync_cell_tools_and_saved_stacks(widget, tmp_pat
     win.go_to_ebs(iid, other.key[1])
     assert win.tabs.currentIndex() == 0 and win.rows[win.current].cell == other.key[1]
     # All good: EBs
+    scroll_through(win)
     win.all_good_ebs()
     r = Review(widget.ws)
     assert all(r.eb(iid, k).get("selection") == "ok" for k in range(1, 5))
@@ -1338,6 +1348,7 @@ def test_review_tabs_follow_where_you_are_and_cells_are_whole(widget, marked_sta
     assert rw.cell_page == 1
     rw.tabs.setCurrentIndex(0)
     assert rw._pages()[rw.page][0] == eb_images[1]  # and back: not backwards
+    scroll_through(rw)
     rw.all_good_ebs()
     assert rw._pages()[rw.page][0] == eb_images[2]
     rw.tabs.setCurrentIndex(1)
@@ -1410,6 +1421,7 @@ def test_fix_selection_moves_a_faint_eb_to_its_slice(widget, tmp_path, qtbot):
     widget.show_results(res)
     win = widget.open_review()
     win.scope.setCurrentIndex(win.scope.findData("image"))
+    scroll_through(win)
     row = win.rows[0]
     t = row.title.text()
     assert "Selection looks wrong" in t and "marked on z16" in t and "threshold 450" in t and "z13" in t

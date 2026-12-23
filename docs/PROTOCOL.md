@@ -221,7 +221,7 @@ macronuclei (MACs) and micronuclei (MICs) are counted as well; an EB lying over 
    strains and replicates. Or choose *this image* / *images selected in the list* to review those.
 2. **EBs tab.** One image per page, starting with an overview of the whole image: every EB numbered
    and coloured by its call, the cells, and how many EBs and cells it has. Each row shows the measured slice with FIJIDTAcc's outline, the slices it searched
-   (9 µm), and channel 3 at the same spot. Press **G** or **B** for your quality call (it moves to the
+   (9 µm), and channel 3 at the same spot. Press **G** (good), **B** (bad) or **S** (saturated) for your quality call (it moves to the
    next EB), **M** / **N** if the channel-3 signal is / is not a mitotic MIC, **O** if the outline is
    right. Each row shows the area, threshold and slice; an orange **Selection looks wrong** line means the
    outline is tiny, on a slice 3 or more away from your mark, off the mark, or much smaller than the spot at
@@ -231,12 +231,17 @@ macronuclei (MACs) and micronuclei (MICs) are counted as well; an EB lying over 
    clicked around it; the plot below shows the EB's brightness on every slice. **Use this selection**: the EB
    is measured there (its own slice and centre); FIJIDTAcc's numbers stay beside yours. Tick *hide
    FIJIDTAcc's call* to judge blind.
-   **G** and **B** move the frame to the EB below but never open the next page; **✕** clears a call. An orange
+   **G**, **B** and **S** move the frame to the EB below but never open the next page; **✕** clears a call. An orange
    **Duplicate of EB 1** means the same EB was marked twice: leave it B, or it counts twice (the app asks if you
    press G). To undo a fixed selection: **Fix…**, then **Back to FIJIDTAcc's selection**.
-   **✓ All good, next page**: every EB on the page is right as FIJIDTAcc called it (call, outline, and the
-   MIC check where it flagged one); your own calls are kept, saturated EBs (S) are left for you, and each
-   one is logged as "All good". **Saved stack…** opens that EB's saved stack (every slice and channel,
+   All EBs of the image are on one page: scroll down for the rest. **Next not reviewed** goes to the next EB
+   without a call, on this image or another, and says when there is none left.
+   **✓ EBs all good, next image**: every EB you have scrolled to is right as FIJIDTAcc called it (call, outline, and the
+   MIC check where it flagged one); your own calls are kept and each one is logged as "All good". EBs further
+   down are not confirmed unseen: it scrolls to them, and you press it again. A saturated EB (S)
+   is left for you: the page stays open with it framed until you press G, B or S. FIJIDTAcc says S when any pixel in the box reaches the camera's
+   maximum, also one of a MAC beside the EB: press **S** if the EB itself is saturated, **G** if only the MAC is and
+   the outline is right. S never counts as good and is counted apart from bad. **Saved stack…** opens that EB's saved stack (every slice and channel,
    FIJIDTAcc's selection as a mask) in its own small viewer. **Its cell ▸** jumps to the EB's cell.
 3. **Cells tab.** Each cell is shown on DAPI and DIC (tick more channels and pick colours at the top;
    the key explains the marks: yellow circle MIC, yellow dashed MAC, red cross mitotic MIC, blue cross EB).
@@ -264,9 +269,10 @@ macronuclei (MACs) and micronuclei (MICs) are counted as well; an EB lying over 
    logged; cell numbers stay the same, so your other reviews stay with their cells. After a split or merge, set keep / exclude and the counts again.
    While outline changes are not saved, an orange bar at the top of the window says so (**Save outlines** /
    **Undo changes**), and the app asks before another button, another image or closing would drop them. (**Fix in viewer**
-   still paints by hand.) **✓ All good, next image** keeps every unflagged cell with its outline OK and
+   still paints by hand.) **✓ Cells all good, next image** keeps every unflagged cell with its outline OK and
    excludes every cell touching the image edge (not a whole cell: it is left out of EBs per cell, but its EBs
-   keep their own calls and still count; a Keep or Exclude you already gave stands). Other flagged cells are left for you (shown in orange: decide Keep or Exclude, then press it again). Cells are
+   keep their own calls and still count; a Keep or Exclude you already gave stands). Other flagged cells are left for you (shown in orange: decide Keep or Exclude, then press it again).
+   It confirms cells only: if EBs of the image have no G, B or S yet, it lists them and offers to go to them. Cells are
    always whole: holes inside a cell are filled (also in cells saved before). Each cell shows its counts in
    large type (EBs, MAC, MIC, mitotic MICs); correct MACs, MICs and mitotic MICs in the boxes below it. **Its EBs ▸** jumps to the cell's EBs; the tab you switch to always
    opens at the EB or cell you clicked last. An EB without a blue cross
@@ -274,7 +280,7 @@ macronuclei (MACs) and micronuclei (MICs) are counted as well; an EB lying over 
 4. **Export answer key (ebmn tune)** for tuning, and **Save reviewed tables** for statistics
    (`results/reviewed_results.csv`, `results/reviewed_cells.csv`: one row per EB / cell with the final
    numbers; `results/review_counts_images.csv` and `review_counts_groups.csv`: per image and per strain, cells
-   found, counted and excluded and why, EBs G / B, MACs, MICs and mitotic MICs; who reviewed what and when
+   found, counted and excluded and why, EBs G / B / S, MACs, MICs and mitotic MICs; who reviewed what and when
    is in `review/`). Every click is saved at once with your name and
    the time in `review/audit_log.csv`.
 
@@ -314,7 +320,7 @@ not from lab images.
    | --- | --- |
    | `results/summary.csv` | One row per image and data type (raw or deconvolved): EBs measured, good/bad/saturated, mean area and intensity of good EBs |
    | `results/all_results.csv` | Every FIJIDTAcc row from every image, for statistics |
-   | `results/reviewed_results.csv`, `reviewed_cells.csv` | The same with your review: final G/B, fixed areas (with their slice and centre), cells kept, MAC/MIC counts |
+   | `results/reviewed_results.csv`, `reviewed_cells.csv` | The same with your review: final G/B/S, fixed areas (with their slice and centre), cells kept, MAC/MIC counts |
    | `results/review_counts_images.csv`, `review_counts_groups.csv` | Counts per image and per group: cells found / counted / excluded (why), EBs G/B/S, MACs, MICs, mitotic MICs |
    | `results/selection_checks.csv` | From `ebmn review checks`: every selection that looks wrong, and why |
    | `review/` | Your reviews, the review sample and the audit log (who changed what, when) |
