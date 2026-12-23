@@ -74,7 +74,10 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
   `cells.csv` (counts as `macs`/`mics`), append-only `audit_log.csv` (reviewer, time, old -> new; "All good" (edge cells -> exclude, EBs untouched) =
   `accept_ebs`/`accept_cells`, edits = field `edit`); `results/reviewed_*.csv` are slim (`slim_results`/`slim_cells`); `make_sample` (random, even over
   group strata, capped per image, seeded); `export_labels` = `ebmn tune --labels` answer key. A fixed selection can move: `slice`/`center_x`/`center_y` in
-  `ebs.csv`, `moved_row` applies them, tables get `Final Slice`/`Final Center X/Y`. `selection_check` (tiny, far slice,
+  `ebs.csv`. Reviews are keyed by mark / cell number: `ws.save_results` and `ws.save_cells` call `follow_marks` /
+  `follow_cells` when numbers change (`relabel=False, follow=False` for edits that keep them). Unsaved outlines:
+  `widget.keep_outlines` before anything that replaces the Cells layer. `moved_row` applies the moved selection,
+  tables get `Final Slice`/`Final Center X/Y`. `selection_check` (tiny, far slice,
   off the mark, smaller than the spot; look-only) + `ebmn review checks`; `counts` = per image / per group tallies. MICs marked slice by slice: `mic_points`/`save_mic_points`
   (`review/mic_points.csv`, sets the cell's `mics`/`mitotic`), window `CellSlicesDialog` (also look-only: per-channel levels, zoom/pan, intensity read-out, line profile `review_pictures.profile_plot`); MIC-like spots at an EB mark
   (not counted by `cells.nuclei`) are offered as "EB or MIC?". Count boxes ignore a stray mouse wheel (`CountBox`). Pictures in

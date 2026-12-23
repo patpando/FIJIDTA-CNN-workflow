@@ -661,6 +661,8 @@ class EBMNWidget(QWidget):
             self._psf_changed()
 
     def _channel_changed(self, _):
+        if self.ws is not None:
+            self.ws.save_settings(dapi_channel=self.channel.value())
         if self.path is not None and self.dapi is not None:
             self.save_marks()
             self.load(self.path)
@@ -748,7 +750,13 @@ class EBMNWidget(QWidget):
         data = self.data_dir.text() or None
         self._auto_ws = auto
         old = {str(DEFAULT_TRAINING), str(self.ws.training_csv) if self.ws is not None else ""}
-        self.ws = Workspace(folder, data_dir=data, dapi_channel=self.channel.value())
+        self.ws = Workspace(folder, data_dir=data)
+        if self.ws.existed and self.ws.settings.get("dapi_channel"):  # this output folder's own channel
+            self.channel.blockSignals(True)
+            self.channel.setValue(int(self.ws.settings["dapi_channel"]))
+            self.channel.blockSignals(False)
+        else:
+            self.ws.save_settings(dapi_channel=self.channel.value())
         saved_psf = self.ws.settings.get("psf")
         if self.ws.settings.get("uses"):
             self.set_uses(self.ws.settings["uses"])  # this output folder's body type, objective, microscope
@@ -833,6 +841,12 @@ class EBMNWidget(QWidget):
 
     def _pick_image(self, row):
         if 0 <= row < len(self.images) and self.images[row] != self.path:
+            if not self.keep_outlines():  # stay on this image
+                if self.path in self.images:
+                    self.image_list.blockSignals(True)
+                    self.image_list.setCurrentRow(self.images.index(self.path))
+                    self.image_list.blockSignals(False)
+                return
             self.save_marks()
             self.load(self.images[row])
 
@@ -1619,6 +1633,7 @@ class EBMNWidget(QWidget):
         if save and self.path is not None and self._ensure_workspace() is not None:
             self.ws.save_results(self.path, table, variant)
             self._refresh_list()
+            self._review_follows()
         data, features, colors, sizes = convert.results_layer(table, self.info.get("pixel_um", 1.0))
         if RESULTS in self.viewer.layers:
             self.viewer.layers.remove(RESULTS)
@@ -1683,6 +1698,8 @@ class EBMNWidget(QWidget):
         """Outline the cells of the open image (a background job); fix them, then Save cells."""
         if self.path is None:
             return self._say("Open a stack first.")
+        if not self.keep_outlines():
+            return
         px = self.info.get("pixel_um")
         if not px or self.calib.get("pixel_um", (None,))[0] is None:
             return self._say("Set the pixel size under Image info first (cell sizes are in µm).")
@@ -1711,6 +1728,8 @@ class EBMNWidget(QWidget):
         if signal is not None:
             self.viewer.add_image(signal, name=CELL_SIGNAL, scale=sc, colormap="gray", opacity=0.6, visible=False)
         lay = self.viewer.add_labels(np.asarray(labels).astype(np.int32), name=CELLS, scale=sc, opacity=0.5)
+        self._cells_base = np.array(lay.data, copy=True)  # to see what was changed by hand since
+        self._cells_new = not saved  # found just now: numbers may differ from the saved cells'
         lay.contour = 2  # outlines only, so the EBs inside stay visible
         lay.brush_size = 15
         self._update_cell_counts()
@@ -1740,6 +1759,55 @@ class EBMNWidget(QWidget):
             return self._say(f"Cell {cell} is not on the 'Cells' layer: select the Cells layer and pick the cell's "
                              "number (or click it with the colour picker), then try again.")
         self.cells_note.setText(f"Cell {cell}: {outline.HELP} Then Done, and Save cells + count EBs.")
+
+    def outlines_changed(self) -> bool:
+        """Were cell outlines changed by hand (painted, dragged, drawn) and not saved yet?"""
+        from .review import DRAW_LAYER
+
+        lay, drawn = self._layer(CELLS), self._layer(DRAW_LAYER)
+        if lay is None:
+            return False
+        base = getattr(self, "_cells_base", None)
+        return (drawn is not None and len(drawn.data) > 0) or (base is not None and not np.array_equal(lay.data, base))
+
+    def ask_outlines(self) -> str:
+        """Unsaved outline changes are about to be lost: ``save``, ``discard`` or ``cancel``."""
+        from qtpy.QtWidgets import QMessageBox
+
+        box = QMessageBox(QMessageBox.Warning, "Outlines not saved",
+                          f"You changed cell outlines on {self.path.name} and have not saved them.",
+                          QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, self.review_window or self)
+        box.setInformativeText("Save them, throw them away, or cancel and go back to them?")
+        box.setDefaultButton(QMessageBox.Save)
+        r = box.exec_() if hasattr(box, "exec_") else box.exec()
+        return {QMessageBox.Save: "save", QMessageBox.Discard: "discard"}.get(r, "cancel")
+
+    def keep_outlines(self) -> bool:
+        """Before anything that would drop unsaved outline changes: ask. False = cancelled, do nothing."""
+        if not self.outlines_changed():
+            return True
+        what = self.ask_outlines()
+        if what == "cancel":
+            return False
+        from . import outline
+        from .review import DRAW_LAYER
+
+        if what == "save":
+            self.save_cells()
+        else:
+            outline.stop(self, undo=True)
+            if self._layer(DRAW_LAYER) is not None:
+                self.viewer.layers.remove(DRAW_LAYER)
+            self._layer(CELLS).data = self._cells_base.copy()
+        return True
+
+    def cells_now_saved(self, labels):
+        """The Cells layer shows ``labels`` as they are on disk: nothing unsaved."""
+        lay = self._layer(CELLS)
+        if lay is not None:
+            lay.data = np.asarray(labels).astype(np.int32)
+            self._cells_base = np.array(lay.data, copy=True)
+            self._cells_new = False
 
     def _update_cell_counts(self, table: pd.DataFrame | None = None):
         """A text label on each cell: how many marks are in it (flagged cells in orange)."""
@@ -1774,15 +1842,31 @@ class EBMNWidget(QWidget):
         from .. import cells
         from . import outline
 
+        from .review import DRAW_LAYER
+
         outline.stop(self)  # the cell numbers can change below; the points' cell would be stale
+        drawn = self._layer(DRAW_LAYER)
+        if drawn is not None:  # 'Redraw…' in the review window: the drawing is that cell's outline
+            c = drawn.metadata.get("ebmn_cell")
+            if len(drawn.data) and c:
+                lay.data = cells.polygon(np.asarray(lay.data), int(c), np.asarray(drawn.data[-1])[:, -2:]).astype(np.int32)
+            self.viewer.layers.remove(DRAW_LAYER)
         self.save_marks()
         px = self.info.get("pixel_um", 1.0)
         labels = np.asarray(lay.data)
         dapi = self.dapi if not hasattr(self.dapi, "compute") else cells.projection(self.dapi, "max")
-        table = self.ws.save_cells(self.path, labels, px, self.marks(), dapi, self._cells_cfg())
+        before, _ = self.ws.load_cells(self.path)
+        fresh = before is None or getattr(self, "_cells_new", True)
+        # saved cells keep their numbers, so their reviews stay theirs; cells found again get 1..n and the
+        # reviews go with them
+        table = self.ws.save_cells(self.path, labels, px, self.marks(), dapi, self._cells_cfg(), relabel=fresh,
+                                   follow=fresh)
         saved, _ = self.ws.load_cells(self.path)
-        if saved is not None and not np.array_equal(saved, labels):  # renumbered 1..n
-            lay.data = saved.astype(np.int32)
+        if before is not None and not fresh:
+            from ..review import Review
+
+            Review(self.ws).cells_painted(self.ws.image_id(self.path), before, saved)
+        self.cells_now_saved(saved)
         self._update_cell_counts(table)
         sm = cells.summary(table)
         counted = "good EBs (FIJIDTAcc)" if sm["counted"] == "ebs_good" else "marked EBs"
@@ -1794,7 +1878,13 @@ class EBMNWidget(QWidget):
         self._refresh_list()
         if self.compare_window is not None and self.compare_window.isVisible():
             self.compare_window.refresh(recollect=True)
+        self._review_follows()
         return table
+
+    def _review_follows(self):
+        """The open review window shows what was measured or saved here."""
+        if self.review_window is not None and self.review_window.isVisible() and self._then is None:
+            self.review_window.reload(keep_place=True)
 
     def _show_saved_cells(self):
         if self.ws is None or self.path is None:

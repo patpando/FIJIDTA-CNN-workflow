@@ -39,8 +39,8 @@ def main(argv: list[str] | None = None) -> int:
     ce = sub.add_parser("cells", help="outline cells and count EBs per cell (saved in a workspace)")
     ce.add_argument("images", help="TIFF file or folder (subfolders included)")
     ce.add_argument("-w", "--workspace", default="ebmn_output", help="workspace folder (default ebmn_output)")
-    ce.add_argument("-c", "--config", default="tetrahymena_eb_40x",
-                    help="preset name, or body/objective/microscope such as mn/63x/confocal")
+    ce.add_argument("-c", "--config", help="preset name, or body/objective/microscope such as mn/63x/confocal (default: the "
+                         "workspace's own settings; tetrahymena_eb_40x for a new one)")
     ce.add_argument("--channel", type=int, help="DAPI channel (default: config image.dapi_channel)")
     ce.add_argument("--outline", choices=["dapi", "fluorescence", "dic"], help="what the cells are outlined on")
     ce.add_argument("--model", help="outline with this trained cell model (.pth from ebmn model train)")
@@ -169,7 +169,7 @@ def main(argv: list[str] | None = None) -> int:
             from .stack import list_images
             from .workspace import Workspace
 
-            ws = Workspace(a.workspace, data_dir=a.images, config=a.config)
+            ws = Workspace.for_images(a.workspace, a.images, default_config=a.config)
             for path in list_images(a.images):
                 ws.save_candidates(path, pts[pts["image"] == path.name], a.weights or load_config(a.config)["detect"]["weights"])
         if a.overlay_csv:
@@ -192,7 +192,12 @@ def main(argv: list[str] | None = None) -> int:
         from .batch import cells_images
         from .workspace import Workspace
 
-        cfg = load_config(a.config)
+        from .workspace import WORKSPACE_FILE
+
+        f = Path(a.workspace) / WORKSPACE_FILE  # an existing workspace's own settings, unless -c names others
+        own = Workspace(a.workspace).settings if f.exists() else {}
+        name = a.config or own.get("config") or "tetrahymena_eb_40x"
+        cfg = load_config(name)
         cs = cfg.setdefault("cells", {})
         if a.outline:
             cs["outline"] = a.outline
@@ -200,10 +205,10 @@ def main(argv: list[str] | None = None) -> int:
             cs["outline_channel"] = a.outline_channel
         if a.model:
             cs.update(outline="model", outline_model=a.model)
-        ch = a.channel or int(cfg["image"]["dapi_channel"])
+        ch = a.channel or int((not a.config and own.get("dapi_channel")) or cfg["image"]["dapi_channel"])
         src = Path(a.images)
         files = [src] if src.is_file() else list(stack.list_images(src))
-        ws = Workspace(a.workspace, data_dir=src if src.is_dir() else src.parent, config=a.config)
+        ws = Workspace.for_images(a.workspace, src, config=a.config, default_config=name)
 
         def pixel_um(p):
             return a.pixel_um or ws.image_info(p).get("pixel_um") or stack.stack_info(p).pixel_um

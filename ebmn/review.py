@@ -63,6 +63,9 @@ EB_FIELDS = {"quality": QUALITY, "mic": MIC, "selection": SELECTION, "note": Non
 CELL_FIELDS = {"keep": KEEP, "outline": OUTLINE, "macs": None, "mics": None, "mitotic": None, "note": None}
 
 
+MOVED_PX = 15.0  # a mark this close to where it was is the same EB, nudged; farther is another EB
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
@@ -152,8 +155,28 @@ class Review:
         self.dir = Path(ws.root) / REVIEW_DIR
         self.dir.mkdir(parents=True, exist_ok=True)
         self._reviewer = reviewer
+        self._seen: dict[str, tuple | None] = {}
+        self._load()
+
+    def _load(self):
+        for name in ("ebs.csv", "cells.csv"):
+            self._seen[name] = self._stamp(name)
         self.ebs = self._read("ebs.csv", EB_COLUMNS)
         self.cells = self._read("cells.csv", CELL_COLUMNS, CELL_ALIASES)
+        self._eb_idx = self._cell_idx = None
+
+    def _stamp(self, name: str) -> tuple | None:
+        f = self.dir / name
+        if not f.exists():
+            return None
+        s = f.stat()
+        return s.st_mtime_ns, s.st_size
+
+    def _sync(self):
+        """Read the files again if something else wrote them since (a measurement that renumbered the marks, a
+        reset, another window), so a change here never writes an old copy over them."""
+        if getattr(self, "_held", None) is None and any(self._stamp(k) != v for k, v in self._seen.items()):
+            self._load()
 
     def _read(self, name, cols, aliases: dict | None = None) -> pd.DataFrame:
         f = self.dir / name
@@ -199,6 +222,7 @@ class Review:
 
         @contextmanager
         def held():
+            self._sync()
             self._held = []
             try:
                 yield self
@@ -257,6 +281,7 @@ class Review:
         value = _s(value)
         if allowed and value and value not in allowed:
             raise ValueError(f"{field} must be one of {allowed} (or empty), not {value!r}")
+        self._sync()
         i = self._eb_index(image_id, mark, data)
         if i is None:
             i = len(self.ebs)
@@ -278,6 +303,8 @@ class Review:
         if field == "selection" and value in ("ok", ""):
             for k in FIX_KEYS:
                 if k in self.ebs:
+                    if not _blank(self.ebs.at[i, k]):  # the log keeps the fix that was taken away
+                        self.log(image_id, "EB", f"{data} mark {int(mark)}", k, self.ebs.at[i, k], "", note)
                     self.ebs.at[i, k] = ""
         self.ebs.at[i, "reviewer"] = self.reviewer
         self.ebs.at[i, "updated"] = _now()
@@ -288,12 +315,19 @@ class Review:
     def _save_ebs(self):
         if getattr(self, "_held", None) is not None:
             return
-        self.ebs.to_csv(self.dir / "ebs.csv", index=False)
+        self._write("ebs.csv", self.ebs)
 
     def _save_cells(self):
         if getattr(self, "_held", None) is not None:
             return
-        self.cells.to_csv(self.dir / "cells.csv", index=False)
+        self._write("cells.csv", self.cells)
+
+    def _write(self, name: str, t: pd.DataFrame):
+        """Written beside the file, then swapped in: a crash halfway never leaves half a review file."""
+        tmp = self.dir / f"{name}.tmp"
+        t.to_csv(tmp, index=False)
+        tmp.replace(self.dir / name)
+        self._seen[name] = self._stamp(name)
 
     # -------------------------------------------------------------- redrawn selections
     def selections_path(self, image_id) -> Path:
@@ -353,6 +387,7 @@ class Review:
             raise ValueError(f"{field} must be one of {allowed} (or empty), not {value!r}")
         if field in ("macs", "mics", "mitotic") and value:
             value = str(int(float(value)))
+        self._sync()
         i = self._cell_index(image_id, cell)
         if i is None:
             i = len(self.cells)
@@ -403,6 +438,7 @@ class Review:
                 continue
             t.insert(0, "image_id", iid)
             t["stratum"] = st.get(iid, "")
+            t["duplicate_of"] = duplicates(t)
             mc = self._marks_cells(iid)
             if len(mc) and {"x", "y"} <= set(mc) and {"User X", "User Y"} <= set(t):
                 key = lambda a, b: (np.round(a.astype(float), 1).astype(str) + "," + np.round(b.astype(float), 1).astype(str))  # noqa: E731
@@ -442,6 +478,16 @@ class Review:
                                               on=["image_id", "data", "Mark"], how="left")
         for c in cols.values():
             t[c] = t[c].where(t[c].notna(), "")
+        # a re-measured image may number its marks differently: flag reviews whose mark moved
+        if {"User X", "User Y"} <= set(t):
+            rx, ry = pd.to_numeric(t["_rx"], errors="coerce"), pd.to_numeric(t["_ry"], errors="coerce")
+            off = np.hypot(rx - t["User X"].astype(float), ry - t["User Y"].astype(float))
+            other = rx.notna() & (off > MOVED_PX)  # another EB now has this number: the review is not of it
+            for c in cols.values():
+                if c not in ("_rx", "_ry"):
+                    t[c] = t[c].where(~other, "")
+            t["Review note"] = np.where(other, "review of another EB (marks renumbered): not used", np.where(
+                rx.notna() & (off > 1.0), "mark moved since review: check", t["Review note"]))
         auto = t["Quality"].astype(str)
         fiji = t["FIJIDTAcc Quality"].astype(str) if "FIJIDTAcc Quality" in t else auto
         fiji = fiji.where(~fiji.isin(["", "nan"]), auto)
@@ -449,11 +495,6 @@ class Review:
         final = np.where(q.isin(QUALITY), q, np.where(mic == "MIC", "B", np.where(mic == "not MIC", fiji, auto)))
         t["Reviewed Quality"] = final
         t["reviewed"] = (q.isin(QUALITY) | mic.isin(MIC) | t["Selection review"].astype(str).isin(SELECTION))
-        # a re-measured image may number its marks differently: flag reviews whose mark moved
-        if {"User X", "User Y"} <= set(t):
-            rx, ry = pd.to_numeric(t["_rx"], errors="coerce"), pd.to_numeric(t["_ry"], errors="coerce")
-            moved = rx.notna() & ((rx - t["User X"].astype(float)).abs() + (ry - t["User Y"].astype(float)).abs() > 1.0)
-            t["Review note"] = np.where(moved, "mark moved since review: check", t["Review note"])
         area = pd.to_numeric(t["Reviewed Area"], errors="coerce")
         t["Final Area"] = area.where(area.notna(), pd.to_numeric(t.get("Area"), errors="coerce"))
         for c in ("Slice", "Center X", "Center Y"):  # where the measured selection is (moved in review or FIJIDTAcc's)
@@ -522,18 +563,14 @@ class Review:
             return t
         t["ebs_good_reviewed"] = pd.NA
         for iid in ids:
-            res = self._image_results(iid)
             f = root / iid / "cells.tif"
-            if res.empty or not f.exists() or not {"User X", "User Y"} <= set(res):
+            if not f.exists():
                 continue
             import tifffile
 
-            labels = cells_mod.fill_holes(tifffile.imread(f))
-            res.insert(0, "image_id", iid)
-            res = self.with_reviews(res)
-            g = res[res["Reviewed Quality"] == "G"]
-            yi, xi = cells_mod._pixel(g["User X"], g["User Y"], labels.shape)
-            n = np.bincount(labels[yi, xi], minlength=int(labels.max()) + 1)
+            n = self.good_per_cell(iid, cells_mod.fill_holes(tifffile.imread(f)))
+            if n is None:
+                continue
             m = t["image_id"] == iid
             t.loc[m, "ebs_good_reviewed"] = [int(n[c]) if c < len(n) else 0 for c in t.loc[m, "cell"].astype(int)]
         out = Path(self.ws.root) / "results"
@@ -609,6 +646,115 @@ class Review:
         per_group.to_csv(out / "review_counts_groups.csv", index=False)
         return per_image, per_group
 
+    # -------------------------------------------------------------- reviews follow renumbered marks and cells
+    def follow_marks(self, image_id, new_of: dict[int, int | None], data: str = "raw") -> int:
+        """The image's marks were renumbered (``new_of``: old mark -> new mark, None = deleted): reviews, redrawn
+        outlines and the review sample follow. A deleted mark's review is dropped (the audit log keeps it).
+        Returns the reviews moved or dropped."""
+        if all(k == v for k, v in new_of.items()):
+            return 0
+        iid, n, entries = str(image_id), 0, []
+        self._sync()
+        m = pd.to_numeric(self.ebs["mark"], errors="coerce")
+        mine = (self.ebs["image_id"] == iid) & (self.ebs["data"] == data) & m.notna()
+        gone = []
+        for i in self.ebs.index[mine]:
+            old = int(m[i])
+            new = new_of.get(old, old)
+            if new == old:
+                continue
+            n += 1
+            if new is None:
+                gone.append(i)
+            else:
+                self.ebs.at[i, "mark"] = str(new)
+            entries.append((iid, "EB", f"{data} mark {old}", "mark", old, _s(new),
+                            "mark deleted: its review dropped" if new is None else "marks renumbered: the review follows"))
+        if n:
+            self.ebs = self.ebs.drop(index=gone).reset_index(drop=True)
+            self._eb_idx = None
+            self._save_ebs()
+            self.log_many(entries)
+        f = self.selections_path(iid)
+        if f.exists():
+            with np.load(f) as z:
+                have = dict(z)
+            out = {}
+            for k, v in have.items():
+                d, _, rest = k.partition("_")
+                mark, _, tail = rest.partition("_")
+                new = new_of.get(int(mark), int(mark)) if d == data else int(mark)
+                if new is not None:
+                    out[f"{d}_{new}" + (f"_{tail}" if tail else "")] = v
+            np.savez_compressed(f, **out)
+        s = self.sample()
+        here = (s["image_id"].astype(str) == iid) & (s["data"].astype(str) == data) if len(s) else None
+        if here is not None and here.any():
+            to = s.loc[here, "mark"].astype(int).map(lambda k: new_of.get(k, k))
+            s = s.drop(index=to.index[to.isna()])
+            to = to.dropna().astype(int)
+            s.loc[to.index, "mark"] = to
+            s.to_csv(self.dir / "sample.csv", index=False)
+        return n
+
+    def follow_cells(self, image_id, old: np.ndarray, new: np.ndarray) -> int:
+        """The image's cells were saved again with other numbers (``old`` / ``new`` label images): each cell's
+        review goes with the cell, found by overlap. A cell that is gone loses its review (the audit log keeps
+        it). Returns the reviews moved or dropped."""
+        iid = str(image_id)
+        self._sync()
+        m = pd.to_numeric(self.cells["cell"], errors="coerce")
+        mine = self.cells.index[(self.cells["image_id"] == iid) & m.notna()]
+        if not len(mine) or np.shape(old) != np.shape(new) or np.array_equal(old, new):
+            return 0
+        found = []
+        for i in mine:
+            c = int(m[i])
+            over = np.bincount(np.asarray(new)[np.asarray(old) == c].ravel().astype(int), minlength=1)
+            over[0] = 0
+            best = int(np.argmax(over))
+            if c < len(over) and over[c] == over[best]:
+                best = c
+            found.append((i, c, best, int(over[best])))
+        taken: dict[int, int] = {}
+        for i, _c, best, k in sorted(found, key=lambda x: -x[3]):  # two cells made one: the bigger part's review
+            if k:
+                taken.setdefault(best, i)
+        n, entries, gone = 0, [], []
+        for i, c, best, _k in found:
+            stays = taken.get(best) == i
+            if stays and best == c:
+                continue
+            n += 1
+            if stays:
+                self.cells.at[i, "cell"] = str(best)
+            else:
+                gone.append(i)
+            entries.append((iid, "cell", f"cell {c}", "cell", c, best if stays else "",
+                            "cells renumbered: the review follows" if stays else "cell gone: its review dropped"))
+        if n:
+            self.cells = self.cells.drop(index=gone).reset_index(drop=True)
+            self._cell_idx = None
+            self._save_cells()
+            self.log_many(entries)
+        return n
+
+    def good_per_cell(self, image_id, labels: np.ndarray) -> np.ndarray | None:
+        """Good EBs in each cell (index = cell number) by the *reviewed* calls; None if not measured."""
+        from . import cells as cells_mod
+
+        res = self._image_results(image_id)
+        if res.empty or not {"User X", "User Y"} <= set(res):
+            return None
+        res.insert(0, "image_id", str(image_id))
+        res = self.with_reviews(res)
+        g = res[res["Reviewed Quality"] == "G"]
+        n = int(labels.max()) + 1
+        if not len(g):
+            return np.zeros(n, int)
+        yi, xi = cells_mod._pixel(g["User X"], g["User Y"], labels.shape)
+        return np.bincount(labels[yi, xi], minlength=n)
+
     # -------------------------------------------------------------- "All good"
     def accept_ebs(self, rows: pd.DataFrame, note: str = "All good") -> int:
         """Confirm the automatic calls of these EBs (rows of :meth:`queue`) in one go: quality = the automatic
@@ -674,7 +820,8 @@ class Review:
     def cell_edited(self, image_id, cell: int, what: str, other: int | None = None, new: int | None = None):
         """Log a cell edit (``what``: grown, shrunk, redrawn, merged, split, deleted) and keep the reviews
         right: the outline review becomes ``fixed``; a merged-away or deleted cell's review row is dropped
-        (the log keeps it); the new half of a split cell starts without a review."""
+        (the log keeps it); the new half of a split cell starts without a review. After a split or merge it is
+        another cell, so keep / exclude and the counts set by hand are cleared (logged) and show as found."""
         detail = {"merged": f"cell {other} merged into it", "split": f"new cell {new}"}.get(what, "")
         with self.many():
             self.log(image_id, "cell", f"cell {int(cell)}", "edit", "", what, detail)
@@ -683,7 +830,25 @@ class Review:
                 return
             if other is not None and what == "merged":
                 self._drop_cell(image_id, other)
+            if what in ("split", "merged"):
+                cur = self.cell(image_id, cell)
+                for k in ("keep", "macs", "mics", "mitotic"):
+                    if cur.get(k):
+                        self.set_cell(image_id, cell, k, "", what)
             self.set_cell(image_id, cell, "outline", "fixed", what)
+
+    def cells_painted(self, image_id, old: np.ndarray, new: np.ndarray, skip=()) -> list[int]:
+        """Outlines were changed by hand on the whole label image, numbers kept: every changed cell is logged and
+        its outline review becomes ``fixed`` (a cell painted away loses its review). Returns the changed cells."""
+        old, new = np.asarray(old), np.asarray(new)
+        if old.shape != new.shape:
+            return []
+        diff = old != new
+        before, after = set(np.unique(old).tolist()) - {0}, set(np.unique(new).tolist()) - {0}
+        changed = sorted((set(old[diff].tolist()) | set(new[diff].tolist())) - {0} - set(skip))
+        for c in changed:
+            self.cell_edited(image_id, c, "deleted" if c not in after else "redrawn" if c in before else "added")
+        return changed
 
     def _drop_cell(self, image_id, cell):
         i = self._cell_index(image_id, cell)
@@ -772,6 +937,54 @@ class Review:
                          f"{s['cell_outlines_fixed']} outlines fixed, {s['cell_counts_changed']} with nuclei counts changed.")
         parts.append(f"{s['changes_logged']} changes in the audit log.")
         return " ".join(parts)
+
+
+def duplicates(t: pd.DataFrame) -> list:
+    """For each EB of one image's results: the earlier mark that is the same EB (FIJIDTAcc's rule: exactly the
+    same measured centre), else NA. FIJIDTAcc makes the later one bad, so the EB counts once."""
+    if not {"Mark", "Center X", "Center Y"} <= set(t):
+        return [pd.NA] * len(t)
+    first: dict[tuple, int] = {}
+    out: dict = {}
+    for i, r in t.sort_values("Mark").iterrows():
+        k = (r["Center X"], r["Center Y"])
+        out[i] = pd.NA if pd.isna(k[0]) or k not in first else first[k]
+        first.setdefault(k, int(r["Mark"]))
+    return [out[i] for i in t.index]
+
+
+def renumbered(old: pd.DataFrame, new: pd.DataFrame) -> dict[int, int | None]:
+    """Old mark -> new mark after an image was measured again (two FIJIDTAcc tables): the mark at the same place
+    (same slice first), else the mark with the same number if it was only nudged (``MOVED_PX``), else None."""
+    need = {"Mark", "User X", "User Y"}
+    if old is None or not len(old) or not need <= set(old) or not need <= set(new):
+        return {}
+
+    def rows(t):
+        z = t["User Slice"] if "User Slice" in t else [0] * len(t)
+        return {int(m): (float(x), float(y), s) for m, x, y, s in zip(t["Mark"], t["User X"], t["User Y"], z)}
+
+    a, b = rows(old), rows(new)
+    out: dict[int, int | None] = {}
+    free = dict(b)
+
+    def take(ok):
+        for m, p in a.items():
+            if m in out:
+                continue
+            hits = [k for k, q in free.items() if ok(m, p, k, q)]
+            if hits:
+                out[m] = m if m in hits else hits[0]
+                free.pop(out[m])
+
+    def at(p, q, r=1.0):
+        return np.hypot(p[0] - q[0], p[1] - q[1]) <= r
+
+    take(lambda m, p, k, q: m == k and at(p, q) and p[2] == q[2])
+    take(lambda m, p, k, q: at(p, q) and p[2] == q[2])
+    take(lambda m, p, k, q: at(p, q))
+    take(lambda m, p, k, q: m == k and at(p, q, MOVED_PX))
+    return {m: out.get(m) for m in a}
 
 
 # ------------------------------------------------------------------------------------------ slim tables
@@ -1063,6 +1276,43 @@ def mic_points(ws, image_id=None, cell=None) -> pd.DataFrame:
     if cell is not None:
         t = t[pd.to_numeric(t["cell"], errors="coerce") == int(cell)]
     return t.reset_index(drop=True)
+
+
+def follow_mic_points(ws, image_id, old: np.ndarray, new: np.ndarray) -> int:
+    """The image's cells changed (``old`` / ``new`` label images: split, merged, deleted, renumbered): each marked MIC
+    goes with the cell it lies in now, one outside every outline with the cell its own became. The MICs of a cell
+    that is gone are dropped. Returns the points changed."""
+    allp = mic_points(ws)
+    mine = allp.index[allp["image_id"].astype(str) == str(image_id)]
+    old, new = np.asarray(old), np.asarray(new)
+    if not len(mine) or old.shape != new.shape or np.array_equal(old, new):
+        return 0
+    became: dict[int, int] = {}
+
+    def cell_now(c: int) -> int:
+        if c not in became:
+            n = np.bincount(new[old == c].ravel().astype(int), minlength=c + 1)
+            n[0] = 0
+            became[c] = c if n[c] and n[c] == n.max() else int(np.argmax(n))
+        return became[c]
+
+    n, gone = 0, []
+    H, W = old.shape
+    for i in mine:
+        c = int(allp.at[i, "cell"])
+        x, y = int(float(allp.at[i, "x"])), int(float(allp.at[i, "y"]))
+        inside = 0 <= x < W and 0 <= y < H and old[y, x] == c
+        to = (int(new[y, x]) if inside else 0) or cell_now(c)
+        if to == c:
+            continue
+        n += 1
+        if to:
+            allp.at[i, "cell"] = to
+        else:
+            gone.append(i)
+    if n:
+        allp.drop(index=gone)[MIC_POINT_COLUMNS].to_csv(mic_points_path(ws), index=False)
+    return n
 
 
 def save_mic_points(review: Review, image_id, cell, points: pd.DataFrame) -> tuple[int, int]:

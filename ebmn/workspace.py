@@ -70,12 +70,30 @@ class Workspace:
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         f = self.root / WORKSPACE_FILE
+        self.existed = f.exists()
         self.settings = yaml.safe_load(f.read_text()) if f.exists() else {"created": _now()}
         for k, v in (("data_dir", str(Path(data_dir).resolve()) if data_dir else None),
                      ("config", config), ("dapi_channel", dapi_channel)):
             if v is not None:
                 self.settings[k] = v
         f.write_text(yaml.safe_dump(self.settings, sort_keys=False))
+
+    @classmethod
+    def for_images(cls, root: str | Path, images: str | Path, config: str | None = None,
+                   default_config: str | None = None) -> Workspace:
+        """The workspace a command works in. A new one gets the images' folder and the settings; an existing one
+        keeps its data folder, settings and image ids: images from elsewhere are added as an extra folder, and the
+        settings change only when ``config`` is given."""
+        src = Path(images)
+        folder = src if src.is_dir() and src.suffix.lower() != ".zarr" else src.parent
+        if not (Path(root) / WORKSPACE_FILE).exists():
+            return cls(root, data_dir=folder, config=config or default_config)
+        ws = cls(root, config=config)
+        known = set(ws.manifest()["image_path"].astype(str))
+        inside = any(folder.resolve().is_relative_to(d) for d in ws.data_dirs)
+        if not inside and str(src.resolve()) not in known:
+            ws.add_data_dir(folder)
+        return ws
 
     def save_settings(self, **values):
         """Remember app settings (e.g. the PSF) with this workspace."""
@@ -202,7 +220,14 @@ class Workspace:
     def save_results(self, image_path, table: pd.DataFrame, variant: str = "raw", collect: bool = True) -> Path:
         d = self.image_dir(image_path)
         f = d / self._results_name(variant)
+        before = pd.read_csv(f) if f.exists() and (self.root / "review").exists() else None
         table.to_csv(f, index=False)
+        if before is not None:  # marks deleted or added since: reviews stay with their EBs
+            from .review import Review, renumbered
+
+            new_of = renumbered(before, table)
+            if any(k != v for k, v in new_of.items()):
+                Review(self).follow_marks(self.image_id(image_path), new_of, variant)
         if variant == "raw":
             q = table["Quality"].astype(str) if "Quality" in table else pd.Series(dtype=str)
             self.update(image_path, status="measured", n_measured=len(table), n_good=int((q == "G").sum()))
@@ -259,10 +284,13 @@ class Workspace:
         return self.root / "images" / self.image_id(image_path) / "cells.tif"
 
     def save_cells(self, image_path, labels, pixel_um: float, marks: pd.DataFrame | None = None,
-                   dapi=None, cfg: dict | None = None, collect: bool = True, relabel: bool = True) -> pd.DataFrame:
+                   dapi=None, cfg: dict | None = None, collect: bool = True, relabel: bool = True,
+                   follow: bool = True) -> pd.DataFrame:
         """Save one image's cell outlines (``cells.tif``), its cell table (``cells.csv``, counting the
         marks and, if measured, FIJIDTAcc's good EBs) and every mark with its cell (``marks_cells.csv``).
-        ``relabel=False`` keeps the cell numbers (after a review edit, so reviews stay with their cells)."""
+        ``relabel=False`` keeps the cell numbers (after a review edit, so reviews stay with their cells).
+        ``follow``: the cells may have other numbers now, so their reviews are moved with them (by overlap);
+        False after an edit that kept the numbers."""
         import numpy as np
         import tifffile
 
@@ -275,6 +303,13 @@ class Workspace:
         if relabel:
             labels = relabel_sequential(labels)[0]  # cells 1..n, no gaps
         labels = cells_mod.fill_holes(labels)  # cells are whole: no holes inside
+        if (self.root / "review").exists() and (d / "cells.tif").exists():
+            from .review import Review, follow_mic_points
+
+            iid, before = self.image_id(image_path), tifffile.imread(d / "cells.tif")
+            follow_mic_points(self, iid, before, labels)
+            if follow:  # renumbered or found again: reviews stay with their cells
+                Review(self).follow_cells(iid, before, labels)
         tifffile.imwrite(d / "cells.tif", labels.astype("uint16" if labels.max() < 65536 else "uint32"),
                          imagej=True, resolution=(1 / pixel_um, 1 / pixel_um), metadata={"unit": "micron"},
                          compression="zlib")
@@ -316,7 +351,19 @@ class Workspace:
         table.to_csv(d / "cells.csv", index=False)
         marks = self.load_marks(image_path)
         if marks is not None and (d / "marks_cells.csv").exists():
-            cells_mod.assign(marks, labels, self._cells_pixel(image_path)).to_csv(d / "marks_cells.csv", index=False)
+            mc = cells_mod.assign(marks, labels, self._cells_pixel(image_path))
+            old = pd.read_csv(d / "marks_cells.csv")
+            if len(mc) and len(old) and {"over_mac", "um_to_mac"} <= set(old):  # known for marks that are still there
+                def at(t):
+                    return [f"{x:.1f},{y:.1f}" for x, y in zip(t["x"].astype(float), t["y"].astype(float))]
+
+                old = old.assign(_at=at(old)).drop_duplicates("_at").set_index("_at")
+                for c in ("over_mac", "um_to_mac"):
+                    mc[c] = pd.Series(at(mc), index=mc.index).map(old[c]).values
+                over = mc["over_mac"].astype(str).str.lower() == "true"
+                mc["cell_note"] = ["; ".join(x for x in (str(n), "over MAC" if o else "") if x)
+                                   for n, o in zip(mc["cell_note"].fillna(""), over)]
+            mc.to_csv(d / "marks_cells.csv", index=False)
         if collect:
             self.collect_cells()
         return table
