@@ -262,7 +262,8 @@ macronuclei (MACs) and micronuclei (MICs) are counted as well; an EB lying over 
    follows (press **I** and click the line to add a point, **X** and click a point to remove it, **D** to
    drag again), then **Save outline** (or **Cancel**). Each edit is saved at once and
    logged; cell numbers stay the same, so your other reviews stay with their cells. After a split or merge, set keep / exclude and the counts again.
-   If outline changes are not saved yet, the app asks before another button or image would drop them. (**Fix in viewer**
+   While outline changes are not saved, an orange bar at the top of the window says so (**Save outlines** /
+   **Undo changes**), and the app asks before another button, another image or closing would drop them. (**Fix in viewer**
    still paints by hand.) **✓ All good, next image** keeps every unflagged cell with its outline OK and
    excludes every cell touching the image edge (not a whole cell: it is left out of EBs per cell, but its EBs
    keep their own calls and still count; a Keep or Exclude you already gave stands). Other flagged cells are left for you (shown in orange: decide Keep or Exclude, then press it again). Cells are

@@ -24,3 +24,13 @@ def marked_stack(tmp_path):
     dst = tmp_path / "marked.tif"
     overlay.write_premarked(src, dst, pts, channel=2)
     return dst
+
+
+@pytest.fixture(autouse=True)
+def _no_waiting_dialogs(monkeypatch):
+    """A test that ends with unsaved outlines must not wait for an answer when its window closes."""
+    try:
+        from ebmn.ui.widget import EBMNWidget
+    except Exception:  # noqa: BLE001 - napari is not installed: nothing to close
+        return
+    monkeypatch.setattr(EBMNWidget, "ask_outlines", lambda self: "discard")
