@@ -38,7 +38,10 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
 - `ebmn/preprocess.py`, `ebmn/detect_cnn.py`: CNN1 ported from `CNN1EBClassifier.ipynb`.
 - `ebmn/overlay.py`: read/write Fiji point overlays in TIFFs (how "premarked" images are made).
 - `ebmn/ui/`: napari dock widget (`widget.py`), Qt-free layer conversions (`convert.py`), the loading window (`loading.py`: `Loading`, `loading.step`, `@loading.while_`; draws without taking input) and draggable cell-outline
-  points (`outline.py`: `cells.outline_points` on a shapes layer, the Cells layer follows; saved via `cells.polygon`).
+  points (`outline.py`: handles on the full outline, `cells.Outline`, so their number never changes the cell; the Cells
+  layer follows; saved via `cells.polygon`). Hover help: `hover.py` (`TIPS`, `hover(window)`); a test fails when a control
+  has none. Every shortcut needs a button that names its key and a place in the tab's *Keys* line. 2D layers over the
+  image use `blending=outline.ON_TOP`, else napari can hide them behind the stack.
   napari puts pixel centres on integers, ImageJ at +0.5; slices are 0-based in napari.
   Only `convert.py` handles that.
 - `ebmn/train.py`: human-in-the-loop training. Training set = points CSV + `image_path` + `label`

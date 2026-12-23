@@ -15,6 +15,7 @@ from qtpy.QtWidgets import QHBoxLayout, QPushButton, QSpinBox, QWidget
 
 POINTS_LAYER = "Cell outline (drag points)"
 LINE_LAYER = "Cell outline (line)"  # look only: the full outline while a point is dragged
+ON_TOP = "translucent_no_depth"  # else napari can hide flat (2D) layers behind the image stack
 SPACING_UM = 3.0  # one point every 3 µm along the outline, until another number is asked for
 MIN_POINTS, MAX_POINTS = 4, 120
 
@@ -48,10 +49,10 @@ class PointTools(QWidget):
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         self.modes = {}
-        for mode, text, tip in (("direct", "Drag", "Drag a point to move the outline (key D)."),
-                                ("vertex_insert", "+ Add", "Click on the outline to add a point there (key I)."),
-                                ("vertex_remove", "− Remove", "Click a point to take it away; the cell's shape "
-                                                              "stays (key X).")):
+        for mode, text, tip in (("direct", "Drag (D)", "Key D. Drag a point to move the outline."),
+                                ("vertex_insert", "Add (I)", "Key I. Click on the outline to add a point there."),
+                                ("vertex_remove", "Remove (X)", "Key X. Click a point to take it away; the cell's "
+                                                                 "shape stays.")):
             b = QPushButton(text)
             b.setCheckable(True)
             b.setToolTip(tip)
@@ -94,9 +95,9 @@ def start(main, cell: int, spacing_um: float = SPACING_UM):
     shape = cm.Outline(before, int(cell), getattr(main, "outline_count", None), spacing_um / px)
     stop(main)
     line = main.viewer.add_shapes([_closed(shape.line)], shape_type="path", name=LINE_LAYER, scale=cells_layer.scale,
-                                  edge_color="yellow", face_color="transparent", edge_width=0.5)
+                                  edge_color="yellow", face_color="transparent", edge_width=0.5, blending=ON_TOP)
     layer = main.viewer.add_shapes([shape.points], shape_type="polygon", name=POINTS_LAYER, scale=cells_layer.scale,
-                                   edge_color="transparent", face_color="transparent", edge_width=0.5)
+                                   edge_color="transparent", face_color="transparent", edge_width=0.5, blending=ON_TOP)
     layer.metadata.update(ebmn_cell=int(cell), ebmn_before=before, ebmn_outline=shape)
     _ready(main, layer)
 

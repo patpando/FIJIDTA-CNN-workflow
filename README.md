@@ -230,7 +230,8 @@ saved with your name and the time. FIJIDTAcc's tables are never changed: the rev
   says when EBs of the image have no call yet and offers to go to them; each change is logged as "All good".
 - **Cell tools**: **Split in 2** (midway between the cell's two MACs, through a MAC that is two touching
   ones, or across the middle; orange on cells flagged *large* or *2+ macronuclei*), **Merge** with a
-  neighbour, **Grow** / **Shrink** 1 µm, **Drag points…** (points around the outline: drag them and the cell follows, then **Save outline**),
+  neighbour, **Grow** / **Shrink** 1 µm, **Drag points…** (points around the outline: drag them and the cell follows, then **Save outline**; buttons **Drag (D)**,
+  **Add (I)** and **Remove (X)**, and a box for how many points: a few for an oval, more for a squeezed cell, the shape stays),
   **Redraw…** (polygon in the viewer, then **Save outline**) and
   **Delete**. Saved and recounted at once, logged, cell numbers kept. After a split or merge, keep / exclude and
   counts set by hand are cleared, since it is another cell. Outline changes not saved yet are asked about
@@ -250,7 +251,8 @@ saved with your name and the time. FIJIDTAcc's tables are never changed: the rev
   `mitotic_mics` those that are not the MAC's own spot.
 - **Channels shown** (top of the window): tick the channels to show beside DAPI and pick each one's
   colour (DIC and the MIC channel by default). EB rows show them at the measured slice; cell rows show
-  DIC's sharpest slice and the max projection of fluorescence channels. Each tab has a colour key:
+  DIC's sharpest slice and the max projection of fluorescence channels. Each tab lists its keyboard shortcuts at the top (every one also has a button), hovering over any
+  button or box says what it does, and there is a colour key:
   yellow circle = MIC, yellow dashed = MAC, red cross = mitotic MIC (flagged by the MIC check, or you
   said MIC), blue cross = EB.
 - **One image per page**, with all its EBs. Pictures load as you scroll. **Next not reviewed** finds the next EB without a call. Each page starts with the image's name, group and an **overview**: the whole

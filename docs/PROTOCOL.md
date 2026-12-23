@@ -264,8 +264,10 @@ macronuclei (MACs) and micronuclei (MICs) are counted as well; an EB lying over 
    the neighbour picked beside it, **Grow** / **Shrink** by 1 µm, **Delete** (not a cell), or **Redraw…**:
    click around the cell in the viewer, double-click, then **Save outline**. To move the outline
    you have: **Drag points…** puts points all around it in the viewer; drag any point and the cell
-   follows (press **I** and click the line to add a point, **X** and click a point to remove it, **D** to
-   drag again), then **Save outline** (or **Cancel**). Each edit is saved at once and
+   follows. The buttons that appear below it do the rest: **Add (I)**, then click the line; **Remove (X)**, then
+   click a point; **Drag (D)** to drag again. The **points** box sets how many there are: a few (6 to 10) for a plain
+   oval, more for a cell squeezed between others. Changing the number never changes the cell. Then
+   **Save outline** (or **Cancel**). Each edit is saved at once and
    logged; cell numbers stay the same, so your other reviews stay with their cells. After a split or merge, set keep / exclude and the counts again.
    While outline changes are not saved, an orange bar at the top of the window says so (**Save outlines** /
    **Undo changes**), and the app asks before another button, another image or closing would drop them. (**Fix in viewer**
@@ -277,6 +279,8 @@ macronuclei (MACs) and micronuclei (MICs) are counted as well; an EB lying over 
    large type (EBs, MAC, MIC, mitotic MICs); correct MACs, MICs and mitotic MICs in the boxes below it. **Its EBs ▸** jumps to the cell's EBs; the tab you switch to always
    opens at the EB or cell you clicked last. An EB without a blue cross
    was never marked: **Add missed EB here…**, click it in the viewer, then **Measure added EBs**.
+   The shortcuts of each tab are listed at its top (**Keys**), and each has a button. Hover over any button or box to
+   read what it does.
 4. **Export answer key (ebmn tune)** for tuning, and **Save reviewed tables** for statistics
    (`results/reviewed_results.csv`, `results/reviewed_cells.csv`: one row per EB / cell with the final
    numbers; `results/review_counts_images.csv` and `review_counts_groups.csv`: per image and per strain, cells

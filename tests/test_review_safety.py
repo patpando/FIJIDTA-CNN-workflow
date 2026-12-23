@@ -675,6 +675,8 @@ def test_number_of_outline_points_and_their_buttons(app):
     assert not any(r.point_tools.isVisible() for r in win.cell_rows)
     win.edit_cell(row_of(win, 3), "points")
     tools = row_of(win, 3).point_tools
+    # never hidden behind the image (seen with napari 0.10: 2D shapes over a stack)
+    assert all(widget.viewer.layers[n].blending == "translucent_no_depth" for n in (outline.POINTS_LAYER, outline.LINE_LAYER))
     assert [r.key[1] for r in win.cell_rows if not r.point_tools.isHidden()] == [3]
     assert not widget.cell_point_tools.isHidden()
     lay = widget.viewer.layers[outline.POINTS_LAYER]
@@ -748,3 +750,40 @@ def click(layer, at, to=None):
         mouse_move_callbacks(layer, event("mouse_move", at))
         mouse_move_callbacks(layer, event("mouse_move", to))
     mouse_release_callbacks(layer, event("mouse_release", at if to is None else to))
+
+
+def test_every_control_explains_itself_and_every_key_has_a_button(app, qtbot):
+    from ebmn.ui.hover import missing
+    from ebmn.ui.review import CellSlicesDialog, MarkersDialog, SelectionDialog
+
+    widget, win, a, _ = app
+    assert missing(widget) == []
+    row = win.rows[0]
+    row.mic_row.show()
+    names = {b.text() for b in row.findChildren(QPushButton)}
+    assert {"G", "B", "S", "MIC (M)", "not MIC (N)", "OK (O)"} <= names
+    dialogs = [SelectionDialog(win, row), MarkersDialog(win)]
+    down = [b for b in win.findChildren(QPushButton) if b.text() == "▼ (↓)"]
+    assert len(down) == 2  # one a tab
+    was = win.current
+    down[0].click()
+    assert win.current == was + 1
+    on_cells(win)
+    assert missing(win) == []
+    dialogs.append(CellSlicesDialog(win, row_of(win, 3)))
+    for d in dialogs:
+        qtbot.addWidget(d)
+        assert missing(d) == [], type(d).__name__
+    # long tips wrap instead of running off the screen
+    assert all(w.toolTip().startswith("<") for w in win.findChildren(QPushButton) if len(w.toolTip()) > 80)
+    down[1].click()
+    # D, I and X work in this window too, and do nothing without points
+    win.setFocus()
+    qtbot.keyClick(win, Qt.Key_I)
+    win.edit_cell(row_of(win, 3), "points")
+    lay = widget.viewer.layers[outline.POINTS_LAYER]
+    win.activateWindow()
+    win.setFocus()
+    for key, mode in ((Qt.Key_I, "vertex_insert"), (Qt.Key_X, "vertex_remove"), (Qt.Key_D, "direct")):
+        qtbot.keyClick(win, key)
+        assert str(lay.mode) == mode
