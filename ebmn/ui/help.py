@@ -422,7 +422,7 @@ class LearnWindow(QDialog):
         self.movie = None
         self.topics.currentRowChanged.connect(self._load)
         self.show_topic(0)
-        self.resize(980, 560)
+        self.resize(980, 690)  # the tallest animation (525 px) and its caption
 
     def show_topic(self, i: int):
         self.topics.setCurrentRow(max(0, min(i, len(LEARN) - 1)))
