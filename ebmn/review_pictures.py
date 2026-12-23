@@ -533,3 +533,59 @@ def slice_plot(values: dict, current: int, measured: int, mark: int | None = Non
     d.text((L, height - 9), "slice · line: mean at the centre · blue: shown · yellow: FIJIDTAcc's · dotted: mark",
            fill=(170, 170, 170), font=f)
     return out
+
+
+def cell_box(labels: np.ndarray, cell: int, pixel_um: float, margin_um: float = 3.0) -> tuple[int, int, int]:
+    """(x0, y0, side) of the square around one cell that :func:`cell_tile` and :func:`cell_slice` show."""
+    ys, xs = np.nonzero(labels == cell)
+    if not len(ys):
+        return 0, 0, min(labels.shape)
+    pad = round(margin_um / pixel_um)
+    y0, y1, x0, x1 = ys.min() - pad, ys.max() + pad + 1, xs.min() - pad, xs.max() + pad + 1
+    side = max(y1 - y0, x1 - x0)
+    cy, cx = (y0 + y1) // 2, (x0 + x1) // 2
+    return cx - side // 2, cy - side // 2, side
+
+
+def _cut(img: np.ndarray, box: tuple[int, int, int]) -> np.ndarray:
+    x0, y0, side = box
+    H, W = img.shape
+    return np.asarray(img)[np.ix_(np.clip(np.arange(y0, y0 + side), 0, H - 1), np.clip(np.arange(x0, x0 + side), 0, W - 1))]
+
+
+def cell_slice(plane: np.ndarray, labels: np.ndarray, cell: int, box: tuple[int, int, int], lo: float, hi: float,
+               size: int, pixel_um: float, z: int, mac: np.ndarray | None = None, points: pd.DataFrame | None = None,
+               tint="white", label: str = "DAPI", style: dict | None = None) -> Image.Image:
+    """One slice of one cell (``box`` from :func:`cell_box`), shown from ``lo`` to ``hi``: the cell outline, the
+    MAC (dashed) and the MICs marked by hand (``points``: ``x``, ``y``, ``slice``, ``kind``; a full circle on
+    their own slice, dotted on the others, red when mitotic; ``kind`` "EB or MIC?" = a MIC-like spot on an EB mark,
+    not counted until the reviewer says it is a MIC: drawn in the EB colour with a "?")."""
+    st = style_of(style)
+    x0, y0, side = box
+    s = size / side
+    img = _gray(_cut(plane, box), lo, hi, size, rgb(tint))
+    lab = _cut(labels, box)
+    _outline(img, lab == cell, st["cell"]["color"], False, 1)
+    if mac is not None and mac.shape == labels.shape:
+        _outline(img, _cut(mac, box) & (lab == cell), st["mac"]["color"], True, 1)
+    d = ImageDraw.Draw(img)
+    r = max(4, 0.6 / pixel_um * s)
+    for p in (points.itertuples() if points is not None and len(points) else []):
+        X, Y = (float(p.x) - x0) * s, (float(p.y) - y0) * s
+        ask = str(p.kind) == "EB or MIC?"
+        col = (rgb(st["eb"]["color"]) if ask else rgb(st["mitotic"]["color"]) if str(p.kind) == "mitotic"
+               else rgb(st["mic"]["color"]))
+        if ask:
+            for a in range(0, 360, 30):
+                d.arc([X - r - 2, Y - r - 2, X + r + 2, Y + r + 2], a, a + 18, fill=col, width=2)
+            _text(d, (X + r + 3, Y - 7), f"EB or MIC? z{int(p.slice)}", col, size=10)
+            continue
+        if int(p.slice) == z:
+            d.ellipse([X - r, Y - r, X + r, Y + r], outline=col, width=2)
+        else:
+            for a in range(0, 360, 45):
+                d.arc([X - r, Y - r, X + r, Y + r], a, a + 15, fill=col)
+            _text(d, (X + r + 1, Y - 6), f"z{int(p.slice)}", col, size=9)
+    _text(d, (4, 3), f"{label} z{z}", FG)
+    _scale_bar(img, _nice_um(side * pixel_um), pixel_um, side)
+    return img

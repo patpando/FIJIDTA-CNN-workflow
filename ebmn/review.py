@@ -634,7 +634,8 @@ class Review:
 
     def accept_cells(self, rows: pd.DataFrame, note: str = "All good") -> tuple[int, int]:
         """Confirm the automatic cells (rows of :meth:`cells_queue`): unflagged cells with no review yet are
-        kept with their outline ok. Flagged cells (edge, 2 MACs, large...) are left for the reviewer.
+        kept with their outline ok. Flagged cells (edge, 2 MACs, large...) and cells at 0 MACs or 0 MICs are left
+        for the reviewer.
         Returns (cells changed, flagged cells left)."""
         n = left = 0
         with self.many():
@@ -642,7 +643,11 @@ class Review:
                 iid, cell = str(r["image_id"]), int(r["cell"])
                 cur = self.cell(iid, cell)
                 flag = str(r.get("flag", "") or "")
-                if (flag and flag != "nan") or str(cur.get("macs", "")) == "0":  # every cell has a MAC: look again
+                mics = cur.get("mics", "")
+                mics = mics if str(mics) not in ("", "nan") else r.get("micronuclei", 1)
+                no_mic = str(mics) not in ("", "nan") and float(mics) == 0
+                # every cell has a MAC and a MIC: 0 of either is for the reviewer to look at again
+                if (flag and flag != "nan") or str(cur.get("macs", "")) == "0" or no_mic:
                     left += not cur.get("keep")
                     continue
                 did = False
@@ -1028,3 +1033,47 @@ def saved_checks(ws, image_ids) -> pd.DataFrame:
         if f.exists():
             frames.append(pd.read_csv(f, dtype={"image_id": str}))
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=CHECK_COLUMNS)
+
+
+# ------------------------------------------------------------------------------------------ MICs marked by hand
+MIC_POINT_COLUMNS = ["image_id", "cell", "x", "y", "slice", "kind", "reviewer", "updated"]
+
+
+def mic_points_path(ws) -> Path:
+    return Path(ws.root) / REVIEW_DIR / "mic_points.csv"
+
+
+def mic_points(ws, image_id=None, cell=None) -> pd.DataFrame:
+    """MICs a reviewer marked slice by slice (``x``, ``y`` ImageJ pixels, 1-based ``slice``; ``kind`` = "MIC" or
+    "mitotic"), for one cell, one image or all."""
+    f = mic_points_path(ws)
+    t = pd.read_csv(f, dtype={"image_id": str}) if f.exists() else pd.DataFrame(columns=MIC_POINT_COLUMNS)
+    if image_id is not None:
+        t = t[t["image_id"].astype(str) == str(image_id)]
+    if cell is not None:
+        t = t[pd.to_numeric(t["cell"], errors="coerce") == int(cell)]
+    return t.reset_index(drop=True)
+
+
+def save_mic_points(review: Review, image_id, cell, points: pd.DataFrame) -> tuple[int, int]:
+    """Keep the MICs marked for one cell (replacing its earlier ones) and set the cell's reviewed MIC count to
+    how many there are, and its mitotic count to how many are marked mitotic (both logged as reviews). Returns
+    (MICs, mitotic)."""
+    ws = review.ws
+    allp = mic_points(ws)
+    keep = allp[~((allp["image_id"].astype(str) == str(image_id)) & (pd.to_numeric(allp["cell"], errors="coerce") == int(cell)))]
+    new = pd.DataFrame(points).copy()
+    if len(new):
+        new["image_id"], new["cell"] = str(image_id), int(cell)
+        new["kind"] = new.get("kind", "MIC")
+        new["reviewer"], new["updated"] = review.reviewer, _now()
+    out = pd.concat([keep, new.reindex(columns=MIC_POINT_COLUMNS)], ignore_index=True) if len(new) else keep
+    f = mic_points_path(ws)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    out[MIC_POINT_COLUMNS].to_csv(f, index=False)
+    n = len(new)
+    n_mit = int((new["kind"].astype(str) == "mitotic").sum()) if n else 0
+    note = "marked slice by slice"
+    review.set_cell(image_id, cell, "mics", n, note)
+    review.set_cell(image_id, cell, "mitotic", n_mit, note)
+    return n, n_mit

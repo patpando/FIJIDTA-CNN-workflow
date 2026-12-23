@@ -241,7 +241,14 @@ macronuclei (MACs) and micronuclei (MICs) are counted as well; an EB lying over 
    Keep or exclude each cell and correct the MAC and MIC counts if the circles are wrong (a cell can have
    3-4 MICs while they divide). The mouse wheel never changes a count box (scrolling the list over it is
    safe): type the number or use its arrows. A count you changed shows orange with the found one beside it, and a cell with
-   **No MAC** is flagged (every cell has one: fix the outline or the count); **All good** leaves it for you. Fix an outline with one click: **Split in 2** (orange when the cell is
+   **No MAC** is flagged (every cell has one: fix the outline or the count); **All good** leaves it for you.
+   The automatic MIC search looks at the max projection, where a MIC just above or below the bright MAC is
+   hidden, and it does not count a MIC-like spot that has an EB mark on it. So a cell with **No MIC**, or
+   with **EB or MIC?** (such a spot), is flagged: click **Find MICs slice by slice…**, move the Slice slider
+   through DAPI and channel 3, click each MIC where it shows (pick *mitotic MIC* first for a dividing one),
+   click a mark again to take it away, click an "EB or MIC?" ring to count it as a MIC, then **Save**: the
+   MIC and mitotic counts follow your marks (`review/mic_points.csv`). An EB's own call never changes here:
+   make it on the EBs tab (**Its EBs**). Fix an outline with one click: **Split in 2** (orange when the cell is
    flagged *large* or *2+ macronuclei*: cut midway between its MACs, or across the middle), **Merge** with
    the neighbour picked beside it, **Grow** / **Shrink** by 1 µm, **Delete** (not a cell), or **Redraw…**:
    click around the cell in the viewer, double-click, then **Save outline**. To move the outline

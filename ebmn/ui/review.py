@@ -921,6 +921,225 @@ def _settings_box_um(cfg: dict | None) -> float:
     return float(_settings(cfg)["box_um"])
 
 
+class _ClickPic(QLabel):
+    """A picture that reports clicks in picture pixels."""
+
+    def __init__(self, on_click):
+        super().__init__()
+        self.on_click = on_click
+        self.setCursor(Qt.CrossCursor)
+
+    def mousePressEvent(self, ev):
+        p = ev.position() if hasattr(ev, "position") else ev.pos()
+        self.on_click(float(p.x()), float(p.y()))
+
+
+class CellSlicesDialog(QDialog):
+    """Step through one cell's z slices in DAPI (and the MIC-check channel) and mark its MICs where they show.
+    The automatic search looks at the max projection, where a MIC above or below the bright MAC is hidden; here
+    each slice is shown on its own, with its own brightness. A click marks a MIC (or a mitotic one), a click on
+    a mark takes it away. Save sets the cell's MIC and mitotic counts to what is marked (logged as reviews)."""
+
+    SIZE = 360
+
+    def __init__(self, win, cellrow: CellRow):
+        super().__init__(win)
+        from qtpy.QtWidgets import QButtonGroup, QRadioButton, QSlider
+
+        from ..review import mic_points
+        from ..review_pictures import cell_box
+
+        self.win, self.cellrow = win, cellrow
+        self.iid, self.cell = cellrow.key
+        d = self.data = win.image_data(self.iid)
+        self.labels, nuc, _ = d.cells()
+        self.mac = d.mac(win.main._cells_cfg())
+        self.box = cell_box(self.labels, self.cell, d.pixel_um)
+        self.nz = int(d.dapi.shape[0])
+        self.check = d.check_channel
+        def brightest(x, y) -> int:
+            xi, yi = int(x), int(y)
+            return int(np.argmax([float(d.dapi[z][yi, xi]) for z in range(self.nz)])) + 1
+
+        # MIC-like spots on an EB mark (not counted automatically): the reviewer says EB or MIC
+        self.candidates = pd.DataFrame(columns=["x", "y", "slice", "kind"])
+        if nuc is not None and len(nuc):
+            c = nuc[(nuc["kind"] == "MIC") & ~nuc["counted"].astype(bool) & (nuc["cell"] == self.cell)
+                    & nuc["note"].astype(str).str.contains("EB mark")]
+            self.candidates = pd.DataFrame([{"x": float(p.x), "y": float(p.y), "slice": brightest(p.x, p.y),
+                                             "kind": "EB or MIC?"} for p in c.itertuples()],
+                                           columns=["x", "y", "slice", "kind"])
+        saved = mic_points(win.main.ws, self.iid, self.cell)
+        if len(saved):
+            self.points = saved[["x", "y", "slice", "kind"]].copy()
+            self.source = "your marks"
+        else:  # start from the automatic MICs, each on the slice where it is brightest
+            rows = []
+            if nuc is not None and len(nuc):
+                n = nuc[(nuc["kind"] == "MIC") & nuc["counted"].astype(bool) & (nuc["cell"] == self.cell)]
+                for p in n.itertuples():
+                    rows.append({"x": float(p.x), "y": float(p.y), "slice": brightest(p.x, p.y),
+                                 "kind": "mitotic" if "away" in str(p.where) or "EB mark" in str(p.where) else "MIC"})
+            self.points = pd.DataFrame(rows, columns=["x", "y", "slice", "kind"])
+            self.source = "found automatically"
+        self.z = self._brightest_slice()
+        self.setWindowTitle(f"Find the MICs of cell {self.cell}: slice by slice")
+        lay = QVBoxLayout(self)
+        pics = QHBoxLayout()
+        self.pic = _ClickPic(self.click)
+        pics.addWidget(self.pic)
+        self.pic_check = _ClickPic(self.click) if self.check else None
+        if self.pic_check is not None:
+            pics.addWidget(self.pic_check)
+        lay.addLayout(pics)
+        form = QFormLayout()
+        self.zs = QSlider(Qt.Horizontal)
+        self.zs.setRange(1, self.nz)
+        self.zs.setValue(self.z)
+        self.zs.valueChanged.connect(self.set_slice)
+        form.addRow("Slice", self.zs)
+        self.white = QSlider(Qt.Horizontal)
+        self.white.setRange(5, 1000)
+        self.white.setValue(1000)
+        self.white.valueChanged.connect(self.redraw)
+        form.addRow("Brightness (DAPI)", self.white)
+        trow = QHBoxLayout()
+        self.kind_group = QButtonGroup(self)
+        self.kind_btns = {}
+        for k, text in (("MIC", "MIC"), ("mitotic", "mitotic MIC (ch3)")):
+            b = QRadioButton(text)
+            self.kind_group.addButton(b)
+            self.kind_btns[k] = b
+            trow.addWidget(b)
+        self.kind_btns["MIC"].setChecked(True)
+        trow.addStretch(1)
+        form.addRow("A click marks a", trow)
+        lay.addLayout(form)
+        self.info = QLabel()
+        self.info.setWordWrap(True)
+        self.info.setTextFormat(Qt.RichText)
+        lay.addWidget(self.info)
+        brow = QHBoxLayout()
+        clear = QPushButton("Clear marks")
+        clear.clicked.connect(self.clear)
+        brow.addWidget(clear)
+        brow.addStretch(1)
+        self.save_btn = QPushButton("Save")
+        self.save_btn.setStyleSheet(f"QPushButton {{ background-color: {ACCENT}; color: black; font-weight: bold; }}")
+        self.save_btn.clicked.connect(self.save)
+        brow.addWidget(self.save_btn)
+        cancel = QPushButton("Cancel")
+        cancel.clicked.connect(self.reject)
+        brow.addWidget(cancel)
+        lay.addLayout(brow)
+        self.redraw()
+
+    def _cut(self, img):
+        from ..review_pictures import _cut
+
+        return _cut(np.asarray(img, np.float32), self.box)
+
+    def _brightest_slice(self) -> int:
+        """The slice where the cell's DAPI is brightest (its MAC in focus)."""
+        m = self._cut(self.labels) == self.cell
+        if not m.any():
+            return max(1, self.nz // 2)
+        return int(np.argmax([float(self._cut(self.data.dapi[z])[m].mean()) for z in range(self.nz)])) + 1
+
+    def set_slice(self, z: int):
+        self.z = int(z)
+        self.redraw()
+
+    def redraw(self, *_):
+        from ..review_pictures import cell_slice
+
+        d = self.data
+        plane = np.asarray(d.dapi[self.z - 1], np.float32)
+        crop = self._cut(plane)
+        lo = float(np.percentile(crop, 1))
+        top = float(crop.max())
+        hi = lo + (top - lo) * self.white.value() / 1000
+        st = self.win.style()
+        shown = self._shown()
+        self.pic.setPixmap(to_pixmap(cell_slice(plane, self.labels, self.cell, self.box, lo, max(hi, lo + 1), self.SIZE,
+                                                d.pixel_um, self.z, self.mac, shown,
+                                                self.win.color(d.dapi_channel), "DAPI", st)))
+        if self.pic_check is not None:
+            cp = np.asarray(d.stack(self.check)[self.z - 1], np.float32)
+            cc = self._cut(cp)
+            clo, chi = float(np.percentile(cc, 1)), float(cc.max())
+            self.pic_check.setPixmap(to_pixmap(cell_slice(cp, self.labels, self.cell, self.box, clo, max(chi, clo + 1),
+                                                          self.SIZE, d.pixel_um, self.z, self.mac, shown,
+                                                          self.win.color(self.check), self.win.channel_label(self.check), st)))
+        n = len(self.points)
+        n_mit = int((self.points["kind"].astype(str) == "mitotic").sum()) if n else 0
+        here = int((self.points["slice"].astype(int) == self.z).sum()) if n else 0
+        auto = self.cellrow.row.get("micronuclei")
+        auto = int(float(auto)) if auto is not None and pd.notna(auto) else 0
+        self.info.setText(
+            f"<b>{n} MIC{'s' if n != 1 else ''} marked</b> ({n_mit} mitotic; {here} on this slice) · start: {self.source}"
+            f" · found automatically: {auto}"
+            + (f"<br><b style='color:{WARN}'>No MIC yet:</b> move through the slices; a MIC often sits just above or "
+               "below the MAC, where the max projection hides it." if n == 0 else "")
+            + (f"<br><b style='color:{WARN}'>EB or MIC?</b> {len(self._open())} spot(s) on an EB mark look like a MIC "
+               "(blue, dashed). Click one to count it as a MIC. The EB's own call stays yours, on the EBs tab "
+               "(<b>Its EBs</b>)." if len(self._open()) else ""))
+        self.save_btn.setText(f"Save: {n} MIC{'s' if n != 1 else ''}")
+
+    def _open(self) -> pd.DataFrame:
+        """"EB or MIC?" spots not yet counted as a MIC."""
+        c = self.candidates
+        if not len(c) or not len(self.points):
+            return c
+        r = max(1.0, 0.8 / self.data.pixel_um)
+        taken = [bool((np.hypot(self.points["x"].astype(float) - p.x, self.points["y"].astype(float) - p.y) <= r).any())
+                 for p in c.itertuples()]
+        return c[~np.array(taken)]
+
+    def _shown(self) -> pd.DataFrame:
+        o = self._open()
+        return pd.concat([self.points, o], ignore_index=True) if len(o) else self.points
+
+    def click(self, px: float, py: float):
+        x0, y0, side = self.box
+        s = self.SIZE / side
+        x, y = x0 + px / s, y0 + py / s
+        r = max(1.0, 0.8 / self.data.pixel_um)
+        o = self._open()
+        if len(o):
+            dist = np.hypot(o["x"].astype(float) - x, o["y"].astype(float) - y)
+            if (dist <= r).any():  # "EB or MIC?" -> the reviewer says MIC: counted, on its own slice
+                p = o[dist <= r].iloc[0]
+                kind = "mitotic" if self.kind_btns["mitotic"].isChecked() else "MIC"
+                new = pd.DataFrame([{"x": p["x"], "y": p["y"], "slice": int(p["slice"]), "kind": kind}])
+                self.points = pd.concat([self.points, new], ignore_index=True) if len(self.points) else new
+                self.redraw()
+                return
+        if len(self.points):
+            dist = np.hypot(self.points["x"].astype(float) - x, self.points["y"].astype(float) - y)
+            near = (dist <= r) & (self.points["slice"].astype(int) == self.z)
+            if near.any():  # a click on a mark takes it away
+                self.points = self.points[~near].reset_index(drop=True)
+                self.redraw()
+                return
+        kind = "mitotic" if self.kind_btns["mitotic"].isChecked() else "MIC"
+        new = pd.DataFrame([{"x": round(x, 1), "y": round(y, 1), "slice": self.z, "kind": kind}])
+        self.points = pd.concat([self.points, new], ignore_index=True) if len(self.points) else new
+        self.redraw()
+
+    def clear(self):
+        self.points = self.points.iloc[0:0]
+        self.redraw()
+
+    def save(self):
+        from ..review import save_mic_points
+
+        save_mic_points(self.win.review, self.iid, self.cell, self.points)
+        self.cellrow.refresh()
+        self.win.rows_changed()
+        self.accept()
+
+
 class CellRow(QFrame):
     def __init__(self, win, row: pd.Series):
         super().__init__()
@@ -1029,6 +1248,12 @@ class CellRow(QFrame):
             r.addWidget(QLabel(lab))
             r.addWidget(sp)
         side.addLayout(r)
+        self.slices_btn = QPushButton("Find MICs slice by slice…")
+        self.slices_btn.setToolTip("Step through this cell's z slices in DAPI and channel 3 and click each MIC where "
+                                   "it shows (one hidden above or below the MAC in the max projection too). The MIC "
+                                   "and mitotic counts follow what you mark.")
+        self.slices_btn.clicked.connect(lambda _c=False: self.win.find_mics(self))
+        side.addWidget(self.slices_btn)
         self.note = QLineEdit()
         self.note.setPlaceholderText("note (optional)")
         self.note.editingFinished.connect(lambda: self.set("note", self.note.text()))
@@ -1087,6 +1312,13 @@ class CellRow(QFrame):
         n_eb = int(r.get("ebs_marked", 0) or 0)
         good = r.get("ebs_good")
         big = "font-size:15px; font-weight:bold"
+        n_ask = 0
+        with contextlib.suppress(Exception):  # MIC-like spots on an EB mark: the reviewer says EB or MIC
+            nuc = self.win.image_data(iid).cells()[1]
+            if nuc is not None and len(nuc):
+                n_ask = int(((nuc["kind"] == "MIC") & ~nuc["counted"].astype(bool) & (nuc["cell"] == cell)
+                             & nuc["note"].astype(str).str.contains("EB mark")).sum())
+        self.n_ask = n_ask
 
         def count(label, field, color=""):
             """A count; orange, with the automatic one beside it, when the reviewer changed it."""
@@ -1102,7 +1334,13 @@ class CellRow(QFrame):
             + " &nbsp;·&nbsp; " + count("MIC", "micronuclei")
             + " &nbsp;·&nbsp; " + count("mitotic", "mitotic_mics", "#e05050")
             + (f"<br><b style='color:{WARN}'>⚑ No MAC: every cell needs one.</b> Fix the outline, or set MACs to "
-               "the number you see." if final["macronuclei"] == 0 else ""))
+               "the number you see." if final["macronuclei"] == 0 else "")
+            + (f"<br><b style='color:{WARN}'>⚑ No MIC: every cell has one.</b> It may be on another slice: "
+               "<b>Find MICs slice by slice…</b>" if final["micronuclei"] == 0 else "")
+            + (f"<br><b style='color:{WARN}'>⚑ EB or MIC?</b> {n_ask} MIC-like spot{'s' if n_ask > 1 else ''} on an EB "
+               "mark, not counted as a MIC: look in <b>Find MICs slice by slice…</b>" if n_ask else ""))
+        self.slices_btn.setStyleSheet("QPushButton { background-color: #f0a030; color: black; font-weight: bold; }"
+                                      if final["micronuclei"] == 0 or n_ask else "")
         self.note.setText(str(st.get("note", "")))
         flag = str(r.get("flag", "") or "")
         flag = "" if flag == "nan" else flag
@@ -2308,6 +2546,14 @@ class ReviewWindow(QWidget):
             if d is not None:
                 d.mitotic_cache = hits
         return [k in hits for k in key(marks["x"], marks["y"])]
+
+    def find_mics(self, row: CellRow):
+        """Mark this cell's MICs slice by slice (:class:`CellSlicesDialog`)."""
+        dlg = CellSlicesDialog(self, row)
+        dlg.setModal(False)
+        dlg.show()
+        self._dialog = dlg
+        return dlg
 
     def fix_cell(self, row: CellRow):
         """Open the image with its cells, select the cell's number for painting and centre on it."""
