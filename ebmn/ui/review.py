@@ -2,7 +2,7 @@
 
 EBs tab, one row per EB: the measured slice with FIJIDTAcc's outline, the slices it searched (the
 ``z_search_um`` range), and the MIC channel at the same spot. Three separate reviews per EB: quality
-(G / B), the MIC check (MIC / not MIC) and the selection (OK, or Fix: a new threshold or an outline drawn
+(G / B / S), the MIC check (MIC / not MIC) and the selection (OK, or Fix: a new threshold or an outline drawn
 in the viewer). Keys: G, B, M (MIC), N (not MIC), O (selection OK), ↓ / ↑ to move.
 
 Cells tab, one row per cell: the cell's outline, its macronuclei (MAC) and micronuclei (yellow circles)
@@ -122,12 +122,12 @@ class MarkersDialog(QDialog):
         self.close()
 
 COLORS = ["gray", "cyan", "magenta", "yellow", "red", "green", "blue", "white"]
-EB_PAGE = 5
 CELL_PAGE = 6
 EDIT_LAYER = "EB selection (edit)"
 DRAW_LAYER = "Draw cell outline"
 GOOD, BAD, ACCENT = "#5fd068", "#ff6b6b", "#6ab0ff"
 CHANNELS_PER_LINE = 3
+SATURATED = "#ffd84a"  # FIJIDTAcc's S, yellow as on the overview
 WARN = "#f0a030"  # something to look at again (as "over a MAC")
 
 
@@ -364,9 +364,13 @@ class EBRow(QFrame):
         side.addWidget(self.title)
         r = QHBoxLayout()
         r.addWidget(QLabel("Quality"))
-        self.q_btns = _choice(r, QUALITY, [GOOD, BAD])
+        self.q_btns = _choice(r, QUALITY, [GOOD, BAD, SATURATED])
         for b, v in zip(self.q_btns, QUALITY):
             b.clicked.connect(lambda _c=False, v=v: self.set("quality", v))
+            b.setToolTip({"G": "Good: counted and measured.", "B": "Bad: not an EB, or not a right selection.",
+                          "S": "Saturated: the EB itself reaches the camera's maximum, so its size and brightness can't "
+                               "be trusted. Never counted as good, and counted apart from bad. FIJIDTAcc says S for any "
+                               "such pixel in the box, also one of a MAC beside the EB: then G can be right."}[v])
         self.q_clear = _clear_button(r, lambda: self.set("quality", ""))
         side.addLayout(r)
         self.mic_row = QWidget()
@@ -413,8 +417,25 @@ class EBRow(QFrame):
         self.holder = holder
         lay.addWidget(holder)
         lay.addStretch(1)
-        self.refresh(draw=True)
+        self.drawn = self.failed = False  # its picture: drawn when it comes into view
+        self.check = None
+        self.pic.setMinimumSize(420, 200)
+        self.pic.setAlignment(Qt.AlignCenter)
+        self.pic.setText("…")
+        self.refresh()
         _hold_buttons(holder, 300)  # after refresh: its texts and lists are filled in
+
+    def draw(self):
+        """The picture and the selection check, once (they read the image)."""
+        if self.drawn:
+            return
+        self.drawn = True
+        try:
+            self.refresh(draw=True)
+            self.pic.setMinimumSize(0, 0)
+        except Exception as e:  # noqa: BLE001 - an unreadable image should not stop the review
+            self.failed = True
+            self.pic.setText(f"No picture: {e}")
 
     @property
     def key(self):
@@ -457,7 +478,7 @@ class EBRow(QFrame):
     def counts_twice(self) -> bool:
         """Would this duplicate mark count its EB twice as G? Not when the first mark was called bad."""
         first = self.duplicate_of
-        return first is not None and self.win.review.eb(self.key[0], first, self.key[2]).get("quality") != "B"
+        return first is not None and self.win.review.eb(self.key[0], first, self.key[2]).get("quality") not in ("B", "S")
 
     def refresh(self, draw: bool = False):
         iid, mark, data = self.key
@@ -476,7 +497,7 @@ class EBRow(QFrame):
         fq = r.get("FIJIDTAcc Quality")
         fq = str(r["Quality"]) if fq is None or pd.isna(fq) or str(fq) in ("", "nan") else str(fq)
         auto = "" if self.win.blind.isChecked() else (
-            f" · FIJIDTAcc: <b style='color:{GOOD if fq == 'G' else BAD}'>{fq}</b>")
+            f" · FIJIDTAcc: <b style='color:{ {'G': GOOD, 'S': SATURATED}.get(fq, BAD) }'>{fq}</b>")
         mic_txt = f" · MIC check: <b style='color:{BAD}'>{mic}</b>" if mic.startswith("MIC") else ""
         cell = r.get("cell")
         where = (f" · cell {int(cell)}" if pd.notna(cell) and float(cell) > 0 else " · in no cell" if pd.notna(cell) else "")
@@ -493,7 +514,7 @@ class EBRow(QFrame):
             fixed = f"<br>Fixed ({sel}): {float(st['area_um2']):.2f} µm²" if st.get("area_um2", "") != "" else ""
             if st.get("slice", "") != "":
                 fixed += f" at z{int(float(st['slice']))}"
-        if draw or not hasattr(self, "check"):
+        if draw:
             self.check = self.win.selection_check(r)
         dup = (f"<br><b style='color:{WARN}'>Duplicate of EB {self.duplicate_of}</b>: the same EB marked twice, "
                "so this one is not counted" if self.duplicate_of is not None else "")
@@ -1637,6 +1658,12 @@ class ReviewWindow(QWidget):
         self.cell_page = 0
         self.current = 0
         self.rows: list[EBRow] = []
+        self._seen: set[tuple] = set()  # EBs that were in view with their picture, since the list was read
+        self._drawing = self._filled = None
+        self._still = QTimer(self)
+        self._still.setSingleShot(True)
+        self._still.setInterval(250)
+        self._still.timeout.connect(self._note_seen)
         self.cell_rows: list[CellRow] = []
         self.show_overview = True
         self._key_labels: list[tuple[QLabel, tuple]] = []
@@ -1733,11 +1760,14 @@ class ReviewWindow(QWidget):
             b = QPushButton(text)
             b.clicked.connect(lambda _c=False, s=slot: s())
             pager.addWidget(b)
-        b = QPushButton("✓ All good, next page")
+            if text == "Next not reviewed":
+                b.setToolTip("The next EB with no G, B or S yet, on this image or another (after the last image it "
+                             "starts at the first again).")
+        b = QPushButton("✓ EBs all good, next image")
         b.setStyleSheet(f"QPushButton {{ background-color: {GOOD}; color: black; font-weight: bold; }}")
-        b.setToolTip("Every EB on this page: FIJIDTAcc's call and its selection are right (the MIC check too, "
-                     "where it flagged one). Calls you already made are kept. Logged as 'All good'. Then the next page. "
-                     "An EB FIJIDTAcc called S (saturated) needs your own G or B first.")
+        b.setToolTip("Every EB of this image you have scrolled to: FIJIDTAcc's call and its selection are right (the MIC check too, "
+                     "where it flagged one). Calls you already made are kept. Logged as 'All good'. EBs further down are shown first, then the next image. "
+                     "An EB FIJIDTAcc called S (saturated) needs your own G, B or S first.")
         b.clicked.connect(lambda _c=False: self.all_good_ebs())
         self.good_ebs_btn = b
         pager.addWidget(b)
@@ -1745,7 +1775,7 @@ class ReviewWindow(QWidget):
         pager.addWidget(self.page_label)
         pager.addStretch(1)
         wl.addLayout(pager)
-        keys = QLabel("Keys: G / B quality · M / N MIC or not · O selection OK · ↑ ↓ move")
+        keys = QLabel("Keys: G / B / S (saturated) quality · M / N MIC or not · O selection OK · ↑ ↓ move")
         keys.setWordWrap(True)
         wl.addWidget(keys)
         r = QHBoxLayout()
@@ -1760,6 +1790,7 @@ class ReviewWindow(QWidget):
         wl.addLayout(r)
         self.eb_area = QScrollArea()
         self.eb_area.setWidgetResizable(True)
+        self.eb_area.verticalScrollBar().valueChanged.connect(self._draw_visible)
         wl.addWidget(self.eb_area, 1)
         self.tabs.addTab(w, "EBs")
         # cells
@@ -1770,12 +1801,12 @@ class ReviewWindow(QWidget):
             b = QPushButton(text)
             b.clicked.connect(lambda _c=False, d=d: self.turn_cells(d))
             pager.addWidget(b)
-        b = QPushButton("✓ All good, next image")
+        b = QPushButton("✓ Cells all good, next image")
         b.setStyleSheet(f"QPushButton {{ background-color: {GOOD}; color: black; font-weight: bold; }}")
         b.setToolTip("Every cell of this image without a flag: keep it, outline OK. Cells touching the image edge: "
                      "exclude them (not whole cells; their EBs still count). Other flagged cells (orange) are left "
                      "for you. Calls you already made are kept. Logged as 'All good'. Then the next image. Cells only: "
-                     "it says so if EBs of this image have no G or B yet.")
+                     "it says so if EBs of this image have no call yet.")
         b.clicked.connect(lambda _c=False: self.all_good_cells())
         self.good_cells_btn = b
         pager.addWidget(b)
@@ -1807,6 +1838,7 @@ class ReviewWindow(QWidget):
         self.tabs.currentChanged.connect(self._tab_changed)
 
         for key, fn in (("G", lambda: self._key("quality", "G")), ("B", lambda: self._key("quality", "B")),
+                        ("S", lambda: self._key("quality", "S")),
                         ("M", lambda: self._key("mic", "MIC")), ("N", lambda: self._key("mic", "not MIC")),
                         ("O", lambda: self._key("selection", "ok")), ("Down", lambda: self._arrow(1)),
                         ("Up", lambda: self._arrow(-1))):
@@ -1820,11 +1852,13 @@ class ReviewWindow(QWidget):
         super().showEvent(ev)
         _fit_rows(self.rows, self.eb_area)
         _fit_rows(self.cell_rows, self.cell_area)
+        QTimer.singleShot(0, self._draw_visible)  # once the new size is in place
 
     def resizeEvent(self, ev):
         super().resizeEvent(ev)
         _fit_rows(self.rows, self.eb_area)
         _fit_rows(self.cell_rows, self.cell_area)
+        QTimer.singleShot(0, self._draw_visible)  # once the new size is in place
 
     def closeEvent(self, ev):  # noqa: N802 - Qt name
         if not self.main.keep_outlines():
@@ -2174,6 +2208,7 @@ class ReviewWindow(QWidget):
             self.queue = self.queue[~self.queue["Quality review"].isin(QUALITY)].reset_index(drop=True)
         self.page = 0
         self.current = 0
+        self._seen = set()
         if at is not None:
             self._go_to_place(at)
         self._fill_rows()
@@ -2201,7 +2236,7 @@ class ReviewWindow(QWidget):
 
     # -------------------------------------------------------------- EBs, one image per page
     def _pages(self) -> list[tuple[str, list[int]]]:
-        """(image id, queue rows) per page: the queue split by image (in review order), at most EB_PAGE rows."""
+        """(image id, queue rows) per page: all of an image's EBs together, images in review order."""
         if not len(self.queue):
             return []
         if getattr(self, "_pages_of", None) is not None and self._pages_of[0] is self.queue:
@@ -2209,7 +2244,7 @@ class ReviewWindow(QWidget):
         by: dict[str, list[int]] = {}
         for i, iid in enumerate(self.queue["image_id"].astype(str)):
             by.setdefault(iid, []).append(i)
-        pages = [(iid, idx[k:k + EB_PAGE]) for iid, idx in by.items() for k in range(0, len(idx), EB_PAGE)]
+        pages = list(by.items())
         self._pages_of = (self.queue, pages)
         return pages
 
@@ -2319,32 +2354,31 @@ class ReviewWindow(QWidget):
                         n_slices=d.dapi.shape[0])
 
     @loading.while_("Drawing the EBs…")
-    def _fill_rows(self):
+    def _fill_rows(self, show: bool = False):
+        """The page's image: its overview and a row per EB. Pictures are drawn as rows come into view, the rest
+        when the app is idle. ``show``: scroll to the current EB (else the same image stays where it was, and
+        another one starts at its overview)."""
+        bar = self.eb_area.verticalScrollBar()
+        was = (getattr(self, "_filled", None), bar.value())
         box = QWidget()
         bl = QVBoxLayout(box)
         self.rows = []
+        self._drawing = object()  # stops the drawing of the page before
         pages = self._pages()
         self.page = min(self.page, max(len(pages) - 1, 0))
+        self._filled = pages[self.page][0] if pages else None
         if pages:
             iid, idx = pages[self.page]
             with contextlib.suppress(Exception):  # shown as it is
                 self._ensure_whole(iid)
-            n_img = sum(1 for p in pages if p[0] == iid)
-            k_img = sum(1 for p in pages[:self.page + 1] if p[0] == iid)
             stratum = str(self.queue.iloc[idx[0]].get("stratum", ""))
-            bl.addWidget(self._image_header(iid, f"· {stratum}" + (f" · part {k_img} of {n_img}" if n_img > 1 else "")))
-            for n_done, i in enumerate(idx, 1):
-                loading.step(f"EBs of {iid}", n_done, len(idx))
-                try:
-                    r = EBRow(self, self.queue.iloc[i])
-                except Exception as e:  # noqa: BLE001 - an unreadable image should not stop the review
-                    r = QLabel(f"EB {self.queue.iloc[i].get('Mark')} of {self.queue.iloc[i].get('image_id')}: {e}")
+            bl.addWidget(self._image_header(iid, f"· {stratum} · {len(idx)} EB{'s' if len(idx) != 1 else ''}"))
+            for i in idx:
+                r = EBRow(self, self.queue.iloc[i])
                 bl.addWidget(r)
-                if isinstance(r, EBRow):
-                    self.rows.append(r)
-            images = list(dict.fromkeys(p[0] for p in pages))
-            self.page_label.setText(f"Image {images.index(iid) + 1} of {len(images)} · EBs {idx[0] + 1}-{idx[-1] + 1} "
-                                    f"of {len(self.queue)}")
+                self.rows.append(r)
+            self.page_label.setText(f"Image {self.page + 1} of {len(pages)} · all {len(idx)} EBs of this image · "
+                                    f"{len(self.queue)} EBs in all")
         else:
             self.page_label.setText("No EBs to review here.")
         bl.addStretch(1)
@@ -2354,9 +2388,81 @@ class ReviewWindow(QWidget):
         for k, r in enumerate(self.rows):
             r.set_current(k == self.current)
         self._focus_eb()
+        self._lay_out_rows()
+        if show:
+            self._scroll_to(self.current)
+        else:
+            bar.setValue(was[1] if was[0] == self._filled else 0)
+        self._draw_visible()
+        self._draw_rest()
         if pages:
-            later = [p[0] for p in pages[self.page + 1:] if p[0] != pages[self.page][0]]
-            self._preload(later[0] if later else None)
+            self._preload(pages[self.page + 1][0] if self.page + 1 < len(pages) else None)
+
+    # -------------------------------------------------------------- pictures drawn as they come into view
+    def _lay_out_rows(self):
+        """Give the rows their places now (Qt would do it later), so scrolling to one goes to the right place."""
+        box, area = self.eb_area.widget(), self.eb_area.viewport()
+        if box is None:
+            return
+        box.layout().activate()
+        w = max(area.width(), box.minimumSizeHint().width())
+        box.resize(w, max(box.sizeHint().height(), area.height()))
+        self.eb_area.verticalScrollBar().setRange(0, max(box.height() - area.height(), 0))
+
+    def _scroll_to(self, k: int):
+        """EB row ``k`` in view, drawn."""
+        if not 0 <= k < len(self.rows):
+            return
+        self.rows[k].draw()
+        self._lay_out_rows()
+        self.eb_area.ensureWidgetVisible(self.rows[k], 0, 20)
+        self.eb_area.horizontalScrollBar().setValue(0)  # a wide row must not scroll its pictures out of view
+
+    def _in_view(self, row: EBRow) -> float:
+        """How much of the row is in view (0 to 1; a row taller than the window: of the window)."""
+        if not self.eb_area.isVisible():
+            return 0.0
+        top = self.eb_area.verticalScrollBar().value()
+        h = self.eb_area.viewport().height()
+        shown = min(row.y() + row.height(), top + h) - max(row.y(), top)
+        return max(shown, 0) / max(min(row.height(), h), 1)
+
+    def _draw_visible(self, *_):
+        """Draw the rows in view; once scrolling has stopped they count as seen."""
+        for _k in range(4):  # drawing can make a row higher and move the next ones
+            todo = [r for r in self.rows if not r.drawn and self._in_view(r) > 0]
+            if not todo:
+                break
+            for r in todo:
+                r.draw()
+            self._lay_out_rows()
+        self._still.start()
+
+    def _note_seen(self):
+        """Rows mostly in view, with their picture, were looked at: 'All good' may confirm them."""
+        self._seen |= {r.key for r in self.rows if r.drawn and not r.failed and self._in_view(r) >= 0.6}
+
+    def _draw_rest(self):
+        """The rows not in view yet, one at a time when the app is idle, so scrolling finds them ready."""
+        token = self._drawing
+
+        def run():
+            if self._drawing is not token:  # another page
+                return
+            r = next((r for r in self.rows if not r.drawn), None)
+            if r is None:
+                return
+            if self.eb_area.isVisible() and not loading.busy():
+                bar = self.eb_area.verticalScrollBar()
+                above = r.y() < bar.value()
+                h = r.height()
+                r.draw()
+                self._lay_out_rows()
+                if above:  # what is on screen stays where it is
+                    bar.setValue(bar.value() + r.height() - h)
+            QTimer.singleShot(40, run)
+
+        QTimer.singleShot(250, run)
 
     def _focus_eb(self):
         """The other tab opens where this one is: the current EB (after Next, All good, paging, a click)."""
@@ -2365,13 +2471,14 @@ class ReviewWindow(QWidget):
             iid, mark, _ = r.key
             self.focus = {"image": iid, "cell": r.cell, "mark": mark, "from": "eb"}
 
-    def turn(self, d: int):
+    def turn(self, d: int, last: bool = False):
+        """The next or previous image, from its overview (``last``: at its last EB, coming up from below)."""
         pages = max(len(self._pages()), 1)
         new = min(max(self.page + d, 0), pages - 1)
         if new != self.page:
             self.page = new
-            self.current = 0 if d > 0 else EB_PAGE - 1
-            self._fill_rows()
+            self.current = 10**6 if last else 0
+            self._fill_rows(show=last)
 
     def move(self, d: int):
         if not self.rows:
@@ -2380,20 +2487,19 @@ class ReviewWindow(QWidget):
         if k >= len(self.rows):
             return self.turn(1)
         if k < 0:
-            return self.turn(-1)
+            return self.turn(-1, last=True)
         self.rows[self.current].set_current(False)
         self.current = k
         self.rows[k].set_current(True)
         self._focus_eb()
-        self.eb_area.ensureWidgetVisible(self.rows[k])
-        self.eb_area.horizontalScrollBar().setValue(0)  # a wide row must not scroll its pictures out of view
+        self._scroll_to(k)
 
     def next_in_page(self):
         """After a G or B: the EB below. At the last one of the page it stays, so the next image never opens by
         itself."""
         if self.current + 1 < len(self.rows):
             return self.move(1)
-        self.status.setText("Last EB on this page: 'Next ▶' goes on. " + self.quick_status())
+        self.status.setText("Last EB of this image: 'Next ▶' goes on. " + self.quick_status())
 
     def _arrow(self, d: int):
         """↑ / ↓: the EB, or on the Cells tab the cell, above or below."""
@@ -2453,16 +2559,36 @@ class ReviewWindow(QWidget):
         return self.main.path is not None and Path(self.main.path).resolve() == Path(d.path).resolve()
 
     def next_open(self):
-        rev = Review(self.main.ws).with_reviews(self.queue) if len(self.queue) else self.queue
-        pages = self._pages()
-        here = pages[self.page][1][self.current] if pages and self.current < len(pages[self.page][1]) else -1
-        flat = [(p, k, i) for p, (_, idx) in enumerate(pages) for k, i in enumerate(idx)]
-        after = [x for x in flat if (x[0], x[1]) > (self.page, self.current) and x[2] != here]
-        open_ = [x for x in after if rev.iloc[x[2]]["Quality review"] not in QUALITY]
-        if not open_:
-            return self.status.setText("Every EB from here on has a quality review.")
-        self.page, self.current = open_[0][0], open_[0][1]
-        self._fill_rows()
+        """The next EB with no call, on this image or a later one, then from the first image again."""
+        todo = self.open_ebs()
+        if not todo:
+            return self.status.setText("Every EB in this list has a call. " + self.quick_status())
+        order = [i for _, idx in self._pages() for i in idx]
+        at = {i: k for k, i in enumerate(order)}
+        idx = self._pages()[self.page][1]
+        here = at[idx[min(self.current, len(idx) - 1)]]
+        i = min(todo, key=lambda i: (at[i] <= here, at[i]))  # after this one first, this one itself last
+        around = at[i] <= here
+        self._show_eb(i)
+        iid, mark, _ = self._eb_key(i)
+        self.status.setText(f"EB {mark} of {iid} has no call yet ({len(todo)} left in this list)."
+                            + (" It is the only one left." if len(todo) == 1 else
+                               " Back at the first ones: none left further on." if around else ""))
+
+    def _show_eb(self, i: int):
+        """The EBs tab at queue row ``i``, scrolled to it."""
+        for p, (_, idx) in enumerate(self._pages()):
+            if i in idx:
+                self.current = idx.index(i)
+                if p == self.page and len(self.rows) == len(idx) and self._filled == self._pages()[p][0]:
+                    for k, r in enumerate(self.rows):  # already on screen: only move
+                        r.set_current(k == self.current)
+                    self._focus_eb()
+                    self._scroll_to(self.current)
+                else:
+                    self.page = p
+                    self._fill_rows(show=True)
+                return
 
     def _key(self, field, value):
         if self.tabs.currentIndex() != 0 or not self.rows:
@@ -2505,6 +2631,8 @@ class ReviewWindow(QWidget):
             flips = int(((m["q"].isin(QUALITY)).to_numpy() & (m["q"].to_numpy() != auto)).sum())
             if flips:
                 parts.append(f"{flips} call(s) changed.")
+            if (m["q"] == "S").any():
+                parts.append(f"{int((m['q'] == 'S').sum())} saturated (S).")
             ok, fixed = int((m["sel"] == "ok").sum()), int(m["sel"].isin(["threshold", "redrawn"]).sum())
             if ok or fixed:
                 parts.append(f"Selections: {ok} ok, {fixed} fixed.")
@@ -2635,6 +2763,7 @@ class ReviewWindow(QWidget):
 
     # -------------------------------------------------------------- the two tabs follow each other
     def _tab_changed(self, i: int):
+        QTimer.singleShot(0, self._draw_visible)
         f = dict(self.focus)  # where the other tab was (showing the cells must not change it)
         if i == 1:
             self.show_cells()
@@ -2702,54 +2831,63 @@ class ReviewWindow(QWidget):
             if hits[0] in idx:
                 self.page, self.current = pi, idx.index(hits[0])
                 break
-        self._fill_rows()
+        self._fill_rows(show=True)
         page_idx = pages[self.page][1]
         for k, r in enumerate(self.rows):
             r.set_current(k == self.current, linked=page_idx[k] in hits)
-        if self.rows:
-            self.eb_area.ensureWidgetVisible(self.rows[self.current])
 
     # -------------------------------------------------------------- All good
     def all_good_ebs(self):
+        """Confirm the EBs of this image that were in view, then the next image. EBs further down that were not
+        looked at yet, and those that need the reviewer's own call (S), are shown first."""
         pages = self._pages()
         if not pages:
             return
         idx = pages[self.page][1]
-        shown = {r.key for r in self.rows}  # an EB whose picture could not be drawn was not looked at
-        seen = [i for i in idx if self._eb_key(i) in shown]
-        n = self.review.accept_ebs(self.queue.iloc[seen])
+        self._note_seen()  # what is on screen now
+        n = self.review.accept_ebs(self.queue.iloc[[i for i in idx if self._eb_key(i) in self._seen]])
         for r in self.rows:
             r.refresh()
         self.rows_changed()
-        msg = f"All good: {n} EB(s) confirmed on this page."
+        msg = f"All good: {n} EB(s) confirmed."
         left = self.open_ebs(idx)
-        if left:  # stay: these need the reviewer's own G or B, then this button goes on
-            self._mark_open(left)
-            _pause(self.good_ebs_btn)
-            return self.status.setText(f"{msg} {self._name_open(left)} left for you: 'All good' only confirms a G or B "
-                                       "from FIJIDTAcc (S = saturated). Still on this page: press G or B for the "
-                                       "orange one(s), then 'All good, next page' again.")
+        failed = {r.key for r in self.rows if r.failed}
+        below = [i for i in left if self._eb_key(i) not in self._seen and self._eb_key(i) not in failed]
+        own = [i for i in left if i not in below]
+        _pause(self.good_ebs_btn)
+        if own:  # stay: these need the reviewer's own G, B or S, then this button goes on
+            self._mark_open(own)
+            return self.status.setText(
+                f"{msg} {self._name_open(own)} left for you: 'All good' only confirms a G or B from FIJIDTAcc "
+                "(S = saturated) with its picture. Press G, B or S for the orange one(s), then this button again."
+                + (f" {len(below)} more EB(s) not looked at yet." if below else ""))
+        if below:
+            self._mark_open(below[:1], top=True)
+            return self.status.setText(f"{msg} {len(below)} more of this image not looked at yet: {self._name_open(below)}. "
+                                       "Here they are; press 'All good' again when they are right.")
         if self.page < len(pages) - 1:
             self.turn(1)
         elif self.open_ebs():
-            msg += (f" Last page, but {len(self.open_ebs())} EB(s) on earlier pages have no G or B yet: go back with "
-                    "'Previous', or tick 'only not reviewed'.")
-        _pause(self.good_ebs_btn)
+            msg += f" Last image, but {len(self.open_ebs())} EB(s) before it have no call yet: press 'Next not reviewed'."
         self.status.setText(msg + " " + self.quick_status())
 
-    # -------------------------------------------------------------- EBs with no G or B yet
+    # -------------------------------------------------------------- EBs with no call yet
     def _eb_key(self, i: int) -> tuple[str, int, str]:
         r = self.queue.iloc[i]
         return str(r["image_id"]), int(r["Mark"]), str(r.get("data", "raw"))
 
     def open_ebs(self, idx=None, image: str | None = None) -> list[int]:
-        """Queue rows (of ``idx``, or of ``image``, or all) that the reviewer has not called G or B."""
+        """Queue rows (of ``idx``, or of ``image``, or all) that the reviewer has not called G, B or S."""
         if not len(self.queue):
             return []
         if idx is None:
             ids = self.queue["image_id"].astype(str)
             idx = [i for i, iid in enumerate(ids) if image is None or iid == image]
-        return [i for i in idx if self.review.eb(*self._eb_key(i)).get("quality") not in QUALITY]
+        self.review._sync()
+        r = self.review.ebs
+        r = r[r["quality"].isin(QUALITY)]
+        called = set(zip(r["image_id"].astype(str), pd.to_numeric(r["mark"], errors="coerce"), r["data"].astype(str)))
+        return [i for i in idx if self._eb_key(i) not in called]
 
     def _name_open(self, rows: list[int]) -> str:
         """'EB 6 (S), EB 8' for these queue rows."""
@@ -2760,13 +2898,17 @@ class ReviewWindow(QWidget):
         names = [f"EB {self._eb_key(i)[1]}{call(i)}" for i in rows]
         return ", ".join(names[:8]) + (f" and {len(names) - 8} more" if len(names) > 8 else "")
 
-    def _mark_open(self, rows: list[int]):
-        """The first of these EBs is current and in view, the others get an orange frame."""
+    def _mark_open(self, rows: list[int], top: bool = False):
+        """The first of these EBs is current and in view (``top``: at the top, so the ones below it show too),
+        the others get an orange frame."""
         keys = {self._eb_key(i) for i in rows}
         todo = [r for r in self.rows if r.key in keys]
         if todo:
             self.select_eb(todo[0])
-            self.eb_area.ensureWidgetVisible(todo[0])
+            self._scroll_to(self.current)
+            if top:
+                self.eb_area.verticalScrollBar().setValue(max(todo[0].y() - 6, 0))
+                self._draw_visible()
         for r in todo[1:]:
             r.setStyleSheet("EBRow { border: 3px solid #f0a030; }")
 
@@ -2775,7 +2917,7 @@ class ReviewWindow(QWidget):
         from qtpy.QtWidgets import QMessageBox
 
         box = QMessageBox(QMessageBox.Warning, "EBs without a call",
-                          f"{len(rows)} EB(s) of {iid} have no G or B yet: {self._name_open(rows)}.", parent=self)
+                          f"{len(rows)} EB(s) of {iid} have no G, B or S yet: {self._name_open(rows)}.", parent=self)
         box.setInformativeText("The cells are saved. 'All good' here is for cells only. The EBs have their own "
                                "'All good' on the EBs tab.")
         ebs = box.addButton("Go to these EBs", QMessageBox.AcceptRole)
@@ -2790,12 +2932,8 @@ class ReviewWindow(QWidget):
         self.tabs.blockSignals(True)
         self.tabs.setCurrentIndex(0)
         self.tabs.blockSignals(False)
-        for p, (_, idx) in enumerate(self._pages()):
-            if i in idx:
-                self.page, self.current = p, idx.index(i)
-                break
-        self._fill_rows()
-        self._mark_open([k for k in self.open_ebs(self._pages()[self.page][1])])
+        self._show_eb(i)
+        self._mark_open(self.open_ebs(self._pages()[self.page][1]))
 
     def all_good_cells(self):
         images = list(dict.fromkeys(self.cells["image_id"].astype(str))) if len(self.cells) else []
@@ -2820,15 +2958,15 @@ class ReviewWindow(QWidget):
                 self.cell_area.ensureWidgetVisible(todo[0])
                 self.cell_area.horizontalScrollBar().setValue(0)
             self.status.setText(msg + " Still on this image: decide Keep or Exclude for the orange one(s) "
-                                "(⚑ 2+ MACs, size, no MAC or MIC), then press 'All good, next image' again.")
+                                "(⚑ 2+ MACs, size, no MAC or MIC), then press this button again.")
             return
         rows = self.open_ebs(image=iid)
         what = self.ask_open_ebs(iid, rows) if rows else "next"
         if what == "ebs":
             self.go_to_open(rows[0])
-            return self.status.setText(f"{msg} Now its EBs: {self._name_open(rows)} without a G or B.")
+            return self.status.setText(f"{msg} Now its EBs: {self._name_open(rows)} without a G, B or S.")
         if what == "stay":
-            return self.status.setText(f"{msg} Still on this image: {len(rows)} EB(s) have no G or B yet.")
+            return self.status.setText(f"{msg} Still on this image: {len(rows)} EB(s) have no G, B or S yet.")
         self.turn_cells(1)
         _pause(self.good_cells_btn)
         self.status.setText(msg + " " + self.quick_status())

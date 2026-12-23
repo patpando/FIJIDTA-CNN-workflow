@@ -56,9 +56,9 @@ edge. It is never removed: you decide in review.
 
 ## 3. The hand review
 
-* **Quality review** (G / B) and **selection review** (ok / new threshold / redrawn) per EB; **keep /
+* **Quality review** (G / B / S = saturated) and **selection review** (ok / new threshold / redrawn) per EB; **keep /
   exclude**, outline, MAC and MIC counts per cell.
-* Final EB call: your G/B if you gave one; else Bad if you said MIC; else FIJIDTAcc's call (before the
+* Final EB call: your G/B/S if you gave one; else Bad if you said MIC; else FIJIDTAcc's call (before the
   MIC check if you said "not MIC"). A fixed selection replaces FIJIDTAcc's area (`Final Area`).
 * **Sample:** a random sample (default 300 EBs) spread evenly over the groups (strain / replicate),
   at most 10 per image, seeded so it can be repeated.

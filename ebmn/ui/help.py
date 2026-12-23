@@ -121,7 +121,7 @@ HELP: dict[str, tuple[str, str, str | None]] = {
     "review": (
         "Check FIJIDTAcc's EBs and the cells by hand: Good/Bad, the MIC check, the outlines and the nuclei counts.",
         "<b>EBs</b>: each row shows the measured slice with FIJIDTAcc's outline, the slices it searched (the 9 µm "
-        "z range) and the MIC channel at the same spot. Three separate reviews: <b>Quality</b> (G or B; keys G, B), "
+        "z range) and the MIC channel at the same spot. Three separate reviews: <b>Quality</b> (G, B or S = saturated; keys G, B, S), "
         "<b>MIC check</b> (is the channel-3 signal a mitotic micronucleus? keys M, N) and <b>Selection</b> (OK, or "
         "<b>Fix…</b>: a new threshold, or draw the outline in the viewer). FIJIDTAcc's table is never changed; "
         "the reviews and fixed areas are saved beside it.<br><br>"

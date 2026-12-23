@@ -60,6 +60,18 @@ def app(make_napari_viewer, tmp_path, qtbot):
     return widget, win, data / "a.tif", data / "b.tif"
 
 
+def all_seen(win):
+    """Scroll through the image's EBs, as a reviewer does."""
+    for k in range(len(win.rows)):
+        win._scroll_to(k)
+        win._note_seen()
+
+
+def seven(pts):
+    """7 marks (3 of them a few pixels from another one)."""
+    return pd.concat([pts, pts.assign(x=pts["x"] + 4)], ignore_index=True)[:7]
+
+
 def on_cells(win):
     win.tabs.setCurrentIndex(1)
     QApplication.processEvents()
@@ -137,6 +149,7 @@ def test_reviews_reset_on_disk_are_not_written_back(app):
 # ---------------------------------------------------------------- nothing without a deliberate click
 def test_all_good_twice_leaves_the_next_page_alone(app, qtbot):
     widget, win, *_ = app
+    all_seen(win)
     for _ in range(3):
         QTest.mouseClick(win.good_ebs_btn, Qt.LeftButton)
     assert set(Review(widget.ws).ebs["image_id"]) == {"a.tif"} and win.page == 1
@@ -153,13 +166,10 @@ def test_all_good_twice_leaves_the_next_page_alone(app, qtbot):
 def test_cells_all_good_names_ebs_without_a_call(app, answer):
     widget, win, a, _ = app
     _, pts, _ = made_up_cells()
-    more = pd.concat([pts] + [pts.assign(x=pts["x"] + 4 * k) for k in (1, 2)], ignore_index=True)[:7]
-    widget.ws.save_results(a, table(more, "GGGBGGG"))  # two EB pages: marks 1-5 and 6-7
+    widget.ws.save_results(a, table(seven(pts), "GGGBGGG"))
     win.reload()
-    assert len([p for p in win._pages() if p[0] == "a.tif"]) == 2
-    win.page = 0
-    win._fill_rows()
-    win.all_good_ebs()
+    for r in win.rows[:5]:
+        r.set("quality", "G")
     on_cells(win)
     win.cell_page = 0
     win._fill_cells()
@@ -172,6 +182,7 @@ def test_cells_all_good_names_ebs_without_a_call(app, answer):
     assert Review(widget.ws).cell("a.tif", 1)["keep"] == "keep"
     if answer == "ebs":
         assert win.tabs.currentIndex() == 0 and win.rows[win.current].key[:2] == ("a.tif", 6)
+        all_seen(win)
         win.all_good_ebs()
         assert not win.open_ebs(image="a.tif")
         on_cells(win)
@@ -188,6 +199,7 @@ def test_all_good_stays_for_an_s(app, qtbot):
     _, pts, _ = made_up_cells()
     widget.ws.save_results(a, table(pts, "GSGB"))
     win.reload()
+    all_seen(win)
     win.all_good_ebs()
     r = Review(widget.ws)
     assert [r.eb("a.tif", k).get("quality", "") for k in (1, 2, 3, 4)] == ["G", "", "G", "B"]
@@ -197,19 +209,126 @@ def test_all_good_stays_for_an_s(app, qtbot):
     assert win.page == 1 and Review(widget.ws).eb("a.tif", 2)["quality"] == "B"
 
 
+def test_saturated_is_a_call_of_its_own(app):
+    widget, win, a, _ = app
+    _, pts, _ = made_up_cells()
+    widget.ws.save_results(a, table(pts, "GSSB"))
+    win.reload()
+    all_seen(win)
+    win.all_good_ebs()
+    assert win.page == 0 and win.rows[win.current].key[1] == 2
+    win._key("quality", "S")  # the key
+    win.rows[0].q_btns[2].click()  # the button, on one FIJIDTAcc called G
+    win.rows[2].q_btns[0].click()  # S only from the MAC beside it: G
+    assert win.rows[1].q_btns[2].isChecked() and "2 saturated (S)" in win.status.text()
+    win.all_good_ebs()
+    assert win.page == 1 and not win.open_ebs(image="a.tif")
+    r = Review(widget.ws)
+    t = r.reviewed_results()
+    t = t[t["image_id"] == "a.tif"].set_index("Mark")
+    assert t["Reviewed Quality"].tolist() == ["S", "S", "G", "B"] and t["reviewed"].all()
+    log = r.audit_log()
+    assert (log["new"] == "S").sum() == 2
+    img, _ = r.counts()
+    c = img.set_index("image_id").loc["a.tif"]
+    assert (c["ebs_G"], c["ebs_B"], c["ebs_S"], c["ebs_reviewed"], c["ebs_call_changed"]) == (1, 1, 2, 4, 2)
+    assert r.summary()["called_S"] == 2 and "2 saturated (S)" in r.summary_text()
+    lab = pd.read_csv(r.export_labels())
+    assert dict(zip(lab["mark"], lab["quality"])) == {3: "G", 4: "B"}  # nothing to tune on a saturated EB
+    from ebmn.stats import reviewed_inputs
+
+    res, cells = reviewed_inputs(widget.ws)
+    assert (res[res["image_id"] == "a.tif"]["Quality"] == "G").sum() == 1
+    assert cells[cells["image_id"] == "a.tif"]["ebs_good"].sum() == 1
+    win.page = 0
+    win._fill_rows()
+    win.rows[0].q_clear.click()  # and taken away again
+    assert win.open_ebs(image="a.tif") == [0]
+
+
+def test_all_ebs_of_an_image_are_on_one_page(app, qtbot):
+    widget, win, a, _ = app
+    _, pts, _ = made_up_cells()
+    widget.ws.save_results(a, table(seven(pts), "GGGBGGG"))
+    win.reload()
+    assert [r.key for r in win.rows] == [("a.tif", k, "raw") for k in range(1, 8)] and len(win._pages()) == 2
+    assert not all(r.drawn for r in win.rows)  # pictures as they come into view...
+    called = lambda: sorted(int(m) for m in Review(widget.ws).ebs["mark"])  # noqa: E731
+    presses = 0
+    while win.page == 0:
+        before = called()
+        win.all_good_ebs()
+        presses += 1
+        assert set(called()) <= {k for i, k, _ in win._seen if i == "a.tif"}  # never one that was not looked at
+        if win.page == 0:
+            assert "not looked at yet" in win.status.text() and called() != before or presses == 1
+            assert win._in_view(win.rows[win.current]) > 0.6 and win.rows[win.current].drawn
+        assert presses < 9
+    assert presses > 1 and called() == list(range(1, 8))
+    win.turn(-1)
+    assert win.eb_area.verticalScrollBar().value() == 0 and win.current == 0  # from its overview
+    qtbot.waitUntil(lambda: all(r.drawn for r in win.rows), timeout=10000)  # ... and the rest when idle
+
+
+def test_next_not_reviewed_finds_every_eb(app):
+    widget, win, a, b = app
+    _, pts, _ = made_up_cells()
+    widget.ws.save_results(a, table(seven(pts), "GSGBGGG"))
+    win.reload()
+    button = next(x for x in win.findChildren(QPushButton) if x.text() == "Next not reviewed")
+    at = lambda: win.rows[win.current].key[:2]  # noqa: E731
+
+    def press():
+        button.click()
+        r = win.rows[win.current]
+        assert win._in_view(r) > 0.9 and r.drawn and "border: 2px solid" in r.styleSheet()
+        return at()
+
+    every = [("a.tif", k) for k in range(1, 8)] + [("b.tif", k) for k in range(1, 5)]
+    assert [press() for _ in every] == every[1:] + every[:1]  # across images, and from the last to the first
+    for iid, k in every:
+        if (iid, k) not in (("a.tif", 2), ("a.tif", 6), ("b.tif", 3)):
+            win.review.set_eb(iid, k, "quality", "G")
+    assert [press() for _ in range(4)] == [("a.tif", 2), ("a.tif", 6), ("b.tif", 3), ("a.tif", 2)]  # 2 = FIJIDTAcc's S
+    assert "3 left" in win.status.text()
+    win.rows[1].q_btns[2].click()  # S is a call
+    win.rows[5].q_btns[0].click()
+    assert press() == ("b.tif", 3) and press() == ("b.tif", 3) and "only one left" in win.status.text()
+    win.rows[2].q_btns[1].click()
+    where = at()
+    button.click()
+    assert at() == where and "Every EB in this list has a call" in win.status.text()
+    win.rows[0].q_clear.click()  # ✕: open again, found from anywhere
+    win.turn(-1)
+    assert press() == ("b.tif", 1)
+
+
+def test_a_first_mark_called_saturated_is_not_counted_twice(app):
+    widget, win, a, _ = app
+    _, pts, _ = made_up_cells()
+    widget.ws.save_results(a, table(pd.concat([pts, pts.iloc[[0]]], ignore_index=True), "GGGBB"))
+    win.reload()
+    last = win.rows[4]
+    assert last.duplicate_of == 1 and last.counts_twice()
+    win.rows[0].set("quality", "S")
+    assert not last.counts_twice()
+
+
 def test_all_good_leaves_ebs_that_were_not_drawn(app, monkeypatch):
     from ebmn.ui import review as ui
 
     widget, win, *_ = app
-    real = ui.EBRow.__init__
+    real = ui.ReviewWindow.strip
 
-    def broken(self, w, row):
+    def broken(self, row, *args, **kw):
         if int(row["Mark"]) == 3:
             raise OSError("cannot read this one")
-        real(self, w, row)
+        return real(self, row, *args, **kw)
 
-    monkeypatch.setattr(ui.EBRow, "__init__", broken)
+    monkeypatch.setattr(ui.ReviewWindow, "strip", broken)
     win._fill_rows()
+    all_seen(win)
+    assert "cannot read this one" in win.rows[2].pic.text()
     win.all_good_ebs()
     r = Review(widget.ws)
     assert not r.eb("a.tif", 3).get("quality") and r.eb("a.tif", 4)["quality"] == "B"
@@ -225,7 +344,7 @@ def test_g_and_b_never_open_the_next_page(app):
     QTest.mouseClick(win.rows[0].q_btns[0], Qt.LeftButton)  # G again on EB 1: still G; the frame moves on from EB 1
     assert Review(widget.ws).eb("a.tif", 1)["quality"] == "G" and win.current == 1
     QTest.mouseClick(win.rows[3].q_btns[1], Qt.LeftButton)  # the last EB: stays
-    assert win.page == 0 and win.current == 3 and "Last EB on this page" in win.status.text()
+    assert win.page == 0 and win.current == 3 and "Last EB of this image" in win.status.text()
     QTest.mouseClick(win.rows[0].q_clear, Qt.LeftButton)
     assert Review(widget.ws).eb("a.tif", 1)["quality"] == "" and win.page == 0
 
