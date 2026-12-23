@@ -555,11 +555,13 @@ def _cut(img: np.ndarray, box: tuple[int, int, int]) -> np.ndarray:
 
 def cell_slice(plane: np.ndarray, labels: np.ndarray, cell: int, box: tuple[int, int, int], lo: float, hi: float,
                size: int, pixel_um: float, z: int, mac: np.ndarray | None = None, points: pd.DataFrame | None = None,
-               tint="white", label: str = "DAPI", style: dict | None = None) -> Image.Image:
+               tint="white", label: str = "DAPI", style: dict | None = None,
+               line: tuple[float, float, float, float] | None = None) -> Image.Image:
     """One slice of one cell (``box`` from :func:`cell_box`), shown from ``lo`` to ``hi``: the cell outline, the
     MAC (dashed) and the MICs marked by hand (``points``: ``x``, ``y``, ``slice``, ``kind``; a full circle on
     their own slice, dotted on the others, red when mitotic; ``kind`` "EB or MIC?" = a MIC-like spot on an EB mark,
-    not counted until the reviewer says it is a MIC: drawn in the EB colour with a "?")."""
+    not counted until the reviewer says it is a MIC: drawn in the EB colour with a "?"). ``line``: a line profile's
+    ends (x1, y1, x2, y2, image px), drawn as a thin line from a dot."""
     st = style_of(style)
     x0, y0, side = box
     s = size / side
@@ -586,6 +588,50 @@ def cell_slice(plane: np.ndarray, labels: np.ndarray, cell: int, box: tuple[int,
             for a in range(0, 360, 45):
                 d.arc([X - r, Y - r, X + r, Y + r], a, a + 15, fill=col)
             _text(d, (X + r + 1, Y - 6), f"z{int(p.slice)}", col, size=9)
+    if line is not None:
+        x1, y1, x2, y2 = ((v - o) * s for v, o in zip(line, (x0, y0, x0, y0)))
+        d.line([x1, y1, x2, y2], fill=(255, 255, 0), width=1)
+        d.ellipse([x1 - 3, y1 - 3, x1 + 3, y1 + 3], outline=(255, 255, 0))
     _text(d, (4, 3), f"{label} z{z}", FG)
     _scale_bar(img, _nice_um(side * pixel_um), pixel_um, side)
     return img
+
+
+def sample_line(plane: np.ndarray, line: tuple[float, float, float, float], pixel_um: float) -> tuple[np.ndarray, np.ndarray]:
+    """Intensity along a line (x1, y1, x2, y2 in ImageJ px: pixel i spans i..i+1), one sample per pixel length,
+    bilinear like ImageJ's line profile. Returns (distance in µm from the first end, values)."""
+    x1, y1, x2, y2 = line
+    n = max(round(float(np.hypot(x2 - x1, y2 - y1))), 1) + 1
+    t = np.linspace(0, 1, n)
+    xs, ys = x1 + (x2 - x1) * t - 0.5, y1 + (y2 - y1) * t - 0.5
+    vals = ndi.map_coordinates(np.asarray(plane, np.float32), [ys, xs], order=1, mode="nearest")
+    return t * np.hypot(x2 - x1, y2 - y1) * pixel_um, vals
+
+
+def profile_plot(curves: list[tuple[str, np.ndarray, np.ndarray, object]], width: int = 520,
+                 height: int = 110) -> Image.Image:
+    """Line profiles: ``curves`` = (label, µm, values, colour), each on its own scale (min to max, written
+    beside the label) so a faint channel shows its shape next to a bright one."""
+    out = Image.new("RGB", (width, height), BG)
+    d = ImageDraw.Draw(out)
+    curves = [c for c in curves if len(c[1])]
+    if not curves:
+        return out
+    L, R, T, B = 8, width - 8, 18, height - 20
+    um = max(float(c[1][-1]) for c in curves) or 1.0
+    d.rectangle([L, T, R, B], outline=(90, 90, 90))
+    f = _font(9)
+    x = L
+    for label, dist, vals, col in curves:
+        col = rgb(col)
+        lo, hi = float(np.min(vals)), float(np.max(vals))
+        span = hi - lo if hi > lo else 1.0
+        pts = [(L + (R - L) * float(u) / um, B - (B - T) * (float(v) - lo) / span) for u, v in zip(dist, vals)]
+        d.line(pts, fill=col, width=2) if len(pts) > 1 else d.point(pts, fill=col)
+        txt = f"{label}: {lo:.0f}–{hi:.0f}"
+        d.text((x, 3), txt, fill=col, font=f)
+        x += int(d.textlength(txt, font=f)) + 14
+    d.text((L, B + 4), "0", fill=FG, font=f)
+    d.text((R - 40, B + 4), f"{um:.1f} µm", fill=FG, font=f)
+    d.text((L + 30, B + 4), "along the line, from the dot · each channel min to max", fill=(170, 170, 170), font=f)
+    return out

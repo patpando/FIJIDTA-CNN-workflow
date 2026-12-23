@@ -220,7 +220,9 @@ saved with your name and the time. FIJIDTAcc's tables are never changed: the rev
   0 MACs is flagged, since every cell has one, and left out of **All good**). **Find MICs slice by slice…** steps
   through the cell's z slices in DAPI and channel 3; click each MIC where it shows (also one hidden behind the MAC in
   the max projection, or a MIC-like spot on an EB mark, flagged **EB or MIC?**) and the MIC / mitotic counts follow
-  (`review/mic_points.csv`). Cells with 0 MICs are flagged and left out of **All good** too.
+  (`review/mic_points.csv`). The same window is for looking at the signal: DAPI beside any other channel, black and
+  white levels per channel, the wheel zooms at the pointer, a right drag moves, the pointer reads both intensities, and
+  *Look only: line profile* plots the intensity along a line you drag (looking never changes a review). Cells with 0 MICs are flagged and left out of **All good** too.
 - **✓ All good** (EBs: this page; cells: this image) confirms every automatic call not reviewed yet, in
   one click: EB call + selection OK (+ the MIC check where it flagged one); unflagged cells kept with
   their outline OK. Flagged cells and saturated EBs are left for you; each change is logged as "All good".

@@ -76,7 +76,7 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
   group strata, capped per image, seeded); `export_labels` = `ebmn tune --labels` answer key. A fixed selection can move: `slice`/`center_x`/`center_y` in
   `ebs.csv`, `moved_row` applies them, tables get `Final Slice`/`Final Center X/Y`. `selection_check` (tiny, far slice,
   off the mark, smaller than the spot; look-only) + `ebmn review checks`; `counts` = per image / per group tallies. MICs marked slice by slice: `mic_points`/`save_mic_points`
-  (`review/mic_points.csv`, sets the cell's `mics`/`mitotic`), window `CellSlicesDialog`; MIC-like spots at an EB mark
+  (`review/mic_points.csv`, sets the cell's `mics`/`mitotic`), window `CellSlicesDialog` (also look-only: per-channel levels, zoom/pan, intensity read-out, line profile `review_pictures.profile_plot`); MIC-like spots at an EB mark
   (not counted by `cells.nuclei`) are offered as "EB or MIC?". Count boxes ignore a stray mouse wheel (`CountBox`). Pictures in
   `ebmn/review_pictures.py` (PIL), window in `ebmn/ui/review.py`. `cells.nuclei` counts MACs and MICs
   (MIC = brightest DoG spot on the MAC edge vs the MAC's texture) and flags EBs over a MAC (never excluded).

@@ -247,7 +247,10 @@ macronuclei (MACs) and micronuclei (MICs) are counted as well; an EB lying over 
    with **EB or MIC?** (such a spot), is flagged: click **Find MICs slice by slice…**, move the Slice slider
    through DAPI and channel 3, click each MIC where it shows (pick *mitotic MIC* first for a dividing one),
    click a mark again to take it away, click an "EB or MIC?" ring to count it as a MIC, then **Save**: the
-   MIC and mitotic counts follow your marks (`review/mic_points.csv`). An EB's own call never changes here:
+   MIC and mitotic counts follow your marks (`review/mic_points.csv`). Use the same window to examine the
+   signal: pick the right picture's channel, set black and white for each, zoom with the wheel at the pointer,
+   move with a right drag (**Whole cell** zooms back out), read both intensities under the pointer, and pick
+   *Look only: line profile* to drag a line and see the intensity along it. Looking never changes a mark or a review. An EB's own call never changes here:
    make it on the EBs tab (**Its EBs**). Fix an outline with one click: **Split in 2** (orange when the cell is
    flagged *large* or *2+ macronuclei*: cut midway between its MACs, or across the middle), **Merge** with
    the neighbour picked beside it, **Grow** / **Shrink** by 1 µm, **Delete** (not a cell), or **Redraw…**:

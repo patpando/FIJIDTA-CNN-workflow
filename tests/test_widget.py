@@ -1086,6 +1086,29 @@ def test_review_window_cells(widget, tmp_path, qtbot):
     assert sorted(pts["slice"].astype(int)) == [2, 4] and sorted(pts["kind"]) == ["MIC", "mitotic"]
     dlg = win.find_mics(row1)
     assert dlg.source == "your marks" and len(dlg.points) == 2
+    # looking at the signal never changes a mark: zoom, pan, read-out, levels, line profile
+    before = dlg.points.copy()
+    side = dlg.view[2]
+    dlg.zoom_at(dlg.SIZE / 2, dlg.SIZE / 2, 120)
+    assert dlg.view[2] < side
+    dlg.press(10, 10, False)
+    dlg.move(30, 30)
+    dlg.release(30, 30)
+    dlg.move(dlg.SIZE / 2, dlg.SIZE / 2)
+    assert "DAPI" in dlg.readout.text() and "z " in dlg.readout.text()
+    dlg.white.setValue(500)
+    dlg.black.setValue(100)
+    dlg.auto_levels()
+    assert dlg.white.value() == 1000 and dlg.black.value() == 0
+    dlg.kind_btns["look"].setChecked(True)
+    assert dlg.press(dlg.SIZE / 4, dlg.SIZE / 4, True)
+    dlg.move(dlg.SIZE * 3 / 4, dlg.SIZE * 3 / 4)
+    dlg.release(dlg.SIZE * 3 / 4, dlg.SIZE * 3 / 4)
+    assert dlg.line is not None and not dlg.profile.isHidden()
+    dlg.click(dlg.SIZE / 2, dlg.SIZE / 2)
+    pd.testing.assert_frame_equal(dlg.points, before)
+    dlg.reset_view()
+    assert dlg.view == list(dlg.box)
     dlg.reject()
     # a MIC-like spot on an EB mark is not counted automatically: flagged "EB or MIC?", one click counts it
     f = widget.ws.image_dir(img) / "nuclei.csv"
