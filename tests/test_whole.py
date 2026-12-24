@@ -1,0 +1,138 @@
+"""Whole cells: outlines on the dark DIC edge (ebmn.cell_edge) and MACs, MICs and EBs per cell (ebmn.whole), on made-up images."""
+
+import numpy as np
+import pandas as pd
+import pytest
+import tifffile
+from scipy import ndimage as ndi
+
+from ebmn import cell_edge, cells, whole
+from ebmn.batch import cells_images, whole_images
+from ebmn.config import load_config
+from ebmn.workspace import Workspace
+
+PX = 0.25
+
+
+def picture(centres, half=(16.0, 10.0), size=(320, 400), seed=0):
+    """Oval cells (µm: centre x, y) in DIC (texture, a dark edge line) and DAPI (MAC, a MIC on its edge, faint and
+    lopsided glow). Returns (dic, dapi, truth), stacks of 3 slices."""
+    rng = np.random.default_rng(seed)
+    yy, xx = np.mgrid[:size[0], :size[1]] * PX
+    truth, far = np.zeros(size, int), np.full(size, np.inf)
+    dapi = np.zeros(size)
+    for i, (x, y) in enumerate(centres, 1):
+        d = np.hypot((xx - x) / half[0], (yy - y) / half[1])
+        truth[(d <= 1) & (d < far)] = i
+        far = np.minimum(far, d)
+        dapi += 2500 * (np.hypot(xx - x, yy - y) <= 4.5) + 3000 * (np.hypot(xx - x - 4.5, yy - y) <= 0.8)
+        dapi += 60 * (d <= 1) + 90 * np.exp(-((xx - x - 5) ** 2 + (yy - y - 4) ** 2) / 2 / 6**2)
+    dapi = 100 + ndi.gaussian_filter(dapi, 0.3 / PX)
+    edge = (truth > 0) & (ndi.distance_transform_edt(truth > 0) * PX < 0.6)
+    texture = ndi.gaussian_filter(rng.normal(0, 1, size), 0.35 / PX) * 900
+    dic = 2000 + texture * (truth > 0) - 500 * ndi.gaussian_filter(edge.astype(float), 1)
+    stack = [np.stack([ndi.gaussian_filter(a, b) for b in (2, 0, 2)]) + rng.normal(0, 8, (3, *size)) for a in (dic, dapi)]
+    return (*(np.clip(a, 0, 65535).astype(np.uint16) for a in stack), truth)
+
+
+def overlap(a, b):
+    return 2 * (a & b).sum() / (a.sum() + b.sum())
+
+
+def best(labels, truth):
+    return [max(overlap(truth == t, labels == k) for k in np.unique(labels) if k) for t in range(1, truth.max() + 1)]
+
+
+CFG = {"cells": {"outline": "whole"}}
+
+
+def test_cells_follow_the_dic_edge_with_empty_space_between_them():
+    dic, dapi, truth = picture([(30, 25), (65, 28), (45, 58)])
+    before = cells.find_cells(dapi, PX)
+    after = cells.find_cells(dapi, PX, CFG, dic)
+    assert sorted(np.unique(after)) == [0, 1, 2, 3]
+    assert min(best(after, truth)) > 0.93 and np.mean(best(after, truth)) > np.mean(best(before, truth))
+    assert not cells.has_holes(after)
+    assert (after[truth == 0] > 0).mean() < 0.05  # background and gaps stay empty
+
+
+def test_without_dic_it_is_the_dapi_outline():
+    _, dapi, _ = picture([(30, 25), (65, 28)])
+    assert np.array_equal(cells.find_cells(dapi, PX, CFG), cells.find_cells(dapi, PX))
+
+
+def test_a_crowd_is_one_soft_oval_per_mac_and_its_gap_stays_empty():
+    macs, area = np.zeros((240, 240), int), np.zeros((240, 240), bool)
+    area[20:220, 20:220] = True
+    area[110:130, 110:130] = False  # a 25 µm² gap
+    for k, (y, x) in enumerate([(70, 70), (70, 170), (170, 70), (170, 170)], 1):
+        macs[y - 12:y + 12, x - 12:x + 12] = k
+    out = cell_edge.soft_ovals(area, macs, [1, 2, 3, 4], np.random.default_rng(0).random(area.shape), PX)
+    assert not out[~area].any() and (out[area] > 0).mean() > 0.98
+    sizes = np.bincount(out.ravel())[1:]
+    assert sizes.max() / sizes.min() < 1.2
+    for k in range(1, 5):
+        assert (out[macs == k] == k).all() and ndi.label(out == k)[1] == 1
+
+
+def test_macs_and_not_a_cluster_of_ebs():
+    _, dapi, _ = picture([(30, 25)])
+    yy, xx = np.mgrid[:dapi.shape[1], :dapi.shape[2]] * PX
+    spots = sum(np.hypot(xx - x, yy - y) <= 1.4 for x, y in ((60, 60), (63, 60), (60, 63), (63, 63), (66, 62)))
+    dapi = np.clip(dapi + 4000 * ndi.gaussian_filter(spots.astype(float), 1), 0, 65535).astype(np.uint16)
+    assert ndi.label(cells.macronuclei(dapi, PX))[1] == 2  # the brightness alone sees two
+    labels, table = whole.find_macs(dapi, PX)
+    assert len(table) == 1 and table.loc[0, "quality"] == "G" and table.loc[0, "slice"] == 2
+    assert table.loc[0, "area_um2"] == pytest.approx(np.pi * 4.5**2, rel=0.2)
+    assert labels.max() == 1
+
+
+@pytest.fixture
+def lab(tmp_path):
+    dic, dapi, truth = picture([(30, 25), (65, 28), (45, 58)])
+    data = tmp_path / "data"
+    data.mkdir()
+    img = data / "a.tif"
+    third = np.full_like(dapi, 50)
+    tifffile.imwrite(img, np.stack([dic, dapi, third], 1), imagej=True, resolution=(1 / PX, 1 / PX),
+                     metadata={"axes": "ZCYX", "unit": "micron", "spacing": 1.0})
+    ws = Workspace(tmp_path / "ws", data_dir=data)
+    cfg = load_config("tetrahymena_eb_40x")
+    cfg["cells"]["outline"] = "whole"
+    ws.save_marks(img, pd.DataFrame({"image": "a.tif", "x": [30 / PX], "y": [33 / PX], "slice": [2], "channel": [2],
+                                     "source": "user", "confidence": 1.0}))
+    ws.save_results(img, pd.DataFrame({"Mark": [1], "Quality": ["G"], "Area": [3.0], "User X": [30 / PX], "User Y": [33 / PX]}))
+    return ws, img, cfg, truth
+
+
+def test_batch_gives_one_row_per_cell(lab):
+    ws, img, cfg, truth = lab
+    rep = cells_images(ws, [img], cfg, 2, lambda p: PX)
+    assert not rep.failed and len(rep.done) == 1
+    t = pd.read_csv(ws.results_dir / "whole_cells.csv", keep_default_na=False)
+    assert len(t) == 3 and (t["macs"] == 1).all() and (t["mics"] == 1).all() and (t["check"] == "").all()
+    assert t["ebs_marked"].sum() == 1 and t["ebs_good"].sum() == 1
+    assert [float(v) for v in t["eb_mean_area_um2"] if v != ""] == [3.0]
+    labels, table = ws.load_cells(img)
+    assert min(best(labels, truth)) > 0.93 and (table["macronuclei"] == 1).all()
+
+
+def test_measuring_again_uses_hand_corrected_cells_and_never_changes_them(lab):
+    ws, img, cfg, truth = lab
+    cells_images(ws, [img], cfg, 2, lambda p: PX)
+    fixed = np.where(truth == 1, 7, np.where(truth == 2, 3, 0))  # own numbers, one cell taken away
+    ws.save_cells(img, fixed, PX, relabel=False)
+    before = [(ws.image_dir(img) / f).read_bytes() for f in ("cells.tif", "cells.csv", "results.csv")]
+    rep = whole_images(ws, [img], cfg, 2, lambda p: PX)
+    assert not rep.failed
+    assert before == [(ws.image_dir(img) / f).read_bytes() for f in ("cells.tif", "cells.csv", "results.csv")]
+    t = pd.read_csv(ws.results_dir / "whole_cells.csv")
+    assert sorted(t["cell"]) == [3, 7]
+    assert t.set_index("cell").loc[7, "area_um2"] == pytest.approx((truth == 1).sum() * PX**2, abs=0.1)
+    macs = pd.read_csv(ws.image_dir(img) / "macs.csv")
+    assert (macs["cell"] == 0).sum() == 1 and macs["check"].fillna("").str.contains("in no cell").sum() == 1
+
+
+def test_no_cells_saved_is_skipped(lab):
+    ws, img, cfg, _ = lab
+    assert list(whole_images(ws, [img], cfg, 2, lambda p: PX).skipped.values()) == ["no cells saved yet"]

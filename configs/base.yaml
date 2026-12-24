@@ -35,7 +35,7 @@ psf:                       # optional deconvolution (ebmn.psf); raw data stays t
   bead_psf: null           # measured PSF: z-stack TIFF of one bead, same pixel size and z step
 
 cells:                     # which cell each EB is in (ebmn.cells); sizes in microns
-  outline: dapi            # dapi (stretched DAPI), fluorescence (e.g. autofluorescence), dic, or model (ebmn.idmodel)
+  outline: dapi            # dapi (stretched DAPI), whole (DIC edge, one cell per MAC; ebmn.cell_edge), fluorescence (e.g. autofluorescence), dic, or model (ebmn.idmodel)
   outline_channel: null    # 1-based channel for fluorescence / dic
   outline_model: null      # outline: model: a cell model (.pth) from `ebmn model train`
   smooth_um: 1.0

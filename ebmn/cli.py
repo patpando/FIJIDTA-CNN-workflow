@@ -42,7 +42,10 @@ def main(argv: list[str] | None = None) -> int:
     ce.add_argument("-c", "--config", help="preset name, or body/objective/microscope such as mn/63x/confocal (default: the "
                          "workspace's own settings; tetrahymena_eb_40x for a new one)")
     ce.add_argument("--channel", type=int, help="DAPI channel (default: config image.dapi_channel)")
-    ce.add_argument("--outline", choices=["dapi", "fluorescence", "dic"], help="what the cells are outlined on")
+    ce.add_argument("--outline", choices=["whole", "dapi", "fluorescence", "dic"],
+                    help="what the cells are outlined on; whole: the DIC edge, one cell per MAC, and MACs, MICs and EBs measured")
+    ce.add_argument("--measure-only", action="store_true",
+                    help="keep all saved outlines and only measure each cell's MAC, MICs and EBs (results/whole_cells.csv)")
     ce.add_argument("--model", help="outline with this trained cell model (.pth from ebmn model train)")
     ce.add_argument("--outline-channel", type=int, help="1-based channel for --outline fluorescence / dic")
     ce.add_argument("--pixel-um", type=float, help="pixel size, for files that have none")
@@ -213,6 +216,13 @@ def main(argv: list[str] | None = None) -> int:
         def pixel_um(p):
             return a.pixel_um or ws.image_info(p).get("pixel_um") or stack.stack_info(p).pixel_um
 
+        if a.measure_only:
+            from .batch import whole_images
+
+            rep = whole_images(ws, files, cfg, ch, pixel_um)
+            print(rep.text("Measured the cells, MACs, MICs and EBs of"))
+            print(f"One row per cell in {ws.results_dir / 'whole_cells.csv'}")
+            return 1 if rep.failed else 0
         rep = cells_images(ws, files, cfg, ch, pixel_um, keep=a.keep)
         allc = ws.all_cells()
         for iid in rep.done:

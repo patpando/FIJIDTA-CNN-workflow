@@ -26,6 +26,10 @@ cytoplasmic stain); ``outline: dic`` uses DIC texture (local contrast summed ove
 steps 3-5. ``outline: model`` uses a cell model trained on your corrected outlines instead of all these
 steps (``outline_model``: its .pth; see :mod:`ebmn.idmodel`).
 
+``outline: whole`` starts from the DAPI outlines, seeded with the MACs FIJIDTA outlines (:func:`ebmn.whole.find_macs`,
+so a cluster of EBs is not taken for a MAC), then moves every cell to the dark edge in the DIC and shares crowded
+groups out as soft ovals, one per MAC (:mod:`ebmn.cell_edge`). Without a DIC channel it is the same as ``dapi``.
+
 Flags (a flagged cell is listed, but :func:`ebmn.groups.compare_cells` leaves it out by default):
 ``touches image edge`` (part of the cell is outside the image), ``no macronucleus``,
 ``2+ macronuclei`` (two cells merged, or a cell in late division), ``large`` / ``small``
@@ -60,7 +64,7 @@ import numpy as np
 import pandas as pd
 
 DEFAULTS = {
-    "outline": "dapi",          # dapi | fluorescence | dic | model
+    "outline": "dapi",          # dapi | whole | fluorescence | dic | model
     "outline_channel": None,    # 1-based channel for fluorescence / dic
     "outline_model": None,      # outline: model: the trained cell model (.pth)
     "smooth_um": 1.0,
@@ -323,9 +327,10 @@ def mac_distance(points: pd.DataFrame, mac: np.ndarray, pixel_um: float, x: str 
 
 
 def find_cells(dapi: np.ndarray, pixel_um: float, cfg: dict | None = None, other: np.ndarray | None = None,
-               return_signal: bool = False):
+               return_signal: bool = False, macs: np.ndarray | None = None):
     """Outline the cells of one image. ``dapi``: the DAPI stack (Z, Y, X) or a 2D image; ``other``:
-    the outline channel for ``outline: fluorescence`` / ``dic``, or DIC (if any) for ``model``. Returns the label image (int32;
+    the outline channel for ``outline: fluorescence`` / ``dic``, or DIC (if any) for ``model`` and ``whole``.
+    ``macs``: the MACs as a label image, if known (``whole``). Returns the label image (int32;
     0 = no cell), and with ``return_signal`` also the stretched image the outline was drawn on."""
     from scipy import ndimage as ndi
     from skimage import measure, segmentation
@@ -339,7 +344,11 @@ def find_cells(dapi: np.ndarray, pixel_um: float, cfg: dict | None = None, other
             raise ValueError("outline: model needs outline_model, the .pth made by `ebmn model train`")
         labels = idmodel.find(dapi, pixel_um, s["outline_model"], other)
         return (labels, stretched_dapi(dapi, pixel_um, s)) if return_signal else labels
-    if mode == "dapi" or other is None:
+    if mode == "whole" and other is not None and macs is None:
+        from . import whole
+
+        macs = whole.seeds(*whole.find_macs(dapi, pixel_um, cfg), pixel_um)
+    if mode in ("dapi", "whole") or other is None:
         sig = stretched_dapi(dapi, pixel_um, s)
     elif mode == "dic":
         sig = dic_signal(other, pixel_um)
@@ -351,8 +360,10 @@ def find_cells(dapi: np.ndarray, pixel_um: float, cfg: dict | None = None, other
     outside = np.median(sig[~fg]) if (~fg).any() else 0.0
     rel = np.clip((sig - outside) / max(inside - outside, 1e-6), 0, 1.5)
     score = ndi.gaussian_filter(np.minimum(dist, 8.0) * rel, 1.0 / pixel_um)
-    mac = macronuclei(dapi, pixel_um, s) & fg
-    seeds = measure.label(mac)
+    if macs is None:
+        seeds = measure.label(macronuclei(dapi, pixel_um, s) & fg)
+    else:
+        seeds = segmentation.relabel_sequential(np.where(fg, macs, 0).astype(np.int32))[0].astype(np.int32)
     n = int(seeds.max())
     pieces = measure.label(fg)
     for r in measure.regionprops(pieces):  # a piece with no macronucleus is still a cell
@@ -361,7 +372,21 @@ def find_cells(dapi: np.ndarray, pixel_um: float, cfg: dict | None = None, other
             seeds[tuple(r.coords[int(np.argmax(score[tuple(r.coords.T)]))])] = n
     labels = segmentation.watershed(-score, seeds, mask=fg)
     labels = fill_holes(segmentation.relabel_sequential(labels)[0].astype(np.int32))
+    if mode == "whole" and other is not None:
+        from .cell_edge import whole_cells
+
+        labels = whole_cells(labels, macs, other, dapi, pixel_um)
     return (labels, sig) if return_signal else labels
+
+
+def outline_channel(cfg: dict | None, names: dict | None, n_channels: int, dapi: int) -> int | None:
+    """The other channel :func:`find_cells` needs for these settings (1-based), or None."""
+    from .channels import dic_channel
+
+    s = settings(cfg)
+    if s["outline"] in ("fluorescence", "dic"):
+        return s["outline_channel"]
+    return dic_channel(names, n_channels, dapi) if s["outline"] in ("model", "whole") else None
 
 
 def fill_holes(labels: np.ndarray) -> np.ndarray:
@@ -422,10 +447,11 @@ def assign(points: pd.DataFrame, labels: np.ndarray, pixel_um: float, x: str = "
 
 def cell_table(labels: np.ndarray, pixel_um: float, marks: pd.DataFrame | None = None,
                results: pd.DataFrame | None = None, dapi: np.ndarray | None = None,
-               cfg: dict | None = None) -> pd.DataFrame:
+               cfg: dict | None = None, macs: np.ndarray | None = None) -> pd.DataFrame:
     """One row per cell: centre (ImageJ px), size, macronuclei, EBs marked, EBs FIJIDTAcc rated good
     (empty if not measured) and a flag. ``marks``: points (``x``, ``y``); ``results``: a FIJIDTAcc
-    table (its rows are placed by ``User X`` / ``User Y``, the mark they came from)."""
+    table (its rows are placed by ``User X`` / ``User Y``, the mark they came from). ``macs``: the MACs
+    outlined by FIJIDTA (:mod:`ebmn.whole`), to count those instead of the DAPI blobs."""
     from skimage import measure
 
     s = settings(cfg)
@@ -452,10 +478,14 @@ def cell_table(labels: np.ndarray, pixel_um: float, marks: pd.DataFrame | None =
     if mac is not None and marks is not None and len(marks):
         yi, xi = _pixel(marks["x"], marks["y"], labels.shape)
         over = np.bincount(labels[yi, xi][mac[yi, xi]], minlength=n + 1)
+    macs_in = None
+    if macs is not None:  # each MAC counts in the cell that holds most of it
+        homes = [int(np.bincount(labels[macs == k]).argmax()) for k in np.unique(macs) if k]
+        macs_in = np.bincount(homes, minlength=n + 1) if homes else np.zeros(n + 1, int)
     rows = []
     for r in measure.regionprops(labels):
         edge = r.bbox[0] == 0 or r.bbox[1] == 0 or r.bbox[2] == H or r.bbox[3] == W
-        nmac = int(measure.label(mac[r.slice] & r.image).max()) if mac is not None else -1
+        nmac = int(macs_in[r.label]) if macs_in is not None else int(measure.label(mac[r.slice] & r.image).max()) if mac is not None else -1
         flag = ("touches image edge" if edge else "no macronucleus" if nmac == 0
                 else "2+ macronuclei" if nmac > 1 else "")
         rows.append({"cell": r.label, "x": round(r.centroid[1] + 0.5, 1), "y": round(r.centroid[0] + 0.5, 1),

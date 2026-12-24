@@ -324,7 +324,10 @@ class Workspace:
         if marks is None:
             marks = self.load_marks(image_path)
         results = self.load_results(image_path)
-        table = cells_mod.cell_table(labels, pixel_um, marks, results, dapi, cfg)
+        from .whole import load_labels
+
+        macs = load_labels(self, image_path, "macs", labels.shape) if dapi is not None else None
+        table = cells_mod.cell_table(labels, pixel_um, marks, results, dapi, cfg, macs)
         table.to_csv(d / "cells.csv", index=False)
         if "nuclei" in table.attrs:
             table.attrs["nuclei"].to_csv(d / "nuclei.csv", index=False)

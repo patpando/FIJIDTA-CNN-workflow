@@ -60,8 +60,7 @@ def cells_images(ws: Workspace, paths, cfg: dict, channel: int, pixel_um, keep: 
     ``cells.tif`` / ``cells.csv``. ``pixel_um(path)`` gives the pixel size (None: skipped). With
     ``keep``, images whose cells were already saved are left alone; without it, only those whose outlines
     someone checked or fixed (:func:`ebmn.masks.corrected`)."""
-    from . import cells, masks
-    from .channels import dic_channel
+    from . import cells, masks, whole
 
     paths = list(paths)
     rep = BatchReport()
@@ -82,20 +81,52 @@ def cells_images(ws: Workspace, paths, cfg: dict, channel: int, pixel_um, keep: 
                 rep.skipped[iid] = "pixel size unknown"
                 continue
             dapi = stack.lazy_dapi(p, channel) if stack.stack_info(p).gigabytes > 1.0 else stack.read_dapi(p, channel)
-            c = s["outline_channel"] if s["outline"] in ("fluorescence", "dic") else None
-            if s["outline"] == "model":
-                c = dic_channel(ws.settings.get("channel_names"), stack.stack_info(p).shape[1], channel)
+            c = cells.outline_channel(cfg, ws.settings.get("channel_names"), stack.stack_info(p).shape[1], channel)
             other = stack.read_dapi(p, int(c)) if c else None
-            labels = cells.find_cells(dapi, px, cfg, other)
+            macs = whole.find_macs(dapi, px, cfg) if s["outline"] == "whole" and c else None
+            labels = cells.find_cells(dapi, px, cfg, other, macs=whole.seeds(*macs, px) if macs else None)
             marks = ws.load_marks(p)
             if marks is None:
                 marks = stack.read_marks(p)
+            if macs:
+                whole.save_macs(ws, p, *macs, px)
             ws.save_cells(p, labels, px, marks, dapi, cfg, collect=False)
+            if macs:
+                whole.measure(ws, p, dapi, px, ws.image_info(p).get("z_um") or stack.stack_info(p).z_um, cfg, marks, macs)
             rep.done.append(iid)
         except Exception as e:  # noqa: BLE001 - one bad file must not stop a batch
             rep.failed[iid] = str(e)
     progress(len(paths), len(paths))
     ws.collect_cells()
+    whole.collect(ws)
+    return rep
+
+
+def whole_images(ws: Workspace, paths, cfg: dict, channel: int, pixel_um, progress=no_progress) -> BatchReport:
+    """Measure the MAC, MICs and EBs of every saved cell (:mod:`ebmn.whole`). The saved outlines, corrected by hand
+    or not, are used as they are and never changed. ``pixel_um(path)`` gives the pixel size (None: skipped)."""
+    from . import whole
+
+    paths = list(paths)
+    rep = BatchReport()
+    for i, p in enumerate(paths):
+        progress(i, len(paths))
+        iid = ws.image_id(p)
+        try:
+            px = pixel_um(p)
+            if not px or not ws.cells_path(p).exists():
+                rep.skipped[iid] = "no cells saved yet" if px else "pixel size unknown"
+                continue
+            marks = ws.load_marks(p)
+            if marks is None:
+                marks = stack.read_marks(p)
+            z_um = ws.image_info(p).get("z_um") or stack.stack_info(p).z_um
+            whole.measure(ws, p, stack.read_dapi(p, channel), px, z_um, cfg, marks)
+            rep.done.append(iid)
+        except Exception as e:  # noqa: BLE001 - one bad file must not stop a batch
+            rep.failed[iid] = f"{type(e).__name__}: {e}"
+    progress(len(paths), len(paths))
+    whole.collect(ws)
     return rep
 
 
