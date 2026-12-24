@@ -105,7 +105,8 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
   control with emmeans `trt.vs.ctrl`; EBs per cell as nbinom2 GLMM; DHARMa-style simulated-residual
   checks written out in the R script (only glmmTMB + emmeans needed). Each EB's cell = `cells.tif` at
   `User X/Y`; cell id = `image_id:cell`. Also reads old results spreadsheets (header row found under
-  notes, group from Label). R is optional: `RNotAvailable` explains the install; R tests skip without it.
+  notes, group from Label). Imaging date (`batch_of`) = the file name's 8 digits, the folder's only if it has none; typos: `dates.csv` in the
+  workspace (`fixed_dates`), never by renaming images. R is optional: `RNotAvailable` explains the install; R tests skip without it.
 - `ebmn/stats.py`: statistics after review: `reviewed_inputs` (review applied to results and cells), Welch t-test
   + Mann-Whitney U per EB / per cell mean / EBs per cell with Holm, the mixed model via `mixed.from_workspace`
   (which also uses the review by default), the strain-bins-to-plot GIF, `report.md`. Compare window *All stats +
