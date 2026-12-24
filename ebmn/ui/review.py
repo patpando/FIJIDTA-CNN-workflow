@@ -326,11 +326,21 @@ class ImageData:
         return self._proj
 
     def mac(self, cfg):
+        """Macronuclei (bool): FIJIDTA's outlines if they were measured (:mod:`ebmn.whole`), else the DAPI blobs."""
         if self._mac is None:
             from ..cells import macronuclei, settings
 
-            self._mac = macronuclei(self.projection, self.pixel_um, settings(cfg))
+            fine = self.fijidta_outlines("macs")
+            self._mac = fine if fine is not None else macronuclei(self.projection, self.pixel_um, settings(cfg))
         return self._mac
+
+    def fijidta_outlines(self, name: str):
+        """``macs`` or ``mics`` as FIJIDTA outlined them (bool), None if not measured."""
+        import tifffile
+
+        f = self.folder / f"{name}.tif"
+        found = tifffile.imread(f) > 0 if f.exists() else None
+        return found if found is not None and found.shape == self.projection.shape else None
 
     def cells(self):
         """(labels, nuclei, marks with cells) saved for this image, read once (None where missing)."""
@@ -3276,7 +3286,8 @@ class ReviewWindow(QWidget):
                   "color": self.color(c)}
                  for c in sorted(self.shown_channels(d), key=lambda c: not self.is_transmitted(c, d.n_channels))]
         return cell_tile(d.projection, labels, int(row["cell"]), d.pixel_um, nuc, marks, d.mac(self.main._cells_cfg()),
-                         extra=extra, dapi_color=self.color(d.dapi_channel), style=self.style())
+                         extra=extra, dapi_color=self.color(d.dapi_channel), style=self.style(),
+                         mic=d.fijidta_outlines("mics"))
 
     def _mitotic(self, image_id: str, marks: pd.DataFrame) -> list[bool]:
         """Which marks are mitotic MICs: the MIC check flagged them (and the reviewer did not say 'not MIC'),

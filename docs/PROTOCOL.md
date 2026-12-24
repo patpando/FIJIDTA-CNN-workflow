@@ -215,6 +215,20 @@ cells with an EB for each strain, and **Export CSV…** adds every cell with its
 macronuclei (MACs) and micronuclei (MICs) are counted as well; an EB lying over a MAC is flagged
 (not left out) so you can look at it in the review.
 
+**Whole cells with their MAC, MICs and EBs:**
+
+1. If the image has a DIC channel, *Outline on* starts at **Whole cells (DIC edge, one per MAC)**. **Find cells** then
+   pulls every outline onto the dark edge in the DIC. In a crowd it gives every MAC one soft oval, squashed against its
+   neighbours: check those borders, they are estimates. Every outline ends as a smooth oval.
+2. Correct the cells (here or in the review window) and save them.
+3. Select the images and click **Measure cells, MACs, MICs and EBs in batch** (about 10 to 20 seconds per image). FIJIDTA
+   outlines the MACs and MICs, which then show on the image and in the review window. Your outlines, reviews and EB
+   results are not changed.
+4. Open `results/whole_cells.csv`: one row per cell. `check` says what to look at: no MAC, 2+ MACs, no MIC, crowded,
+   stacked, dividing. For cell areas use only rows where `area_ok` is True: cells cut by the image edge, stacked on
+   another cell or without exactly one MAC are not real areas. A dividing cell (one long MAC, a MIC at each end) is one cell.
+   Corrected more cells since? Do step 3 again.
+
 **Review by hand:** click **Review EBs and cells…** (Groups box) and type your name as *Reviewer*.
 
 1. Click **Make sample…** (300 EBs, at most 10 per image): a random set spread evenly over your
@@ -327,6 +341,7 @@ not from lab images.
    | `results/reviewed_results.csv`, `reviewed_cells.csv` | The same with your review: final G/B/S, fixed areas (with their slice and centre), cells kept, MAC/MIC counts |
    | `results/review_counts_images.csv`, `review_counts_groups.csv` | Counts per image and per group: cells found / counted / excluded (why), EBs G/B/S, MACs, MICs, mitotic MICs |
    | `results/selection_checks.csv` | From `ebmn review checks`: every selection that looks wrong, and why |
+   | `results/whole_cells.csv` | One row per cell: its size, MAC and MIC areas (FIJIDTA), EBs marked and good, mean EB area, and what to check |
    | `review/` | Your reviews, the review sample and the audit log (who changed what, when) |
    | `images/<image>/eb_stacks/` | The evidence of every selection, saved when measuring (~0.3 MB per EB): `eb_stack.tif` (all EBs of the image as frames: every slice and channel, plus FIJIDTAcc's selection mask and outline; open in Fiji and scroll T), `eb_context.tif` (50 µm around each EB), `eb_index.csv` |
    | `images/<image>/` | That image's marks (`marks.csv`), a Fiji ROI zip (`marks_rois.zip`), CNN suggestions, FIJIDTAcc tables and logs (`results_deconvolved.csv` too if you measured deconvolved data). Big files only if ticked in Saving: the deconvolved stack, and FIJIDTAcc's per-EB images (needed later for U-Net training) |
@@ -586,6 +601,7 @@ panel.
 | Measure premarked TIFFs (Python engine) | `ebmn measure "<premarked folder>" out\` |
 | Measure in Fiji instead | `ebmn measure "<premarked folder>" out\ --engine fiji --fiji "<Fiji launcher>"` |
 | Outline cells, EBs per cell | `ebmn cells "<data folder>" -w "<output folder>"` |
+| Whole cells with their MAC, MICs and EBs | the same with `--outline whole`; `--measure-only` keeps the saved outlines |
 | Mixed model, Dunnett vs control (needs R) | `ebmn stats "<output folder>"` or `ebmn stats old.xlsx --control SB210 -w "<output folder>"` |
 | Train from a training set | `ebmn train "<output folder>\training\training_set.csv" -o my_cnn.pth` |
 | Tune settings against your Good/Bad calls | `ebmn tune fijidtacc --tables results\*.csv --images "<data folder>" -o tune_out` |

@@ -42,6 +42,7 @@ RESULTS = "FIJIDTAcc results"
 CELLS = "Cells"
 CELL_SIGNAL = "Cells: DAPI stretched"
 CELL_COUNTS = "EBs per cell"
+NUCLEI = {"macs": ("MACs (FIJIDTA)", "#3dff8b"), "mics": ("MICs (FIJIDTA)", "#ff5adc")}  # ebmn.whole
 DECON = "DAPI deconvolved"
 MIRROR = "EB marks (deconvolved side)"
 DEFAULT_TRAINING = CONFIG_DIR.parent / "training" / "training_set.csv"
@@ -472,7 +473,10 @@ class EBMNWidget(QWidget):
         row = QHBoxLayout()
         row.addWidget(self._label("Outline on", "cells"))
         self.cell_source = QComboBox()
-        self.cell_source.setToolTip("What the cells are outlined on. DAPI (stretched) works without other channels.")
+        self.cell_source.setToolTip("What the cells are outlined on. Whole cells: along the dark edge in the DIC, one cell "
+                                    "per MAC. DAPI (stretched) works without other channels.")
+        self._cell_source_picked = False
+        self.cell_source.activated.connect(lambda *_: setattr(self, "_cell_source_picked", True))
         self.cell_source.addItem("DAPI (stretched)", ("dapi", None))
         row.addWidget(self.cell_source, 1)
         vb.addLayout(row)
@@ -480,6 +484,11 @@ class EBMNWidget(QWidget):
         self.find_cells_btn = self._button(row, "Find cells", self.find_cells)
         self.save_cells_btn = self._button(row, "Save cells + count EBs", self.save_cells)
         self.batch_cells_btn = self._button(row, "Find cells in batch", self.batch_cells)
+        vb.addLayout(row)
+        row = QHBoxLayout()
+        self.whole_btn = self._button(row, "Measure cells, MACs, MICs and EBs in batch", self.batch_whole)
+        self.whole_btn.setToolTip(tooltip("whole"))
+        row.addWidget(self._info("whole", "Whole-cell measurements"))
         vb.addLayout(row)
         row = QHBoxLayout()
         self.cell_points_btn = self._button(row, "Drag points on a cell", self.cell_points)
@@ -1707,14 +1716,17 @@ class EBMNWidget(QWidget):
 
     # ------------------------------------------------------------------ cells: EBs per cell
     def _fill_cell_sources(self):
-        """DAPI (stretched), then the image's other channels (DIC by its texture, others as fluorescence)."""
-        from ..channels import is_transmitted
+        """Whole cells (with a DIC channel; the default then), DAPI (stretched), then the image's other channels
+        (DIC by its texture, others as fluorescence)."""
+        from ..channels import dic_channel, is_transmitted
 
-        keep = self.cell_source.currentData()
+        keep = self.cell_source.currentData() if self._cell_source_picked else None
         self.cell_source.blockSignals(True)
         self.cell_source.clear()
-        self.cell_source.addItem("DAPI (stretched)", ("dapi", None))
         names = self.channel_names()
+        if dic_channel(names, int(self.info.get("n_channels", 1) or 1), self.channel.value()):
+            self.cell_source.addItem("Whole cells (DIC edge, one per MAC)", ("whole", None))
+        self.cell_source.addItem("DAPI (stretched)", ("dapi", None))
         for c in range(1, int(self.info.get("n_channels", 1) or 1) + 1):
             if c == self.channel.value():
                 continue
@@ -1749,12 +1761,7 @@ class EBMNWidget(QWidget):
         from .. import cells
 
         cfg, dapi, path = self._cells_cfg(), self.dapi, self.path
-        s = cells.settings(cfg)
-        c = s["outline_channel"] if s["outline"] in ("fluorescence", "dic") else None
-        if s["outline"] == "model":
-            from ..channels import dic_channel
-
-            c = dic_channel(self.channel_names(), int(self.info.get("n_channels", 1) or 1), self.channel.value())
+        c = cells.outline_channel(cfg, self.channel_names(), int(self.info.get("n_channels", 1) or 1), self.channel.value())
 
         def run(progress):
             other = stack.read_dapi(path, int(c)) if c else None
@@ -1764,7 +1771,7 @@ class EBMNWidget(QWidget):
 
     def _show_cells(self, found, saved: bool = False):
         labels, signal = found if isinstance(found, tuple) else (found, None)
-        for name in (CELLS, CELL_SIGNAL, CELL_COUNTS):
+        for name in (CELLS, CELL_SIGNAL, CELL_COUNTS, *(n for n, _ in NUCLEI.values())):
             if name in self.viewer.layers:
                 self.viewer.layers.remove(name)
         sc = self._scale()[1:]
@@ -1947,13 +1954,54 @@ class EBMNWidget(QWidget):
         if self.ws is None or self.path is None:
             return
         labels, table = self.ws.load_cells(self.path)
-        for name in (CELLS, CELL_SIGNAL, CELL_COUNTS):
+        for name in (CELLS, CELL_SIGNAL, CELL_COUNTS, *(n for n, _ in NUCLEI.values())):
             if labels is None and name in self.viewer.layers:
                 self.viewer.layers.remove(name)
         if labels is not None and labels.shape == tuple(self.dapi.shape[1:]):
             self._show_cells(labels, saved=True)
             if table is not None:
                 self._update_cell_counts(table)
+            self._show_nuclei()
+
+    def _show_nuclei(self):
+        """The MACs and MICs FIJIDTA outlined (:mod:`ebmn.whole`), if this image has them: outlines, only to look at."""
+        from napari.utils.colormaps import DirectLabelColormap
+
+        from ..whole import load_labels
+
+        for key, (name, color) in NUCLEI.items():
+            found = load_labels(self.ws, self.path, key, self.dapi.shape[1:])
+            if found is None:
+                continue
+            lay = self.viewer.add_labels(found.astype(np.int32), name=name, scale=self._scale()[1:],
+                                         colormap=DirectLabelColormap(color_dict={None: color, 0: "transparent"}))
+            lay.contour, lay.editable = 1, False
+        for top in (CELLS, MARKS):  # what is painted on or clicked stays the active one
+            if top in self.viewer.layers:
+                self.viewer.layers.selection.active = self.viewer.layers[top]
+
+    def batch_whole(self):
+        """Measure every saved cell with its MAC, MICs and EBs in many images (outlines are only read)."""
+        paths = self.batch_images()
+        if not paths or self._ensure_workspace() is None:
+            return self._say("Select images in the list (or choose 'All images shown') first.")
+        if not self.keep_outlines():
+            return
+        from ..batch import whole_images
+
+        self.save_marks()
+        ws, cfg, ch = self.ws, self._cells_cfg(), self.channel.value()
+        cals = {p: self._calibration(stack.stack_info(p), p) for p in paths}  # main thread
+
+        def done(r):
+            self._batch_done(r, "Measured the cells, MACs, MICs and EBs of")
+            self._show_saved_cells()
+            self._review_follows()
+            self.cells_note.setText(f"One row per cell, with its MAC, MICs and EBs: {ws.results_dir / 'whole_cells.csv'}")
+
+        self._start_job(f"Measuring whole cells in {len(paths)} images",
+                        lambda progress: whole_images(ws, paths, cfg, ch, lambda p: cals[p]["pixel_um"][0], progress=progress),
+                        done, cancelled_note="Images finished before the cancel are saved.")
 
     def batch_cells(self):
         """Outline cells and count EBs per cell in many images (images with saved cells are kept)."""
@@ -2521,7 +2569,7 @@ class EBMNWidget(QWidget):
         """While a long step runs, steps that would clash with it are greyed out."""
         for w in (self.detect_btn, self.measure_btn, self.train_btn, self.decon_btn, self.add_train_btn,
                   self.open_btn, self.image_list, self.batch_detect_btn, self.batch_measure_btn, self.channel,
-                  self.find_cells_btn, self.save_cells_btn, self.batch_cells_btn, self.explain_btn, self.gallery_btn, self.figure_btn, self.channels_eb_btn, self.gallery_context,
+                  self.find_cells_btn, self.save_cells_btn, self.batch_cells_btn, self.whole_btn, self.explain_btn, self.gallery_btn, self.figure_btn, self.channels_eb_btn, self.gallery_context,
                   *self.part_boxes.values()):
             w.setEnabled(not busy)
 

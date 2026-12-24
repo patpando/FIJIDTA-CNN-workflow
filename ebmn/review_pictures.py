@@ -296,11 +296,12 @@ def eb_strip(dapi, row: pd.Series, pixel_um: float, cfg: dict | None = None, z_u
 def cell_tile(proj: np.ndarray, labels: np.ndarray, cell: int, pixel_um: float, nuclei: pd.DataFrame | None = None,
               marks: pd.DataFrame | None = None, mac: np.ndarray | None = None, size: int = 200,
               margin_um: float = 3.0, extra: list[dict] | None = None, dapi_color="white",
-              style: dict | None = None) -> Image.Image:
+              style: dict | None = None, mic: np.ndarray | None = None) -> Image.Image:
     """One cell, one panel per channel (DAPI max projection first, then ``extra``: ``{"image", "label",
     "color"}``, e.g. DIC), each with the cell's outline (magenta; neighbours dimmer), the macronucleus
     (yellow dashed), the counted micronuclei (yellow circles), EB marks (blue crosses; red = a mitotic MIC,
-    ``marks["mitotic"]``), a scale bar and an intensity bar. Spots not counted are not drawn."""
+    ``marks["mitotic"]``), a scale bar and an intensity bar. Spots not counted are not drawn. ``mic``: FIJIDTA's
+    micronucleus outlines (bool), drawn as they are."""
     m = labels == cell
     if not m.any():
         return Image.new("RGB", (size, size), BG)
@@ -336,6 +337,8 @@ def cell_tile(proj: np.ndarray, labels: np.ndarray, cell: int, pixel_um: float, 
         if mac is not None:
             ms = st["mac"]
             _outline(tile, mac[np.ix_(yi, xi)] & (lab == cell), ms["color"], ms["shape"] == "dashed", ms.get("width"))
+        if mic is not None:
+            _outline(tile, mic[np.ix_(yi, xi)] & (lab == cell), st["mic"]["color"], False, 1)
         d = ImageDraw.Draw(tile)
         _draw_points(d, at, size, cell, nuclei, marks, st)
         _text(d, (4, 3), f"cell {cell}" if k == 0 else str(p.get("label", "")), rgb(cs["color"]) if k == 0 else FG)

@@ -66,6 +66,13 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
   macronuclei (a mating pair = 2 cells); `assign` (mark -> cell, µm to edge), `cell_table` (EBs marked / good
   per cell, flags). Saved per image as `cells.tif` + `cells.csv`; `groups.compare_cells` gives EBs per cell
   by group. Users fix outlines on the napari *Cells* labels layer. Look-only: never touches FIJIDTAcc.
+- `ebmn/cell_edge.py`: `cells: outline: whole` (the app's pick when there is a DIC channel; config default stays `dapi`).
+  `snap` = closed cheapest path round each cell along the dark line of the sharpest DIC slice; crowded cells (> half the
+  outline against others) = `soft_ovals`, one per MAC. `ovals` then makes each a clean oval (neck watershed, spikes off, corners cut at the dark line; border pieces
+  = own cell); `stacked` = the cell a leftover textured bit (`tails`) most likely belongs to (cells with a dark line towards it only touch it) + MAC at a border (`overlapping`); a bit with no dark line to its cell is that cell's own end (`own_tips`). Set on 3 + 12 lab images by eye: re-check if you change them.
+- `ebmn/whole.py`: MAC and MIC outlines with FIJIDTAcc's unchanged engine (other box, planes without spots / without the
+  MAC's glow) and `whole_cells.csv` (one row per cell). Reads the saved cells and EB results, never changes them;
+  `stacked`, `dividing` (long MAC + MIC each end = 1 cell) and `area_ok` columns. `macs.tif` then also gives the MAC count in `cells.csv` when cells are saved.
 - `ebmn/masks.py`, `ebmn/idmodel.py`: ID models, one small U-Net per object, built one at a time (`masks.TARGETS`:
   `cell` ready; `mac`, `mic`, `eb` named with where their masks will come from, `ready=False`). `pick` chooses images over
   strains and dates (a strain's day is never in both train and test), `mark_done` = every outline of the image is right (tick box
@@ -148,6 +155,7 @@ ebmn tune fijidtacc --tables results/*.csv --images data/ -o tune_out --jobs 8
 ebmn ui [stack.tif]                     # napari app; tests need a display (xvfb-run on Linux)
 ebmn to-zarr data/ zarr/                # optional one-time OME-Zarr copy (pip install -e ".[bigdata]")
 ebmn cells data/ -w ebmn_output         # outline cells, EBs per cell
+ebmn cells data/ -w ebmn_output --outline whole   # DIC edge + MACs, MICs, EBs per cell (--measure-only: keep outlines)
 ebmn review sample|labels|tables|summary|checks -w ebmn_output   # review sample, tune answer key
 ebmn stats ebmn_output                  # mixed model + Dunnett (needs R: glmmTMB, emmeans)
 ebmn stats ebmn_output --classic        # + t-test, Mann-Whitney U, animation (results/stats/)

@@ -176,6 +176,25 @@ observation. The *Cells (EBs per cell)* box outlines the cells and counts the EB
    measuring again recounts them; the outlines stay. `marks_cells.csv` lists each mark with its cell
    and distance to the cell's edge (closer than 1.5 µm: `near cell edge`, check which cell it is in).
 
+**Whole cells.** When the image has a DIC channel, *Outline on* starts at **Whole cells (DIC edge, one per MAC)**
+(`ebmn/cell_edge.py`): the DAPI outlines are pulled onto the dark edge in the sharpest DIC slice, and space
+between cells stays empty. In a crowd, where cells have no edge of their
+own, every MAC gets one soft oval and the ovals are squashed against each other. Those borders are estimates (`crowded`
+in the table): check them. Every cell ends as a clean oval: spikes, empty corners and pieces of a neighbour are cut off at
+the dark line. It was set on 15 images and checked by eye only.
+
+In the table, `stacked` marks cells lying on or under another (a bit of cell shows beside it that no outline holds, with no dark line between them, or a MAC lies right at the border;
+cells that hide each other without such a sign are not noticed). `dividing` is `yes` for one long MAC with a MIC towards
+each end, counted as one cell, and `maybe` for the long MAC alone. Use the areas of cells with `area_ok`: whole (not cut
+by the image edge), not stacked, one MAC.
+
+**Measure cells, MACs, MICs and EBs in batch** (`ebmn/whole.py`) gives `results/whole_cells.csv`: one row per cell with
+its size, its MAC and MICs (outlined by FIJIDTA's unchanged engine, slice by slice) and its EBs from your FIJIDTAcc
+results. It uses the outlines as you saved them and never changes them or the EB results, so correct first and run it
+again. Outlines are in `images/<id>/macs.tif` and `mics.tif`, and are drawn on the image and in the review window.
+Command line: `ebmn cells "<data folder>" -w "<output folder>" --outline whole` (find and measure), or
+`--measure-only` (saved outlines kept).
+
 **Find cells in batch** does step 1 and 3 for the selected images (images whose cells were saved,
 maybe fixed by hand, are kept). Flagged cells (cut by the image edge, no or 2+ macronuclei, more than
 1.6× or less than 0.5× the image's median cell) are listed but left out of the statistics. In

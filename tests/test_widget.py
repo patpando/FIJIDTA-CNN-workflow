@@ -917,6 +917,35 @@ def test_cells_find_fix_save(widget, tmp_path, qtbot):
     assert widget.viewer.layers[CELLS].data.max() == 2
 
 
+def test_whole_cells_found_measured_and_shown(widget, tmp_path, qtbot):
+    """With a DIC channel the app outlines whole cells by itself; the batch button measures MACs and MICs and shows them."""
+    from ebmn.ui.widget import CELLS, NUCLEI
+    from test_whole import PX, picture
+
+    dic, dapi, _ = picture([(30, 25), (65, 28), (45, 58)])
+    img = tmp_path / "a.tif"
+    tifffile.imwrite(img, np.stack([dic, dapi, np.full_like(dapi, 50)], 1), imagej=True, resolution=(1 / PX, 1 / PX),
+                     metadata={"axes": "ZCYX", "unit": "micron", "spacing": 1.0})
+    widget.channel.setValue(2)
+    widget.open_folder(str(tmp_path))
+    widget.load(str(img))
+    assert widget.cell_source.currentData() == ("whole", None)
+    widget.find_cells()
+    qtbot.waitUntil(lambda: widget._job is None and CELLS in widget.viewer.layers, timeout=60000)
+    assert widget.viewer.layers[CELLS].data.max() == 3
+    widget.save_cells()
+    saved = widget.ws.cells_path(img).read_bytes()
+    widget.batch_scope.setCurrentIndex(widget.batch_scope.findData("shown"))
+    widget.batch_whole()
+    qtbot.waitUntil(lambda: widget._job is None, timeout=60000)
+    t = pd.read_csv(widget.ws.results_dir / "whole_cells.csv")
+    assert len(t) == 3 and (t["macs"] == 1).all()
+    assert widget.ws.cells_path(img).read_bytes() == saved
+    for name, _ in NUCLEI.values():
+        assert widget.viewer.layers[name].data.max() == 3
+    assert widget.viewer.layers.selection.active.name not in [n for n, _ in NUCLEI.values()]
+
+
 def test_review_window_ebs(widget, tmp_path, qtbot):
     """Review EBs: quality, MIC check and a fixed selection, saved with the reviewer's name; the answer key."""
     from ebmn.review import Review
