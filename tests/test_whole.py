@@ -191,7 +191,7 @@ def test_spikes_come_off_and_a_piece_cut_by_the_image_border_is_its_own_cell():
     assert (out[macs == 1] == 1).all()
 
 
-def test_the_tail_of_a_cell_under_another_is_cut_off_at_the_dark_line_and_both_are_stacked():
+def test_the_tail_of_a_cell_under_another_is_cut_off_at_the_dark_line():
     shape = (320, 400)
     top, right, under = (ellipse(shape, *a) for a in ((40, 40, 18, 11), (70, 46, 11, 18), (55, 51, 10, 7)))
     tail = under & ~top & ~right
@@ -283,3 +283,15 @@ def test_a_mac_at_the_border_of_another_cell_means_the_two_overlap():
     assert cell_edge.overlapping(labels, inside, PX) == set()
     pressed = np.where(ellipse(shape, 31, 27, 4, 4), 7, np.where(ellipse(shape, 53, 27, 4, 4), 9, 0))
     assert cell_edge.overlapping(labels, pressed, PX) == {1, 2}
+
+
+def test_a_cell_that_only_touches_a_leftover_piece_is_not_stacked():
+    shape = (320, 400)
+    left, right, under = (ellipse(shape, *a) for a in ((25, 27, 12, 16), (55, 27, 12, 16), (40, 30, 7, 9)))
+    labels = np.where(left, 1, np.where(right, 2, 0))
+    piece = under & (labels == 0)
+    rim = right & ~ndi.binary_erosion(right, iterations=3)
+    pic = flat_pictures(shape, 0.5 + 4 * rim)
+    assert cell_edge._missing_part(piece, labels, pic, PX) == [1]  # a dark line all along cell 2
+    both = rim | (left & ~ndi.binary_erosion(left, iterations=3))
+    assert cell_edge._missing_part(piece, labels, flat_pictures(shape, 0.5 + 4 * both), PX) == []

@@ -37,6 +37,7 @@ TAIL_UM2, TAIL_MAX_UM2 = 25.0, 250.0  # size of a corner cut off at a dark line
 TAIL_CORE_UM2 = 60.0    # a corner still this big 0.9 µm in from its rim, with the cells' texture, is a piece of cell
 TIP_CORE_UM2 = 15.0     # the same for the cut-off end of the cell beside it
 TIP_DARK = 1.1          # and the DIC between the two is at most this dark, against the cell's own mean (1.2+ at borders)
+TOUCHING_DARK = 1.2     # from here on the line is a border: the cell only touches the piece
 TIP_SOLIDITY = 0.935    # and together they are still about an oval
 MAC_BORDER_UM = 1.5     # a MAC this close to another cell: the two cells overlap
 GAP_UM2 = 12.0          # flat DIC at least this big inside a group of cells is empty space
@@ -559,14 +560,13 @@ def own_tips(labels: np.ndarray, pic: Pictures, px: float) -> np.ndarray:
     from scipy import ndimage as ndi
     from skimage import measure
 
-    out, black = labels.copy(), ndi.maximum_filter(pic.dark, 3)
+    out = labels.copy()
     for piece, beside in _leftover(labels, pic, px, TIP_CORE_UM2, at_border=True):
-        near, best = ndi.distance_transform_edt(~piece) * px < 1.6, (TIP_DARK, 0)
+        best = (TIP_DARK, 0)
         for k in beside:
             cell = out == k
-            seam = near & (ndi.distance_transform_edt(~cell) * px < 1.6)
             both = _blur((piece | cell).astype(np.float32), 1.0, px) > 0.5
-            line = float(black[seam].mean() / max(black[cell].mean(), 1e-9))
+            line = _line(piece, cell, pic, px)
             if line < best[0] and measure.regionprops(both.astype(np.uint8))[0].solidity >= TIP_SOLIDITY:
                 best = (line, k)
         if best[1]:
@@ -581,7 +581,7 @@ def _around(box, shape, pad: float):
 
 def tails(labels: np.ndarray, pic: Pictures, px: float) -> np.ndarray:
     """Bits of cell in the DIC that no outline holds, against one or more cells: most are the tail of a cell lying under
-    another. A label image; the cells against one are stacked, so their areas are not real (:func:`stacked`)."""
+    another. A label image. Touching one does not make a cell stacked (:func:`stacked`)."""
     out = np.zeros(labels.shape, np.int32)
     for i, (piece, _) in enumerate(_leftover(labels, pic, px, TAIL_CORE_UM2), start=1):
         out[piece] = i
@@ -628,8 +628,27 @@ def _beside(piece: np.ndarray, labels: np.ndarray, px: float) -> list[int]:
 def stacked(labels: np.ndarray, dic, dapi, px: float, macs: np.ndarray | None = None) -> set[int]:
     """The cells that lie on or under another cell, as far as a tail or a MAC against another cell shows it. ``macs``:
     the macronuclei as a label image (any numbers)."""
-    t = tails(labels, pictures(dic, dapi, px), px)
-    return {k for i in np.unique(t) if i for k in _beside(t == i, labels, px)} | (overlapping(labels, macs, px) if macs is not None else set())
+    pic = pictures(dic, dapi, px)
+    t = tails(labels, pic, px)
+    found = {k for i in np.unique(t) if i for k in _missing_part(t == i, labels, pic, px)}
+    return found | (overlapping(labels, macs, px) if macs is not None else set())
+
+
+def _missing_part(piece: np.ndarray, labels: np.ndarray, pic: Pictures, px: float) -> list[int]:
+    """The cell a leftover ``piece`` (bool) most likely belongs to: the one beside it with the weakest dark line towards
+    it, unless that is a clear border too. The other cells beside it are complete and only touch it."""
+    lines = {k: _line(piece, labels == k, pic, px) for k in _beside(piece, labels, px)}
+    k = min(lines, key=lines.get, default=0)
+    return [k] if k and lines[k] < TOUCHING_DARK else []
+
+
+def _line(piece: np.ndarray, cell: np.ndarray, pic: Pictures, px: float) -> float:
+    """How dark the DIC is between ``piece`` and ``cell`` (bool), against the cell's own mean."""
+    from scipy import ndimage as ndi
+
+    black = ndi.maximum_filter(pic.dark, 3)
+    seam = (ndi.distance_transform_edt(~piece) * px < 1.6) & (ndi.distance_transform_edt(~cell) * px < 1.6)
+    return float(black[seam].mean() / max(black[cell].mean(), 1e-9)) if seam.any() else np.inf
 
 
 def overlapping(labels: np.ndarray, macs: np.ndarray, px: float) -> set[int]:
