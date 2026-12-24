@@ -183,8 +183,8 @@ own, every MAC gets one soft oval and the ovals are squashed against each other.
 in the table): check them. Every cell ends as a clean oval: spikes, empty corners and pieces of a neighbour are cut off at
 the dark line. It was set on 15 images and checked by eye only.
 
-In the table, `stacked` marks cells lying on or under another (a bit of cell shows between them that no outline holds;
-cells that hide each other without such a bit are not noticed). `dividing` is `yes` for one long MAC with a MIC towards
+In the table, `stacked` marks cells lying on or under another (a bit of cell shows between them that no outline holds, or a MAC lies right at the border;
+cells that hide each other without such a sign are not noticed). `dividing` is `yes` for one long MAC with a MIC towards
 each end, counted as one cell, and `maybe` for the long MAC alone. Use the areas of cells with `area_ok`: whole (not cut
 by the image edge), not stacked, one MAC.
 

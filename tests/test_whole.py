@@ -273,3 +273,13 @@ def test_a_cell_gets_its_own_cut_off_end_back_but_not_one_beyond_a_dark_line():
     assert overlap(cell_edge.own_tips(labels, pic, PX) == 1, cell) > 0.95
     pic.dark[:, int(51 / PX):int(53 / PX)] = 3.0
     assert (cell_edge.own_tips(labels, pic, PX) == labels).all()
+
+
+def test_a_mac_at_the_border_of_another_cell_means_the_two_overlap():
+    shape = (320, 400)
+    left, right = ellipse(shape, 20, 27, 16, 10), ellipse(shape, 51, 27, 16, 10)
+    labels = np.where(left, 1, np.where(right, 2, 0))
+    inside = np.where(ellipse(shape, 18, 27, 4, 4), 7, np.where(ellipse(shape, 53, 27, 4, 4), 9, 0))
+    assert cell_edge.overlapping(labels, inside, PX) == set()
+    pressed = np.where(ellipse(shape, 31, 27, 4, 4), 7, np.where(ellipse(shape, 53, 27, 4, 4), 9, 0))
+    assert cell_edge.overlapping(labels, pressed, PX) == {1, 2}

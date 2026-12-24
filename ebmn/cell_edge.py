@@ -38,6 +38,7 @@ TAIL_CORE_UM2 = 60.0    # a corner still this big 0.9 µm in from its rim, with 
 TIP_CORE_UM2 = 15.0     # the same for the cut-off end of the cell beside it
 TIP_DARK = 1.1          # and the DIC between the two is at most this dark, against the cell's own mean (1.2+ at borders)
 TIP_SOLIDITY = 0.935    # and together they are still about an oval
+MAC_BORDER_UM = 1.5     # a MAC this close to another cell: the two cells overlap
 GAP_UM2 = 12.0          # flat DIC at least this big inside a group of cells is empty space
 
 
@@ -624,10 +625,32 @@ def _beside(piece: np.ndarray, labels: np.ndarray, px: float) -> list[int]:
     return [int(k) for k in np.nonzero(share >= 0.15)[0] if k]
 
 
-def stacked(labels: np.ndarray, dic, dapi, px: float) -> set[int]:
-    """The cells that lie on or under another cell, as far as a tail shows it."""
+def stacked(labels: np.ndarray, dic, dapi, px: float, macs: np.ndarray | None = None) -> set[int]:
+    """The cells that lie on or under another cell, as far as a tail or a MAC against another cell shows it. ``macs``:
+    the macronuclei as a label image (any numbers)."""
     t = tails(labels, pictures(dic, dapi, px), px)
-    return {k for i in np.unique(t) if i for k in _beside(t == i, labels, px)}
+    return {k for i in np.unique(t) if i for k in _beside(t == i, labels, px)} | (overlapping(labels, macs, px) if macs is not None else set())
+
+
+def overlapping(labels: np.ndarray, macs: np.ndarray, px: float) -> set[int]:
+    """Pairs of cells with the MAC of one right at their border. A MAC lies well inside its cell, so the border drawn
+    there cuts through cells that overlap."""
+    from scipy import ndimage as ndi
+
+    found, n = set(), int(np.ceil(MAC_BORDER_UM / px))
+    for i, box in enumerate(ndi.find_objects(macs), start=1):
+        if box is None:
+            continue
+        sl = _around(box, labels.shape, n + 2)
+        mac = macs[sl] == i
+        counts = np.bincount(labels[sl][mac], minlength=1)
+        counts[0] = 0
+        cell = int(counts.argmax())
+        near = ndi.distance_transform_edt(~(mac & (labels[sl] == cell))) * px <= MAC_BORDER_UM
+        others = np.unique(labels[sl][near & (labels[sl] > 0) & (labels[sl] != cell)])
+        if cell and len(others):
+            found |= {cell, *map(int, others)}
+    return found
 
 
 def whole_cells(labels: np.ndarray, macs: np.ndarray, dic, dapi, px: float) -> np.ndarray:

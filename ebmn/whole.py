@@ -352,7 +352,7 @@ def measure(ws, path, dapi, px: float, z_um: float | None = None, cfg: dict | No
         more = [w for w, odd in ((f"{ebs} EB mark(s) inside", ebs), ("in no cell", not cell)) if odd]
         mac_table.loc[i, ["cell", "ebs_marked_inside", "check"]] = [cell, ebs, "; ".join([x for x in [r["check"]] if x] + more)]
     mic_labels, mic_table = find_mics(dapi, px, labels, _not_mics(marks, results), mac_labels, cfg, z_um)
-    stacked = cell_edge.stacked(labels, dic, dapi, px) if dic is not None else ()
+    stacked = cell_edge.stacked(labels, dic, dapi, px, mac_labels) if dic is not None else ()
     table = cell_rows(labels, px, mac_table, mic_table, marks, results, stacked)
     save_macs(ws, path, mac_labels, mac_table, px)
     d = ws.image_dir(path)
