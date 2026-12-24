@@ -36,7 +36,8 @@ SPIKE_UM = 3.0          # parts of an outline thinner than twice this are not ce
 TAIL_UM2, TAIL_MAX_UM2 = 25.0, 250.0  # size of a corner cut off at a dark line
 TAIL_CORE_UM2 = 60.0    # a corner still this big 0.9 µm in from its rim, with the cells' texture, is a piece of cell
 TIP_CORE_UM2 = 15.0     # the same for the cut-off end of the cell beside it
-TIP_DARK = 0.95         # and the DIC between the two is at most this dark, against the cell's own mean (1.2+ at borders)
+TIP_DARK = 1.1          # and the DIC between the two is at most this dark, against the cell's own mean (1.2+ at borders)
+TIP_SOLIDITY = 0.935    # and together they are still about an oval
 GAP_UM2 = 12.0          # flat DIC at least this big inside a group of cells is empty space
 
 
@@ -558,14 +559,14 @@ def own_tips(labels: np.ndarray, pic: Pictures, px: float) -> np.ndarray:
     from skimage import measure
 
     out, black = labels.copy(), ndi.maximum_filter(pic.dark, 3)
-    for piece, beside in _leftover(labels, pic, px, TIP_CORE_UM2):
+    for piece, beside in _leftover(labels, pic, px, TIP_CORE_UM2, at_border=True):
         near, best = ndi.distance_transform_edt(~piece) * px < 1.6, (TIP_DARK, 0)
         for k in beside:
             cell = out == k
             seam = near & (ndi.distance_transform_edt(~cell) * px < 1.6)
             both = _blur((piece | cell).astype(np.float32), 1.0, px) > 0.5
             line = float(black[seam].mean() / max(black[cell].mean(), 1e-9))
-            if line < best[0] and measure.regionprops(both.astype(np.uint8))[0].solidity >= 0.95:
+            if line < best[0] and measure.regionprops(both.astype(np.uint8))[0].solidity >= TIP_SOLIDITY:
                 best = (line, k)
         if best[1]:
             both = _blur((piece | (out == best[1])).astype(np.float32), 1.0, px) > 0.5
@@ -586,9 +587,10 @@ def tails(labels: np.ndarray, pic: Pictures, px: float) -> np.ndarray:
     return out
 
 
-def _leftover(labels: np.ndarray, pic: Pictures, px: float, core_um2: float) -> list[tuple[np.ndarray, list[int]]]:
+def _leftover(labels: np.ndarray, pic: Pictures, px: float, core_um2: float,
+              at_border: bool = False) -> list[tuple[np.ndarray, list[int]]]:
     """Pieces of cell in the DIC outside every outline, each with the cells beside it: not the corner between cells or
-    their cilia, but big in the middle (``core_um2``) and textured like the cells there."""
+    their cilia, but big in the middle (``core_um2``) and textured like the cells there. ``at_border``: also pieces that reach the image border."""
     from scipy import ndimage as ndi
     from skimage import measure
 
@@ -598,7 +600,8 @@ def _leftover(labels: np.ndarray, pic: Pictures, px: float, core_um2: float) -> 
     found = []
     for p in measure.regionprops(pieces):
         y0, x0, y1, x1 = p.bbox
-        if not (TAIL_UM2 <= p.area * px**2 <= TAIL_MAX_UM2 and y0 > 0 and x0 > 0 and y1 < H and x1 < W):
+        inside = y0 > 0 and x0 > 0 and y1 < H and x1 < W
+        if not (TAIL_UM2 <= p.area * px**2 <= TAIL_MAX_UM2 and (inside or at_border)):
             continue
         piece = pieces == p.label
         beside = _beside(piece, labels, px)
