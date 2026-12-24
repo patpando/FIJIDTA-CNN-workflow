@@ -252,6 +252,15 @@ def cell_rows(labels: np.ndarray, px: float, macs: pd.DataFrame, mics: pd.DataFr
     return pd.DataFrame(rows, columns=CELL_COLUMNS)
 
 
+def _not_mics(marks: pd.DataFrame | None, results: pd.DataFrame | None) -> pd.DataFrame | None:
+    """The EB marks without those the MIC check flagged (signal in the MIC channel): those spots may be MICs."""
+    if marks is None or results is None or not {"MIC check", "User X", "User Y"} <= set(results.columns):
+        return marks
+    mic = results[results["MIC check"].astype(str).str.startswith("MIC")]
+    near = [bool((np.hypot(mic["User X"] - x, mic["User Y"] - y) <= 1).any()) for x, y in zip(marks["x"], marks["y"])]
+    return marks[~np.array(near, bool)]
+
+
 def _write_labels(f, labels: np.ndarray, px: float):
     import tifffile
 
@@ -285,6 +294,7 @@ def measure(ws, path, dapi, px: float, z_um: float | None = None, cfg: dict | No
         raise ValueError(f"cells.tif is {labels.shape}, the image {dapi.shape[-2:]}")
     labels = labels.astype(np.int32)
     marks = marks if marks is not None else ws.load_marks(path)
+    results = ws.load_results(path)
     mac_labels, mac_table = macs or find_macs(dapi, px, cfg, z_um)
     mac_table = mac_table.copy()
     inside = _place(marks, mac_labels, "x", "y") if marks is not None else np.array([], int)
@@ -294,8 +304,8 @@ def measure(ws, path, dapi, px: float, z_um: float | None = None, cfg: dict | No
         ebs = int((inside == r["mac"]).sum())
         more = [w for w, odd in ((f"{ebs} EB mark(s) inside", ebs), ("in no cell", not cell)) if odd]
         mac_table.loc[i, ["cell", "ebs_marked_inside", "check"]] = [cell, ebs, "; ".join([x for x in [r["check"]] if x] + more)]
-    mic_labels, mic_table = find_mics(dapi, px, labels, marks, mac_labels, cfg, z_um)
-    table = cell_rows(labels, px, mac_table, mic_table, marks, ws.load_results(path))
+    mic_labels, mic_table = find_mics(dapi, px, labels, _not_mics(marks, results), mac_labels, cfg, z_um)
+    table = cell_rows(labels, px, mac_table, mic_table, marks, results)
     save_macs(ws, path, mac_labels, mac_table, px)
     d = ws.image_dir(path)
     _write_labels(d / "mics.tif", mic_labels, px)

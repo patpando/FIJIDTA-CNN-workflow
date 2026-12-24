@@ -75,6 +75,20 @@ def test_a_crowd_is_one_soft_oval_per_mac_and_its_gap_stays_empty():
         assert (out[macs == k] == k).all() and ndi.label(out == k)[1] == 1
 
 
+def test_a_notch_with_a_dark_line_is_a_border():
+    """Two flat cells on top of each other, the MACs side by side: only the dark line from the notch tells them apart."""
+    area, dark, macs = np.zeros((200, 260), bool), np.full((200, 260), 0.2), np.zeros((200, 260), int)
+    area[20:180, 20:240] = True
+    for i in range(24):
+        area[100 - (24 - i) // 2:101 + (24 - i) // 2, 20 + i] = False
+    dark[99:102, 40:130] = 4
+    macs[120:150, 100:130], macs[40:70, 180:210] = 1, 2
+    walls = cell_edge.notch_walls(area, macs, dark, PX)
+    assert len(walls) == 1 and np.ptp([p[1] for p in walls[0]]) <= 3 and walls[0][1][0] > walls[0][0][0] + 40
+    out = cell_edge.soft_ovals(area, macs, [1, 2], np.zeros(area.shape), PX, walls=walls)
+    assert (out[104:176, 50:95] == 1).mean() > 0.95 and (out[24:96, 50:95] == 2).mean() > 0.95
+
+
 def test_macs_and_not_a_cluster_of_ebs():
     _, dapi, _ = picture([(30, 25)])
     yy, xx = np.mgrid[:dapi.shape[1], :dapi.shape[2]] * PX
@@ -131,6 +145,21 @@ def test_measuring_again_uses_hand_corrected_cells_and_never_changes_them(lab):
     assert t.set_index("cell").loc[7, "area_um2"] == pytest.approx((truth == 1).sum() * PX**2, abs=0.1)
     macs = pd.read_csv(ws.image_dir(img) / "macs.csv")
     assert (macs["cell"] == 0).sum() == 1 and macs["check"].fillna("").str.contains("in no cell").sum() == 1
+
+
+def test_an_eb_mark_the_mic_check_flagged_can_be_the_mic(lab):
+    ws, img, cfg, truth = lab
+    at = {"User X": [(30 + 4.5) / PX], "User Y": [25 / PX]}  # the MIC of cell 1, marked as an EB
+    ws.save_marks(img, pd.DataFrame({"image": "a.tif", "x": at["User X"], "y": at["User Y"], "slice": [2], "channel": [2],
+                                     "source": "user", "confidence": 1.0}))
+    ws.save_cells(img, truth, PX, relabel=False)
+    found = []
+    for check in ("", "MIC (Ch3 2.0x)"):
+        ws.save_results(img, pd.DataFrame({"Mark": [1], "Quality": ["B"], "Area": [3.0], **at, "MIC check": [check]}))
+        whole_images(ws, [img], cfg, 2, lambda p: PX)
+        t = pd.read_csv(ws.results_dir / "whole_cells.csv").set_index("cell")
+        found.append(int(t.loc[1, "mics"]))
+    assert found == [0, 1]
 
 
 def test_no_cells_saved_is_skipped(lab):

@@ -8,7 +8,8 @@ It starts from the outlines :func:`ebmn.cells.find_cells` draws on stretched DAP
    Space between cells stays empty; a cell has no holes.
 2. **Crowded cells** (more than ``CROWDED`` of the outline against other cells) have no edge of their own to follow.
    :func:`soft_ovals` shares their common area: every macronucleus gets one soft oval, the ovals are squashed
-   against each other, and a border costs less along a long line in the DIC. Flat DIC inside the group stays empty.
+   against each other, and a border costs less along a long line in the DIC. Where the
+   group's outline has a notch, the darkest line inwards from it is a border (:func:`notch_walls`). Flat DIC inside the group stays empty.
    These borders are estimates: check them in the review.
 
 Set on three 40x images of the lab (32 cells), checked by eye only. Look-only: FIJIDTAcc never sees these outlines.
@@ -25,6 +26,7 @@ STEP_UM = 0.17          # along each direction
 WEIGHTS = {"texture_step": 0.6, "dark": 0.9, "dapi": 0.4, "stay": 0.02, "region": 0.4}
 INWARD_UM, OUTWARD_UM = 9.0, 11.0  # how far the outline may move
 CROWDED = 0.5           # share of the outline against other cells from which a cell is crowded
+CROWDED_BESIDE = 0.3    # the same for a cell that touches a crowded one
 GAP_UM2 = 12.0          # flat DIC at least this big inside a group of cells is empty space
 
 
@@ -230,13 +232,54 @@ def long_lines(plane: np.ndarray, px: float, length_um: float = 8.0, width_um: f
     return out
 
 
+def notch_walls(area: np.ndarray, macs: np.ndarray, dark: np.ndarray, px: float, depth_um: float = 2.0,
+                length_um: float = 14.0) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Two cells usually meet where a group's outline has a notch. From every notch at least ``depth_um`` deep, the
+    straight line inwards that is darkest in the DIC and crosses no MAC: a border between two cells, as (start, end),
+    each x, y in pixels."""
+    import cv2
+
+    out = []
+    blurred = _blur(dark.astype(np.float32), 0.3, px)
+    level = float(np.mean(blurred[area])) if area.any() else 0.0
+    outlines, _ = cv2.findContours(area.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    H, W = area.shape
+    along, nudge = np.arange(1.0, length_um, px) / px, np.arange(-1.0, 1.1, 0.5) / px  # the notch's place is rough
+    for line in outlines:
+        if len(line) < 20:
+            continue
+        smooth = cv2.approxPolyDP(line, 0.5 / px, True)
+        hull = cv2.convexHull(smooth, returnPoints=False)
+        try:
+            defects = cv2.convexityDefects(smooth, np.sort(hull, axis=0)[::-1]) if len(hull) > 3 else None
+        except cv2.error:  # an outline that crosses itself
+            defects = None
+        for a, b, deepest, depth in defects.reshape(-1, 4) if defects is not None else []:
+            if depth / 256 * px < depth_um:
+                continue
+            x, y = smooth[deepest, 0]
+            best = (2.0 * level, None)  # at least this much darker than the cells are on average
+            for sx, sy, t in ((i, j, t) for i in nudge for j in nudge for t in np.arange(0, 2 * np.pi, np.pi / 60)):
+                xi = np.round(x + sx + along * np.cos(t)).astype(int)
+                yi = np.round(y + sy + along * np.sin(t)).astype(int)
+                if xi.min() < 0 or yi.min() < 0 or xi.max() >= W or yi.max() >= H or area[yi, xi].mean() < 0.95 or (macs[yi, xi] > 0).any():
+                    continue
+                strength = float(blurred[yi, xi].mean())
+                if strength > best[0]:
+                    best = (strength, (np.array([xi[0], yi[0]], float), np.array([xi[-1], yi[-1]], float)))
+            if best[1]:
+                out.append(best[1])
+    return out
+
+
 def soft_ovals(area: np.ndarray, macs: np.ndarray, ids, lines: np.ndarray, px: float, rounds: int = 12,
-               barrier: float = 0.6, max_aspect: float = 2.0) -> np.ndarray:
+               barrier: float = 0.6, max_aspect: float = 2.0, walls=(), beyond: float = 1.0) -> np.ndarray:
     """Share ``area`` (bool) among the MACs ``ids``: one soft oval each, squashed against the others.
 
     Each pixel goes to the oval in which it lies deepest (distance from the middle in units of the oval's own size),
     plus ``barrier`` times the detour a path from the MAC makes over or round the long lines. Then every oval takes
-    the place, size, length and direction of the pixels it got, and so on, ``rounds`` times."""
+    the place, size, length and direction of the pixels it got, and so on, ``rounds`` times. ``walls``
+    (:func:`notch_walls`) are borders: what lies behind one, seen from the MAC, is ``beyond`` further away."""
     import cv2
     from scipy import ndimage as ndi
     from skimage.graph import MCP_Geometric
@@ -256,6 +299,15 @@ def soft_ovals(area: np.ndarray, macs: np.ndarray, ids, lines: np.ndarray, px: f
     detour = np.array([(MCP_Geometric(cost).find_costs(np.argwhere(mac == k).tolist())[0] * h
                         - ndi.distance_transform_edt(mac != k) * h)[small] for k in ids])
     home = np.array([np.argwhere(mac == k).mean(0)[::-1] * h for k in ids])
+    behind = np.zeros((len(ids), len(at)))
+    for start, end in walls:
+        start, step = start * px, (end - start) * px
+        length = max(float(np.hypot(*step)), 1e-9)
+        step = step / length
+        side = np.array([-step[1], step[0]])
+        beside = ((at - start) @ step >= -6) & ((at - start) @ step <= length)
+        for i in range(len(ids)):
+            behind[i] = np.maximum(behind[i], beyond * (beside & (((at - start) @ side) * np.sign((home[i] - start) @ side) < 0)))
     middle, share = home.copy(), len(at) * h * h / len(ids)
     size = np.full(len(ids), share)
     shape = np.array([np.eye(2) * share / np.pi] * len(ids))
@@ -264,7 +316,7 @@ def soft_ovals(area: np.ndarray, macs: np.ndarray, ids, lines: np.ndarray, px: f
         for i, k in enumerate(ids):
             d = at - middle[i]
             e = np.sqrt(np.einsum("ij,jk,ik->i", d, np.linalg.inv(shape[i]), d))
-            e += barrier * np.minimum(detour[i] / np.sqrt(size[i] / np.pi), 4)
+            e += barrier * np.minimum(detour[i] / np.sqrt(size[i] / np.pi), 4) + behind[i]
             e[mac[small] == k] = -1  # its own MAC is always its
             far.append(e)
         owner = np.argmin(far, 0)
@@ -309,19 +361,24 @@ def whole_cells(labels: np.ndarray, macs: np.ndarray, dic, dapi, px: float) -> n
     out = snap(labels, own, pic, px)
     share = crowding(out, px)
     crowded = [k for k in np.unique(labels) if k and share.get(int(k), 1.0) > CROWDED]
-    if crowded:
+    if crowded:  # a cell pressed against them belongs to the crowd too: its border with them has no edge either
+        by_crowd = ndi.distance_transform_edt(~np.isin(out, crowded)) * px <= 1
+        crowded += [int(k) for k in np.unique(out[by_crowd]) if k and k not in crowded and share[int(k)] > CROWDED_BESIDE]
         clear = np.where(np.isin(out, crowded), 0, out)
         ids = [k for k in crowded if (own == k).any()]
         was = np.isin(labels, crowded)
         group = np.zeros_like(labels)
         if ids:
-            area = cell_material(pic.texture, px) & (ndi.distance_transform_edt(~was) * px <= 3)
+            area = cell_material(pic.texture, px) & (ndi.distance_transform_edt(~was) * px <= 6)
+            if clear.any():  # not onto the rim of a cell beside the crowd
+                area &= was | (ndi.distance_transform_edt(clear == 0) * px > 1)
             area = (area | np.isin(own, ids)) & (clear == 0)
             pieces, _ = ndi.label(area)
             lines = long_lines(pic.plane, px)
             for p in np.unique(pieces[np.isin(own, ids) & (pieces > 0)]):  # each group by itself
                 here = pieces == p
-                got = soft_ovals(here, np.where(here, own, 0), [k for k in ids if (here & (own == k)).any()], lines, px)
+                got = soft_ovals(here, np.where(here, own, 0), [k for k in ids if (here & (own == k)).any()], lines, px,
+                                 walls=notch_walls(here, own, pic.dark, px))
                 group = np.where((group == 0) & (got > 0), got, group)
         for k in crowded:  # no MAC, or nothing to share: the outline it had
             if not (group == k).any():
