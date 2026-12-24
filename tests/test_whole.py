@@ -295,3 +295,43 @@ def test_a_cell_that_only_touches_a_leftover_piece_is_not_stacked():
     assert cell_edge._missing_part(piece, labels, pic, PX) == [1]  # a dark line all along cell 2
     both = rim | (left & ~ndi.binary_erosion(left, iterations=3))
     assert cell_edge._missing_part(piece, labels, flat_pictures(shape, 0.5 + 4 * both), PX) == []
+
+
+def grainy_pictures(shape, areas, px=PX):
+    """DIC pictures with camera noise everywhere and granules of the given strength in each (mask, strength)."""
+    rng = np.random.default_rng(1)
+    fine = ndi.gaussian_filter(rng.normal(0, 1, shape), 0.3 / px)
+    fine /= fine.std()
+    dic = 1000 + rng.normal(0, 3, shape)
+    for mask, strength in areas:
+        dic[mask] += strength * fine[mask]
+    return cell_edge.pictures(dic.astype(np.float32), np.full(shape, 100.0, np.float32), px)
+
+
+def test_a_grainy_cell_squeezed_in_between_others_is_drawn_whole():
+    shape, px = (300, 420), PX
+    jammed = ellipse(shape, 42, 30, 15, 10)
+    left = ellipse(shape, 18, 30, 13, 11) & ~jammed
+    pic = grainy_pictures(shape, [(left, 60), (jammed, 160)], px)
+    labels = np.where(left, 1, 0) + 2 * jammed
+    labels[:, :165][jammed[:, :165]] = 1  # its left end was given to the cell beside it
+    macs = np.where(ellipse(shape, 18, 30, 3.2, 3.2), 1, 0) + 2 * ellipse(shape, 43, 30, 3.2, 3.2)
+    out = cell_edge.grainy_cells(labels, macs, pic, px)
+    assert overlap(labels == 2, jammed) < 0.87 < 0.93 < overlap(out == 2, jammed)
+    assert overlap(out == 1, left) > 0.9
+    # as grainy as the cell beside it: nothing to tell them apart by, nothing changes
+    same = grainy_pictures(shape, [(left, 60), (jammed, 60)], px)
+    assert np.array_equal(cell_edge.grainy_cells(labels, macs, same, px), labels)
+
+
+def test_empty_slide_is_taken_out_of_an_outline_but_a_smooth_spot_in_the_cell_is_not():
+    shape, px = (300, 420), PX
+    cell, spot = ellipse(shape, 30, 30, 16, 10), ellipse(shape, 37, 30, 2.4, 2.4)
+    pic = grainy_pictures(shape, [(cell & ~spot, 100)], px)
+    outline = cell | (ellipse(shape, 47, 38, 8, 7) & ~cell)
+    macs = ellipse(shape, 26, 30, 3.2, 3.2).astype(np.int32)
+    out = cell_edge.without_gaps(outline.astype(np.int32), macs, pic, px) == 1
+    assert overlap(outline, cell) < 0.9 < 0.95 < overlap(out, cell)
+    assert out[spot].all()
+    right = cell_edge.without_gaps(cell.astype(np.int32), macs, pic, px) == 1
+    assert overlap(right, cell) > 0.98

@@ -181,7 +181,9 @@ observation. The *Cells (EBs per cell)* box outlines the cells and counts the EB
 between cells stays empty. In a crowd, where cells have no edge of their
 own, every MAC gets one soft oval and the ovals are squashed against each other. Those borders are estimates (`crowded`
 in the table): check them. Every cell ends as a clean oval: spikes, empty corners and pieces of a neighbour are cut off at
-the dark line. It was set on 15 images and checked by eye only.
+the dark line. Last comes signal against noise: cells are about ten times grainier in the DIC than empty slide, so empty
+slide is taken out of the outlines, and a cell much grainier than the ones it is squeezed between is drawn whole. It was
+tried on 39 images and checked by eye only.
 
 In the table, `stacked` marks cells lying on or under another (a bit of cell shows beside it that no outline holds, with no dark line between them, or a MAC lies right at the border;
 cells that hide each other without such a sign are not noticed). `dividing` is `yes` for one long MAC with a MIC towards
