@@ -219,7 +219,8 @@ macronuclei (MACs) and micronuclei (MICs) are counted as well; an EB lying over 
 
 1. If the image has a DIC channel, *Outline on* starts at **Whole cells (DIC edge, one per MAC)**. **Find cells** then
    pulls every outline onto the dark edge in the DIC. In a crowd it gives every MAC one soft oval, squashed against its
-   neighbours: check those borders, they are estimates. Every outline ends as a smooth oval.
+   neighbours: check those borders, they are estimates. Every outline ends as a smooth oval,
+   with smooth empty slide left out. A cell under or over another with the same grain can still lose an end: look there first.
 2. Correct the cells (here or in the review window) and save them.
 3. Select the images and click **Measure cells, MACs, MICs and EBs in batch** (about 10 to 20 seconds per image). FIJIDTA
    outlines the MACs and MICs, which then show on the image and in the review window. Your outlines, reviews and EB

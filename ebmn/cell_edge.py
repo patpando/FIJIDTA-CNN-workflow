@@ -14,6 +14,9 @@ It starts from the outlines :func:`ebmn.cells.find_cells` draws on stretched DAP
 3. **Every cell ends as a clean oval** (:func:`ovals`): spikes, empty corners between cells and pieces of a neighbour are
    cut off, at the dark DIC line where there is one. A piece cut by the image border becomes a cell of its own. The tail
    of a cell lying under another stays outside both, and :func:`stacked` names the cells beside it.
+4. **Signal against noise** (:func:`grain`): cells are about ten times grainier in the DIC than empty slide. A cell much
+   grainier than those beside it is drawn whole (:func:`grainy_cells`), and empty slide inside an outline is taken out
+   (:func:`without_gaps`).
 
 Set on three 40x images of the lab (32 cells), checked by eye only. Look-only: FIJIDTAcc never sees these outlines.
 """
@@ -40,6 +43,9 @@ TIP_DARK = 1.1          # and the DIC between the two is at most this dark, agai
 TOUCHING_DARK = 1.2     # from here on the line is a border: the cell only touches the piece
 TIP_SOLIDITY = 0.935    # and together they are still about an oval
 MAC_BORDER_UM = 1.5     # a MAC this close to another cell: the two cells overlap
+GRAIN = 1.5              # a cell this many times grainier in the DIC than every cell beside it is told apart by it
+GRAIN_GAIN_UM2 = 25.0    # and its outline is only redrawn if it lacked at least this much
+EMPTY_UM2 = 12.0         # flat DIC at least this big inside an outline, open to its outside, is no cell
 GAP_UM2 = 12.0          # flat DIC at least this big inside a group of cells is empty space
 
 
@@ -554,6 +560,95 @@ def ovals(labels: np.ndarray, macs: np.ndarray, pic: Pictures, px: float) -> np.
     return own_tips(done, pic, px)
 
 
+def grain(plane: np.ndarray, px: float, um: float = 0.9) -> np.ndarray:
+    """How grainy the DIC is round each pixel (signal): the spread of its finest detail. Cells are full of granules,
+    empty slide has only camera noise, about a tenth of it."""
+    fine = _blur(plane, 0.2, px) - _blur(plane, 0.9, px)
+    return np.sqrt(np.maximum(_blur(fine * fine, um, px), 0))
+
+
+def _empty_grain(g: np.ndarray, labels: np.ndarray, pic: Pictures, px: float) -> float | None:
+    """The grain of the empty slide (noise): the median well away from cells, or None if there is too little of it."""
+    from scipy import ndimage as ndi
+
+    far = (ndi.distance_transform_edt(labels == 0) * px > 8) & ~pic.texture.astype(bool)
+    return float(np.median(g[far])) if far.sum() * px**2 > 100 else None
+
+
+def grainy_cells(labels: np.ndarray, macs: np.ndarray, pic: Pictures, px: float) -> np.ndarray:
+    """Draw a cell squeezed in between others whole, when it is clearly grainier (``GRAIN``) than each of them: then its
+    grain shows where it ends better than the lines do. What its old outline held of its neighbours goes to no cell,
+    or, at the image border, becomes a cell of its own."""
+    from scipy import ndimage as ndi
+    from skimage import measure
+
+    g = grain(pic.plane, px)
+    level, room = {}, ndi.distance_transform_edt(macs == 0) * px  # just round the MAC, surely this cell
+    for k in np.unique(macs):
+        ring = (labels == k) & (room > 0) & (room < 4)
+        if k and ring.any():
+            level[int(k)] = float(np.median(g[ring]))
+    out = labels.copy()
+    for k, mine in level.items():
+        cell = labels == k
+        near = (ndi.distance_transform_edt(~cell) * px < 2) & ~cell
+        beside = max((level[int(j)] for j in np.unique(labels[near]) if int(j) in level), default=None)
+        if beside is None or mine < GRAIN * beside:
+            continue
+        area = _opened(_blur((g > np.sqrt(mine * beside)).astype(np.float32), 0.8, px) > 0.5, 1.5 / px) | (macs == k)
+        parts, _ = ndi.label(area)
+        area = ndi.binary_fill_holes(parts == np.bincount(parts[macs == k]).argmax())
+        n = int(6 / px)
+        area = _blur(np.pad(area, n, mode="edge").astype(np.float32), 1.5, px)[n:-n, n:-n] > 0.4
+        area &= (macs == 0) | (macs == k)
+        shape = measure.regionprops(area.astype(np.uint8))
+        if not shape or shape[0].solidity < TIP_SOLIDITY or (area & ~cell).sum() * px**2 < GRAIN_GAIN_UM2:
+            continue
+        out[cell] = 0
+        out[area] = k
+        rest = measure.label(_opened(cell & ~area, 1.6 / px))
+        for p in measure.regionprops(rest):
+            if _touches(rest == p.label) and p.area * px**2 >= 3 * TAIL_UM2:
+                out[rest == p.label] = out.max() + 1
+    return _one_piece(out, [int(k) for k in np.unique(out) if k], macs)
+
+
+def without_gaps(labels: np.ndarray, macs: np.ndarray, pic: Pictures, px: float) -> np.ndarray:
+    """Take empty slide out of the outlines: DIC nearer to the noise than to the cell's own grain, open to the outside.
+    A smooth spot within a cell (a vacuole) stays, selections have no holes."""
+    from scipy import ndimage as ndi
+
+    g = grain(pic.plane, px, 0.45)
+    noise = _empty_grain(g, labels, pic, px)
+    if noise is None:
+        return labels
+    out = labels.copy()
+    n = int(np.ceil(1 / px))
+    for k, box in enumerate(ndi.find_objects(labels), start=1):
+        if box is None:
+            continue
+        sl = _around(box, labels.shape, 3 * n)
+        cell, mac = labels[sl] == k, macs[sl] == k
+        deep = cell & (ndi.distance_transform_edt(cell) * px > 2)
+        if not deep.any():
+            continue
+        flat = cell & (g[sl] < np.sqrt(np.median(g[sl][deep]) * noise))
+        if mac.any():
+            flat &= ndi.distance_transform_edt(~mac) * px > 1
+        parts, m = ndi.label(_opened(flat, 1 / px))
+        rim = ndi.binary_dilation(~cell, iterations=n)
+        gap = np.zeros_like(cell)
+        for j in range(1, m + 1):
+            q = parts == j
+            if q.sum() * px**2 >= EMPTY_UM2 and (q & rim).any():
+                gap |= q
+        if gap.any():
+            left = _opened(cell & ~ndi.binary_dilation(gap, iterations=max(n // 3, 1)), 1.5 / px)
+            left = (_blur(left.astype(np.float32), 0.8, px) > 0.5) | mac
+            out[sl][cell & ~left] = 0
+    return _one_piece(out, [int(k) for k in np.unique(out) if k], macs)
+
+
 def own_tips(labels: np.ndarray, pic: Pictures, px: float) -> np.ndarray:
     """Give a cell back its own end: a leftover piece of cell with no dark line between it and the cell, if the two
     together are still an oval."""
@@ -719,4 +814,6 @@ def whole_cells(labels: np.ndarray, macs: np.ndarray, dic, dapi, px: float) -> n
         out = np.where(clear > 0, clear, group)
         out = _one_piece(out, [int(k) for k in np.unique(out) if k])
     out = ovals(out, np.where(out == own, own, 0), pic, px)
+    out = grainy_cells(out, np.where(out == own, own, 0), pic, px)
+    out = without_gaps(out, np.where(out == own, own, 0), pic, px)
     return relabel_sequential(out)[0].astype(np.int32)
