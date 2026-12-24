@@ -165,3 +165,81 @@ def test_an_eb_mark_the_mic_check_flagged_can_be_the_mic(lab):
 def test_no_cells_saved_is_skipped(lab):
     ws, img, cfg, _ = lab
     assert list(whole_images(ws, [img], cfg, 2, lambda p: PX).skipped.values()) == ["no cells saved yet"]
+
+
+def ellipse(shape, x, y, a, b, turn=0.0):
+    yy, xx = np.mgrid[:shape[0], :shape[1]] * PX
+    u, v = (xx - x) * np.cos(turn) + (yy - y) * np.sin(turn), (yy - y) * np.cos(turn) - (xx - x) * np.sin(turn)
+    return np.hypot(u / a, v / b) <= 1
+
+
+def flat_pictures(shape, dark=None):
+    zero = np.zeros(shape, np.float32)
+    return cell_edge.Pictures(zero, zero, zero if dark is None else dark.astype(np.float32), zero, zero, 1)
+
+
+def test_spikes_come_off_and_a_piece_cut_by_the_image_border_is_its_own_cell():
+    shape = (320, 400)
+    oval = ellipse(shape, 50, 40, 18, 11)
+    labels = np.where(oval, 1, 0)
+    labels[158:163, 270:330] = 1                    # a spike, 1.2 µm thin
+    labels[ellipse(shape, 50, 14, 14, 16) & ~oval] = 1  # the end of a cell whose MAC is outside the image
+    macs = np.where(ellipse(shape, 50, 40, 4, 4), 1, 0)
+    out = cell_edge.ovals(labels, macs, flat_pictures(shape), PX)
+    assert sorted(np.unique(out)) == [0, 1, 2] and not (out[158:163, 300:330] > 0).any()
+    assert overlap(out == 1, oval) > 0.93 and out[0].any() and set(np.unique(out[0])) == {0, 2}
+    assert (out[macs == 1] == 1).all()
+
+
+def test_the_tail_of_a_cell_under_another_is_cut_off_at_the_dark_line_and_both_are_stacked():
+    shape = (320, 400)
+    top, right, under = (ellipse(shape, *a) for a in ((40, 40, 18, 11), (70, 46, 11, 18), (55, 49, 9, 6)))
+    tail = under & ~top & ~right
+    labels = np.where(right, 2, np.where(top | tail, 1, 0))
+    macs = np.where(ellipse(shape, 36, 40, 4, 4), 1, np.where(ellipse(shape, 70, 46, 4, 4), 2, 0))
+    rim = top & ~ndi.binary_erosion(top, iterations=3)
+    pic = flat_pictures(shape, 4 * rim)
+    pic.texture = pic.activity = (labels > 0).astype(np.float32)
+    out = cell_edge.ovals(labels, macs, pic, PX)
+    assert overlap(out == 1, top) > 0.95 and (out[ndi.binary_erosion(tail, iterations=6)] == 0).all()
+    t = cell_edge.tails(out, pic, PX)
+    assert t.max() and cell_edge._beside(t > 0, out, PX) == [1, 2]
+    assert not cell_edge.tails(np.where(labels > 0, labels, 0), pic, PX).any()  # nothing left over: not stacked
+
+
+def dividing_cell(mics=((36, 32), (64, 32))):
+    """A long bent MAC, brighter on one side, with a MIC towards each end."""
+    shape = (320, 400)
+    yy, xx = np.mgrid[:shape[0], :shape[1]] * PX
+    mac = (np.abs(yy - 40 - 0.012 * -(xx - 50) ** 2) <= 3.6) & (np.abs(xx - 50) <= 13)
+    img = 60 * ellipse(shape, 50, 40, 22, 15) + mac * np.where(xx > 50, 2600.0, 1500.0)
+    for x, y in mics:
+        img = img + 2500 * (np.hypot(xx - x, yy - y) <= 1.0)
+    img = 100 + ndi.gaussian_filter(img, 0.4 / PX)
+    dapi = np.stack([ndi.gaussian_filter(img, b) for b in (3, 0, 3)]).astype(np.uint16)
+    return dapi, mac, np.where(ellipse(shape, 50, 40, 22, 15), 1, 0)
+
+
+@pytest.mark.parametrize("mics, phase", [(((36, 32), (64, 32)), "yes"), (((36, 32),), "maybe")])
+def test_a_happy_face_is_one_dividing_cell_with_its_whole_long_mac(mics, phase):
+    dapi, mac, labels = dividing_cell(mics)
+    found, table = whole.find_macs(dapi, PX)
+    assert len(table) == 1 and overlap(found > 0, mac) > 0.85
+    table["cell"] = 1
+    _, spots = whole.find_mics(dapi, PX, labels, None, found)
+    row = whole.cell_rows(labels, PX, table, spots, None, None).iloc[0]
+    assert row["dividing"] == phase and row["macs"] == 1 and row["area_ok"]
+
+
+def test_a_round_mac_is_not_dividing():
+    _, dapi, truth = picture([(30, 25)])
+    _, table = whole.find_macs(dapi, PX)
+    assert whole.dividing(table, pd.DataFrame({"x": [80.0, 160.0], "y": [100.0, 100.0], "um_to_mac": 3.0}), PX) == ""
+
+
+def test_stacked_cells_are_left_out_of_the_areas(lab):
+    labels = np.where(lab[3] > 0, lab[3], 0)
+    macs = pd.DataFrame({"cell": [1, 2, 3], "check": "", "area_um2": 60.0, "length_um": 9.0, "width_um": 8.5, "x": 1, "y": 1,
+                         "angle": 0.0})
+    t = whole.cell_rows(labels, PX, macs, pd.DataFrame(columns=whole.MIC_COLUMNS), None, None, {2}).set_index("cell")
+    assert list(t["area_ok"]) == [True, False, True] and "stacked" in t.loc[2, "check"]

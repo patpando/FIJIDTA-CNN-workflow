@@ -92,7 +92,7 @@ def cells_images(ws: Workspace, paths, cfg: dict, channel: int, pixel_um, keep: 
                 whole.save_macs(ws, p, *macs, px)
             ws.save_cells(p, labels, px, marks, dapi, cfg, collect=False)
             if macs:
-                whole.measure(ws, p, dapi, px, ws.image_info(p).get("z_um") or stack.stack_info(p).z_um, cfg, marks, macs)
+                whole.measure(ws, p, dapi, px, ws.image_info(p).get("z_um") or stack.stack_info(p).z_um, cfg, marks, macs, other)
             rep.done.append(iid)
         except Exception as e:  # noqa: BLE001 - one bad file must not stop a batch
             rep.failed[iid] = str(e)
@@ -106,6 +106,7 @@ def whole_images(ws: Workspace, paths, cfg: dict, channel: int, pixel_um, progre
     """Measure the MAC, MICs and EBs of every saved cell (:mod:`ebmn.whole`). The saved outlines, corrected by hand
     or not, are used as they are and never changed. ``pixel_um(path)`` gives the pixel size (None: skipped)."""
     from . import whole
+    from .channels import dic_channel
 
     paths = list(paths)
     rep = BatchReport()
@@ -121,7 +122,9 @@ def whole_images(ws: Workspace, paths, cfg: dict, channel: int, pixel_um, progre
             if marks is None:
                 marks = stack.read_marks(p)
             z_um = ws.image_info(p).get("z_um") or stack.stack_info(p).z_um
-            whole.measure(ws, p, stack.read_dapi(p, channel), px, z_um, cfg, marks)
+            c = dic_channel(ws.settings.get("channel_names"), stack.stack_info(p).shape[1], channel)
+            dic = stack.read_dapi(p, int(c)) if c else None  # tells stacked cells
+            whole.measure(ws, p, stack.read_dapi(p, channel), px, z_um, cfg, marks, dic=dic)
             rep.done.append(iid)
         except Exception as e:  # noqa: BLE001 - one bad file must not stop a batch
             rep.failed[iid] = f"{type(e).__name__}: {e}"

@@ -161,7 +161,8 @@ HELP: dict[str, tuple[str, str, str | None]] = {
         "<b>Whole cells (DIC edge, one per MAC)</b> is picked by itself when the image has a DIC channel. It starts from "
         "the DAPI outlines and pulls each cell onto the dark edge in the DIC. In a crowd, where cells have no edge of "
         "their own, every MAC gets one soft oval and the ovals are squashed against each other: those borders are "
-        "estimates, so check them.<br><br>"
+        "estimates, so check them. Every cell ends as a smooth oval: spikes, empty corners and pieces of a neighbour "
+        "are cut off.<br><br>"
         "<b>Fixing</b>: select the <i>Cells</i> layer. The brush paints the selected cell number, the bucket recolours "
         "a whole cell (e.g. to merge two), label 0 erases, and a new number makes a new cell. <b>Save cells + count "
         "EBs</b> saves the outlines and counts each cell's marks and, once measured, the EBs FIJIDTAcc rated good.<br><br>"
@@ -174,7 +175,9 @@ HELP: dict[str, tuple[str, str, str | None]] = {
         "changed). FIJIDTA outlines every macronucleus in every slice and keeps the slice where its edge is sharpest, "
         "and outlines each micronucleus after the MAC's glow is taken away. EBs come from your FIJIDTAcc results, which "
         "stay as they are.<br><br>The table is <i>results/whole_cells.csv</i>; <i>check</i> says what to look at (no MAC, "
-        "2+ MACs, no MIC, crowded). The outlines are shown on the image and in the review window. Correct cells first, "
+        "2+ MACs, no MIC, crowded, stacked, dividing), and <i>area_ok</i> is True for cells whose area can be used: "
+        "whole, not stacked on another cell, one MAC. A dividing cell (one long MAC, a MIC at each end) is one cell. "
+        "The outlines are shown on the image and in the review window. Correct cells first, "
         "then run it again: about 10 to 20 seconds per image.", None),
     "train": (
         "Steps 5 and 6: teach the CNN from your reviewed images; every round improves the suggestions.",

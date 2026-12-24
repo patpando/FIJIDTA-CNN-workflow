@@ -31,12 +31,13 @@ MAC_SPOT_UM = 2.6       # the same before outlining a MAC, so EBs touching it go
 MIN_MAC_UM2 = 20.0
 KEEP_LEVEL = 0.8        # a blob keeping less of its brightness without its spots is EBs / MICs, not a MAC
 MIN_MIC_UM2 = 1.0
-MAC_COLUMNS = ["mac", "cell", "x", "y", "slice", "quality", "area_um2", "length_um", "width_um", "solidity",
+MAC_COLUMNS = ["mac", "cell", "x", "y", "slice", "quality", "area_um2", "length_um", "width_um", "angle", "solidity",
                "mean_intensity", "ebs_marked_inside", "check"]
 MIC_COLUMNS = ["mic", "cell", "mac", "x", "y", "slice", "quality", "area_um2", "circularity", "mean_minus_glow",
                "um_to_mac", "where", "check"]
-CELL_COLUMNS = ["cell", "x", "y", "area_um2", "length_um", "width_um", "touches_image_edge", "crowded", "macs",
-                "mac_area_um2", "mics", "mic_area_um2", "ebs_marked", "ebs_good", "eb_mean_area_um2", "check"]
+CELL_COLUMNS = ["cell", "x", "y", "area_um2", "length_um", "width_um", "touches_image_edge", "crowded", "stacked", "dividing",
+                "area_ok", "macs", "mac_area_um2", "mics", "mic_area_um2", "ebs_marked", "ebs_good", "eb_mean_area_um2", "check"]
+LONG_MAC = 1.8          # length / width from which a MAC is stretched: a dividing cell
 
 
 def _disk(r_px: float) -> np.ndarray:
@@ -82,6 +83,24 @@ def _selection(box, shape) -> np.ndarray:
 def _at_edge(mask: np.ndarray, margin: int = 0) -> bool:
     m = margin + 1
     return bool(mask[:m].any() or mask[-m:].any() or mask[:, :m].any() or mask[:, -m:].any())
+
+
+def _long_mac(plane: np.ndarray, mask: np.ndarray, px: float) -> np.ndarray | None:
+    """The whole MAC around ``mask`` at half its brightness, if ``mask`` holds only part of a stretched one."""
+    from scipy import ndimage as ndi
+    from skimage import measure
+
+    bg = float(np.percentile(plane, 20))
+    blob, _ = ndi.label(plane > bg + 0.5 * (float(np.median(plane[mask])) - bg))
+    n = np.bincount(blob[mask])
+    n[0] = 0
+    if not n.any():
+        return None
+    blob = ndi.binary_fill_holes(blob == n.argmax())
+    p = measure.regionprops(blob.astype(np.uint8))[0]
+    stretched = p.axis_major_length > 1.6 * max(p.axis_minor_length, 1)
+    size = p.area * px**2
+    return blob if stretched and p.area > 1.3 * mask.sum() and size <= 400 and p.solidity > 0.8 and not _at_edge(blob, 2) else None
 
 
 def find_macs(dapi, px: float, cfg: dict | None = None, z_um: float = 1.0) -> tuple[np.ndarray, pd.DataFrame]:
@@ -136,6 +155,10 @@ def find_macs(dapi, px: float, cfg: dict | None = None, z_um: float = 1.0) -> tu
         row = {"mac": k, "x": round(cx + 0.5, 1), "y": round(cy + 0.5, 1), "slice": 0, "quality": "B", "area_um2": 0.0}
         why = []
         m = np.zeros(mp.shape, bool)
+        whole = _long_mac(planes[best["z"]], best["mask"], px) if best is not None and not best["edge"] else None
+        if whole is not None and sum(whole[int(y), int(x)] for y, x in middles) == 1:
+            best = {**best, "mask": whole}
+            why.append("long MAC: outlined at half its brightness, not by FIJIDTA")
         if best is not None:
             taken = best["mask"] & (labels > 0)
             if taken.sum() > 0.05 * best["mask"].sum():
@@ -157,6 +180,7 @@ def find_macs(dapi, px: float, cfg: dict | None = None, z_um: float = 1.0) -> tu
         rows.append({**row, "x": round(p.centroid[1] + 0.5, 1), "y": round(p.centroid[0] + 0.5, 1),
                      "slice": best["z"] + 1, "quality": best["quality"], "area_um2": round(p.area * px**2, 2),
                      "length_um": round(p.axis_major_length * px, 2), "width_um": round(p.axis_minor_length * px, 2),
+                     "angle": round(float(np.degrees(np.pi / 2 - p.orientation)), 1),  # of its length, clockwise from x
                      "solidity": round(p.solidity, 3), "mean_intensity": round(float(p.intensity_mean), 1),
                      "check": "; ".join(why)})
     return labels, pd.DataFrame(rows, columns=MAC_COLUMNS)
@@ -219,8 +243,10 @@ def _place(table: pd.DataFrame, labels: np.ndarray, x: str, y: str) -> np.ndarra
 
 
 def cell_rows(labels: np.ndarray, px: float, macs: pd.DataFrame, mics: pd.DataFrame, marks: pd.DataFrame | None,
-              results: pd.DataFrame | None) -> pd.DataFrame:
-    """One row per cell: its size, MACs, MICs and EBs. Bad MIC outlines are left out; EB areas are FIJIDTAcc's Good ones."""
+              results: pd.DataFrame | None, stacked=()) -> pd.DataFrame:
+    """One row per cell: its size, MACs, MICs and EBs. Bad MIC outlines are left out; EB areas are FIJIDTAcc's Good ones.
+    ``stacked``: cells on or under another (:func:`ebmn.cell_edge.stacked`). ``area_ok``: a whole cell that is not
+    stacked, so its area can be used."""
     from skimage import measure
 
     from .cell_edge import CROWDED, crowding
@@ -237,19 +263,38 @@ def cell_rows(labels: np.ndarray, px: float, macs: pd.DataFrame, mics: pd.DataFr
         a, b, edge = macs[macs["cell"] == k], fine[fine["cell"] == k], _at_edge(labels == k)
         why = [] if edge else [w for w, odd in (("no MAC found", not len(a)), ("2+ MACs", len(a) > 1),
                                                 ("no MIC outlined", not len(b)),
+                                                ("stacked on another cell: area not real", k in stacked),
                                                 ("check the MAC outline", a["check"].ne("").any())) if odd]
         crowded = share.get(k, 0) > CROWDED
         if crowded:
             why.append("crowded: borders are estimates")
+        phase = dividing(a, b, px)
+        if phase and not edge:
+            why.append({"yes": "dividing: counted as one cell", "maybe": "long MAC: maybe dividing"}[phase])
         eb = good.loc[good_cell == k, "Area"].astype(float) if measured else None
         rows.append({"cell": k, "x": round(p.centroid[1] + 0.5, 1), "y": round(p.centroid[0] + 0.5, 1),
                      "area_um2": round(p.area * px**2, 1), "length_um": round(p.axis_major_length * px, 1),
                      "width_um": round(p.axis_minor_length * px, 1), "touches_image_edge": edge, "crowded": crowded,
+                     "stacked": k in stacked, "dividing": phase, "area_ok": not edge and k not in stacked and len(a) == 1,
                      "macs": len(a), "mac_area_um2": round(a["area_um2"].sum(), 2), "mics": len(b),
                      "mic_area_um2": round(b["area_um2"].sum(), 2), "ebs_marked": int((marked == k).sum()),
                      "ebs_good": len(eb) if measured else pd.NA,
                      "eb_mean_area_um2": round(eb.mean(), 3) if measured and len(eb) else np.nan, "check": "; ".join(why)})
     return pd.DataFrame(rows, columns=CELL_COLUMNS)
+
+
+def dividing(macs: pd.DataFrame, mics: pd.DataFrame, px: float) -> str:
+    """"yes": one stretched MAC with a MIC beside it, at least 1 µm off, towards each of its ends (the lab's "happy face");
+    "maybe": the stretched MAC alone; else "". ``macs``, ``mics``: one cell's rows."""
+    if len(macs) != 1:
+        return ""
+    r = macs.iloc[0]
+    if not r["area_um2"] or r["length_um"] < LONG_MAC * r["width_um"]:
+        return ""
+    along = [(x - r["x"]) * np.cos(np.radians(r["angle"])) + (y - r["y"]) * np.sin(np.radians(r["angle"]))
+             for x, y, off in zip(mics["x"], mics["y"], mics["um_to_mac"]) if off >= 1]
+    far = 0.25 * r["length_um"] / px
+    return "yes" if along and min(along) < -far and max(along) > far else "maybe"
 
 
 def _not_mics(marks: pd.DataFrame | None, results: pd.DataFrame | None) -> pd.DataFrame | None:
@@ -283,9 +328,11 @@ def load_labels(ws, path, name: str, shape=None) -> np.ndarray | None:
 
 
 def measure(ws, path, dapi, px: float, z_um: float | None = None, cfg: dict | None = None,
-            marks: pd.DataFrame | None = None, macs: tuple[np.ndarray, pd.DataFrame] | None = None) -> pd.DataFrame:
+            marks: pd.DataFrame | None = None, macs: tuple[np.ndarray, pd.DataFrame] | None = None, dic=None) -> pd.DataFrame:
     """MACs, MICs and EBs of every saved cell of one image; saved beside its cells (outlines are only read).
-    ``macs``: :func:`find_macs`' answer, if it is known already."""
+    ``macs``: :func:`find_macs`' answer, if it is known already. ``dic``: the DIC stack, to tell stacked cells."""
+    from . import cell_edge
+
     labels, _ = ws.load_cells(path)
     if labels is None:
         raise ValueError("no cells saved yet: Find cells first")
@@ -305,7 +352,8 @@ def measure(ws, path, dapi, px: float, z_um: float | None = None, cfg: dict | No
         more = [w for w, odd in ((f"{ebs} EB mark(s) inside", ebs), ("in no cell", not cell)) if odd]
         mac_table.loc[i, ["cell", "ebs_marked_inside", "check"]] = [cell, ebs, "; ".join([x for x in [r["check"]] if x] + more)]
     mic_labels, mic_table = find_mics(dapi, px, labels, _not_mics(marks, results), mac_labels, cfg, z_um)
-    table = cell_rows(labels, px, mac_table, mic_table, marks, results)
+    stacked = cell_edge.stacked(labels, dic, dapi, px) if dic is not None else ()
+    table = cell_rows(labels, px, mac_table, mic_table, marks, results, stacked)
     save_macs(ws, path, mac_labels, mac_table, px)
     d = ws.image_dir(path)
     _write_labels(d / "mics.tif", mic_labels, px)

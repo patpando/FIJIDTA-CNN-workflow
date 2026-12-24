@@ -68,10 +68,11 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
   by group. Users fix outlines on the napari *Cells* labels layer. Look-only: never touches FIJIDTAcc.
 - `ebmn/cell_edge.py`: `cells: outline: whole` (the app's pick when there is a DIC channel; config default stays `dapi`).
   `snap` = closed cheapest path round each cell along the dark line of the sharpest DIC slice; crowded cells (> half the
-  outline against others) = `soft_ovals`, one per MAC. Weights set on 3 lab images by eye: re-check those if you change them.
+  outline against others) = `soft_ovals`, one per MAC. `ovals` then makes each a clean oval (neck watershed, spikes off, corners cut at the dark line; border pieces
+  = own cell); `stacked` = cells beside a leftover textured bit (`tails`). Set on 3 + 12 lab images by eye: re-check if you change them.
 - `ebmn/whole.py`: MAC and MIC outlines with FIJIDTAcc's unchanged engine (other box, planes without spots / without the
   MAC's glow) and `whole_cells.csv` (one row per cell). Reads the saved cells and EB results, never changes them;
-  `macs.tif` then also gives the MAC count in `cells.csv` when cells are saved.
+  `stacked`, `dividing` (long MAC + MIC each end = 1 cell) and `area_ok` columns. `macs.tif` then also gives the MAC count in `cells.csv` when cells are saved.
 - `ebmn/masks.py`, `ebmn/idmodel.py`: ID models, one small U-Net per object, built one at a time (`masks.TARGETS`:
   `cell` ready; `mac`, `mic`, `eb` named with where their masks will come from, `ready=False`). `pick` chooses images over
   strains and dates (a strain's day is never in both train and test), `mark_done` = every outline of the image is right (tick box

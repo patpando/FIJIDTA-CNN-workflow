@@ -180,7 +180,13 @@ observation. The *Cells (EBs per cell)* box outlines the cells and counts the EB
 (`ebmn/cell_edge.py`): the DAPI outlines are pulled onto the dark edge in the sharpest DIC slice, and space
 between cells stays empty. In a crowd, where cells have no edge of their
 own, every MAC gets one soft oval and the ovals are squashed against each other. Those borders are estimates (`crowded`
-in the table): check them. It was set on three images and checked by eye only.
+in the table): check them. Every cell ends as a clean oval: spikes, empty corners and pieces of a neighbour are cut off at
+the dark line. It was set on 15 images and checked by eye only.
+
+In the table, `stacked` marks cells lying on or under another (a bit of cell shows between them that no outline holds;
+cells that hide each other without such a bit are not noticed). `dividing` is `yes` for one long MAC with a MIC towards
+each end, counted as one cell, and `maybe` for the long MAC alone. Use the areas of cells with `area_ok`: whole (not cut
+by the image edge), not stacked, one MAC.
 
 **Measure cells, MACs, MICs and EBs in batch** (`ebmn/whole.py`) gives `results/whole_cells.csv`: one row per cell with
 its size, its MAC and MICs (outlined by FIJIDTA's unchanged engine, slice by slice) and its EBs from your FIJIDTAcc
