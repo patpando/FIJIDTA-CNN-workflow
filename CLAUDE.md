@@ -69,7 +69,7 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
 - `ebmn/cell_edge.py`: `cells: outline: whole` (the app's pick when there is a DIC channel; config default stays `dapi`).
   `snap` = closed cheapest path round each cell along the dark line of the sharpest DIC slice; crowded cells (> half the
   outline against others) = `soft_ovals`, one per MAC. `ovals` then makes each a clean oval (neck watershed, spikes off, corners cut at the dark line; border pieces
-  = own cell); `stacked` = cells beside a leftover textured bit (`tails`). Set on 3 + 12 lab images by eye: re-check if you change them.
+  = own cell); `stacked` = cells beside a leftover textured bit (`tails`); a bit with no dark line to its cell is that cell's own end (`own_tips`). Set on 3 + 12 lab images by eye: re-check if you change them.
 - `ebmn/whole.py`: MAC and MIC outlines with FIJIDTAcc's unchanged engine (other box, planes without spots / without the
   MAC's glow) and `whole_cells.csv` (one row per cell). Reads the saved cells and EB results, never changes them;
   `stacked`, `dividing` (long MAC + MIC each end = 1 cell) and `area_ok` columns. `macs.tif` then also gives the MAC count in `cells.csv` when cells are saved.

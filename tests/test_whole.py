@@ -259,3 +259,16 @@ def test_stacked_cells_are_left_out_of_the_areas(lab):
                          "angle": 0.0})
     t = whole.cell_rows(labels, PX, macs, pd.DataFrame(columns=whole.MIC_COLUMNS), None, None, {2}).set_index("cell")
     assert list(t["area_ok"]) == [True, False, True] and "stacked" in t.loc[2, "check"]
+
+
+def test_a_cell_gets_its_own_cut_off_end_back_but_not_one_beyond_a_dark_line():
+    shape = (320, 400)
+    cell = ellipse(shape, 40, 27, 22, 11)
+    labels = np.where(cell & (np.mgrid[:320, :400][1] * PX < 52), 1, 0)
+    pic = flat_pictures(shape)
+    pic.dark = np.full(shape, 1.0, np.float32)
+    pic.texture = cell.astype(np.float32)
+    pic.plane = np.random.default_rng(0).normal(0, 1, shape).astype(np.float32)
+    assert overlap(cell_edge.own_tips(labels, pic, PX) == 1, cell) > max(0.9, overlap(labels == 1, cell) + 0.05)
+    pic.dark[:, int(51 / PX):int(53 / PX)] = 3.0
+    assert (cell_edge.own_tips(labels, pic, PX) == labels).all()

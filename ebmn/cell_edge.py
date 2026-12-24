@@ -35,6 +35,8 @@ NECK_UM = 1.2           # a waist at least this much narrower (each side) than b
 SPIKE_UM = 3.0          # parts of an outline thinner than twice this are not cell
 TAIL_UM2, TAIL_MAX_UM2 = 25.0, 250.0  # size of a corner cut off at a dark line
 TAIL_CORE_UM2 = 60.0    # a corner still this big 0.9 µm in from its rim, with the cells' texture, is a piece of cell
+TIP_CORE_UM2 = 15.0     # the same for the cut-off end of the cell beside it
+TIP_DARK = 0.95         # and the DIC between the two is at most this dark, against the cell's own mean (1.2+ at borders)
 GAP_UM2 = 12.0          # flat DIC at least this big inside a group of cells is empty space
 
 
@@ -545,7 +547,30 @@ def ovals(labels: np.ndarray, macs: np.ndarray, pic: Pictures, px: float) -> np.
             left = (out[sl] == k) & ~off
             left = _blur(np.pad(left, n, mode="edge").astype(np.float32), 0.8, px)[n:-n, n:-n] > 0.5
             done[sl][(out[sl] == k) & ~left & (macs[sl] != k)] = 0
-    return _one_piece(done, [int(k) for k in np.unique(done) if k], macs)
+    done = _one_piece(done, [int(k) for k in np.unique(done) if k], macs)
+    return own_tips(done, pic, px)
+
+
+def own_tips(labels: np.ndarray, pic: Pictures, px: float) -> np.ndarray:
+    """Give a cell back its own end: a leftover piece of cell with no dark line between it and the cell, if the two
+    together are still an oval."""
+    from scipy import ndimage as ndi
+    from skimage import measure
+
+    out, black = labels.copy(), ndi.maximum_filter(pic.dark, 3)
+    for piece, beside in _leftover(labels, pic, px, TIP_CORE_UM2):
+        near, best = ndi.distance_transform_edt(~piece) * px < 1.6, (TIP_DARK, 0)
+        for k in beside:
+            cell = out == k
+            seam = near & (ndi.distance_transform_edt(~cell) * px < 1.6)
+            both = _blur((piece | cell).astype(np.float32), 1.0, px) > 0.5
+            line = float(black[seam].mean() / max(black[cell].mean(), 1e-9))
+            if line < best[0] and measure.regionprops(both.astype(np.uint8))[0].solidity >= 0.95:
+                best = (line, k)
+        if best[1]:
+            both = _blur((piece | (out == best[1])).astype(np.float32), 1.0, px) > 0.5
+            out[both & (out == 0)] = best[1]
+    return out
 
 
 def _around(box, shape, pad: float):
@@ -555,23 +580,34 @@ def _around(box, shape, pad: float):
 def tails(labels: np.ndarray, pic: Pictures, px: float) -> np.ndarray:
     """Bits of cell in the DIC that no outline holds, against one or more cells: most are the tail of a cell lying under
     another. A label image; the cells against one are stacked, so their areas are not real (:func:`stacked`)."""
+    out = np.zeros(labels.shape, np.int32)
+    for i, (piece, _) in enumerate(_leftover(labels, pic, px, TAIL_CORE_UM2), start=1):
+        out[piece] = i
+    return out
+
+
+def _leftover(labels: np.ndarray, pic: Pictures, px: float, core_um2: float) -> list[tuple[np.ndarray, list[int]]]:
+    """Pieces of cell in the DIC outside every outline, each with the cells beside it: not the corner between cells or
+    their cilia, but big in the middle (``core_um2``) and textured like the cells there."""
     from scipy import ndimage as ndi
     from skimage import measure
 
     fine = _blur(pic.plane, 0.2, px) - _blur(pic.plane, 0.8, px)
-    m = _opened((_blur(pic.texture.astype(np.float32), 0.5, px) > 0.5) & (labels == 0), 1.3 / px)
-    out = measure.label(m)
+    pieces = measure.label(_opened((_blur(pic.texture.astype(np.float32), 0.5, px) > 0.5) & (labels == 0), 1.3 / px))
     H, W = labels.shape
-    for p in measure.regionprops(out):
-        (y0, x0, y1, x1), here = p.bbox, tuple(p.coords.T)
-        inside = TAIL_UM2 <= p.area * px**2 <= TAIL_MAX_UM2 and y0 > 0 and x0 > 0 and y1 < H and x1 < W
-        beside = _beside(out == p.label, labels, px) if inside else []
-        # a real piece of cell, not the corner between cells or their cilia: big in the middle, textured like the cells there
-        core = ndi.distance_transform_edt(out == p.label) * px > 0.9 if beside else np.zeros_like(m)
-        cells = [fine[ndi.distance_transform_edt(labels == k) * px > 1.5].std() for k in beside]
-        if core.sum() * px**2 < TAIL_CORE_UM2 or fine[core].std() < 0.7 * min(cells):
-            out[here] = 0
-    return out
+    found = []
+    for p in measure.regionprops(pieces):
+        y0, x0, y1, x1 = p.bbox
+        if not (TAIL_UM2 <= p.area * px**2 <= TAIL_MAX_UM2 and y0 > 0 and x0 > 0 and y1 < H and x1 < W):
+            continue
+        piece = pieces == p.label
+        beside = _beside(piece, labels, px)
+        core = ndi.distance_transform_edt(piece) * px > 0.9
+        if not beside or core.sum() * px**2 < core_um2:
+            continue
+        if fine[core].std() >= 0.7 * min(fine[ndi.distance_transform_edt(labels == k) * px > 1.5].std() for k in beside):
+            found.append((piece, beside))
+    return found
 
 
 def _beside(piece: np.ndarray, labels: np.ndarray, px: float) -> list[int]:
