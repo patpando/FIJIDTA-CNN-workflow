@@ -34,6 +34,7 @@ OVAL = 1.18             # a cell ends at most this many times its fitted ellipse
 NECK_UM = 1.2           # a waist at least this much narrower (each side) than both halves is a border
 SPIKE_UM = 3.0          # parts of an outline thinner than twice this are not cell
 TAIL_UM2, TAIL_MAX_UM2 = 25.0, 250.0  # size of a corner cut off at a dark line
+TAIL_CORE_UM2 = 60.0    # a corner still this big 0.9 µm in from its rim, with the cells' texture, is a piece of cell
 GAP_UM2 = 12.0          # flat DIC at least this big inside a group of cells is empty space
 
 
@@ -442,6 +443,50 @@ def beyond_dark_line(cell: np.ndarray, mac: np.ndarray, others: np.ndarray, dark
     return off
 
 
+def cut_by_border(cell: np.ndarray, mac: np.ndarray, dark: np.ndarray, px: float) -> np.ndarray:
+    """The piece of ``cell`` (bool) that belongs to another cell cut by the image border: beyond the darkest line round
+    the MAC, if what is left is a whole oval off the border."""
+    import cv2
+    from scipy import ndimage as ndi
+    from skimage import measure
+
+    none = np.zeros_like(cell)
+    if not mac.any() or _touches(mac):
+        return none
+    angle = np.arange(ANGLES) * 2 * np.pi / ANGLES
+    cy, cx = ndi.center_of_mass(mac)
+    r = np.arange(1.5, 60, STEP_UM)
+    x, y = ((c + np.outer(f(angle), r) / px).astype(np.float32) for c, f in ((cx, np.cos), (cy, np.sin)))
+
+    def polar(a):
+        return cv2.remap(a.astype(np.float32), x, y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+
+    start = np.array([r[np.nonzero(v)[0].max()] if v.any() else 5.0 for v in polar(cell) > 0.5])[:, None]
+    cost = 0.03 * np.abs(r - start) - np.minimum(ndi.maximum_filter1d(polar(dark), 3, axis=1), 3)
+    cost[(r > start + 0.4) | (r < 4)] = 20
+    cost[np.maximum.accumulate((polar(mac) > 0.3)[:, ::-1], 1)[:, ::-1]] = 20
+    line = ndi.gaussian_filter1d(r[_closed_path(cost)], 1.6, mode="wrap") / px
+    inner = np.zeros(cell.shape, np.uint8)
+    cv2.fillPoly(inner, [np.round(np.stack([cx + line * np.cos(angle), cy + line * np.sin(angle)], 1) * 16).astype(np.int32)], 1, shift=4)
+    inner = (inner > 0) & cell
+    black = ndi.maximum_filter(dark, 3)
+    for p in measure.regionprops(measure.label(_opened(cell & ~inner, 0.9 / px))):
+        q = none.copy()
+        q[tuple(p.coords.T)] = True
+        rim, left = ndi.binary_dilation(q, iterations=3) & inner, cell & ~q
+        left = _opened(left, SPIKE_UM / px)
+        if (p.area * px**2 >= TAIL_UM2 and _touches(q) and not _touches(left) and left.sum() > 0.5 * cell.sum() and rim.any()
+                and p.solidity >= 0.5
+                and black[rim].mean() >= 2.4 * black[cell].mean() > 0
+                and measure.regionprops(left.astype(np.uint8))[0].solidity >= 0.95):
+            return cell & ~left
+    return none
+
+
+def _touches(m: np.ndarray) -> bool:
+    return bool(m[0].any() or m[-1].any() or m[:, 0].any() or m[:, -1].any())
+
+
 def ovals(labels: np.ndarray, macs: np.ndarray, pic: Pictures, px: float) -> np.ndarray:
     """Every cell of ``labels`` a clean oval (:func:`oval_part`) up to the dark line (:func:`beyond_dark_line`).
 
@@ -461,6 +506,10 @@ def ovals(labels: np.ndarray, macs: np.ndarray, pic: Pictures, px: float) -> np.
         mine = part & (far < depth[sl])
         out[sl][mine], depth[sl][mine] = k, far[mine]
         cut[sl] |= cell & ~part
+        if _touches(out == k):
+            off = cut_by_border(out == k, macs == k, pic.dark, px)
+            out[off] = 0
+            cut |= off
     pieces = measure.label(_opened(cut & (out == 0), 1.6 / px))
     new = max(ids, default=0)
     H, W = labels.shape
@@ -504,19 +553,23 @@ def _around(box, shape, pad: float):
 
 
 def tails(labels: np.ndarray, pic: Pictures, px: float) -> np.ndarray:
-    """Bits of cell in the DIC that no outline holds, between two or more cells: most are the tail of a cell lying under
+    """Bits of cell in the DIC that no outline holds, against one or more cells: most are the tail of a cell lying under
     another. A label image; the cells against one are stacked, so their areas are not real (:func:`stacked`)."""
+    from scipy import ndimage as ndi
     from skimage import measure
 
+    fine = _blur(pic.plane, 0.2, px) - _blur(pic.plane, 0.8, px)
     m = _opened((_blur(pic.texture.astype(np.float32), 0.5, px) > 0.5) & (labels == 0), 1.3 / px)
     out = measure.label(m)
     H, W = labels.shape
     for p in measure.regionprops(out):
         (y0, x0, y1, x1), here = p.bbox, tuple(p.coords.T)
-        fine = TAIL_UM2 <= p.area * px**2 <= TAIL_MAX_UM2 and y0 > 0 and x0 > 0 and y1 < H and x1 < W
-        beside = _beside(out == p.label, labels, px) if fine else []
-        # as much texture as the cells: cilia and dirt between cells have less
-        if len(beside) < 2 or pic.activity[here].mean() < 0.8 * pic.activity[np.isin(labels, beside)].mean():
+        inside = TAIL_UM2 <= p.area * px**2 <= TAIL_MAX_UM2 and y0 > 0 and x0 > 0 and y1 < H and x1 < W
+        beside = _beside(out == p.label, labels, px) if inside else []
+        # a real piece of cell, not the corner between cells or their cilia: big in the middle, textured like the cells there
+        core = ndi.distance_transform_edt(out == p.label) * px > 0.9 if beside else np.zeros_like(m)
+        cells = [fine[ndi.distance_transform_edt(labels == k) * px > 1.5].std() for k in beside]
+        if core.sum() * px**2 < TAIL_CORE_UM2 or fine[core].std() < 0.7 * min(cells):
             out[here] = 0
     return out
 

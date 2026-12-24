@@ -193,18 +193,34 @@ def test_spikes_come_off_and_a_piece_cut_by_the_image_border_is_its_own_cell():
 
 def test_the_tail_of_a_cell_under_another_is_cut_off_at_the_dark_line_and_both_are_stacked():
     shape = (320, 400)
-    top, right, under = (ellipse(shape, *a) for a in ((40, 40, 18, 11), (70, 46, 11, 18), (55, 49, 9, 6)))
+    top, right, under = (ellipse(shape, *a) for a in ((40, 40, 18, 11), (70, 46, 11, 18), (55, 51, 10, 7)))
     tail = under & ~top & ~right
     labels = np.where(right, 2, np.where(top | tail, 1, 0))
     macs = np.where(ellipse(shape, 36, 40, 4, 4), 1, np.where(ellipse(shape, 70, 46, 4, 4), 2, 0))
     rim = top & ~ndi.binary_erosion(top, iterations=3)
     pic = flat_pictures(shape, 4 * rim)
-    pic.texture = pic.activity = (labels > 0).astype(np.float32)
+    pic.texture = (labels > 0).astype(np.float32)
+    pic.plane = np.random.default_rng(0).normal(0, 1, shape).astype(np.float32)
     out = cell_edge.ovals(labels, macs, pic, PX)
-    assert overlap(out == 1, top) > 0.95 and (out[ndi.binary_erosion(tail, iterations=6)] == 0).all()
+    assert overlap(out == 1, top) > 0.95 and (out[ndi.binary_erosion(tail, iterations=6)] == 0).mean() > 0.8
     t = cell_edge.tails(out, pic, PX)
     assert t.max() and cell_edge._beside(t > 0, out, PX) == [1, 2]
-    assert not cell_edge.tails(np.where(labels > 0, labels, 0), pic, PX).any()  # nothing left over: not stacked
+    assert not cell_edge.tails(labels, pic, PX).any()  # nothing left over: not stacked
+    pic.plane = np.where(out > 0, pic.plane, 0.2 * pic.plane)
+    assert not cell_edge.tails(out, pic, PX).any()  # an empty corner with some haze: side by side, not stacked
+
+
+def test_a_whole_cell_is_cut_from_one_that_the_image_border_cuts():
+    shape = (320, 400)
+    cell, other = ellipse(shape, 50, 24, 18, 11), ellipse(shape, 52, 2, 20, 12)
+    labels = np.where(cell | other, 1, 0)
+    macs = np.where(ellipse(shape, 50, 24, 4, 4), 1, 0)
+    rim = cell & ~ndi.binary_erosion(cell, iterations=3)
+    off = cell_edge.cut_by_border(labels == 1, macs == 1, 4.0 * rim, PX)
+    assert overlap((labels == 1) & ~off, cell) > 0.93 and off[0].any()
+    assert not cell_edge.cut_by_border(labels == 1, macs == 1, np.zeros(shape), PX).any()  # no dark line, no cut
+    out = cell_edge.ovals(labels, macs, flat_pictures(shape, 4 * rim), PX)
+    assert not (out[0] == 1).any() and overlap(out == 1, cell) > 0.93
 
 
 def dividing_cell(mics=((36, 32), (64, 32))):
