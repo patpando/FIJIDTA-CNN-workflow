@@ -16,15 +16,14 @@ from __future__ import annotations
 
 import re
 import shutil
-from datetime import datetime
 import tempfile
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 
-from . import io, overlay, stack
+from . import io, stack
 from .jobs import no_progress
 from .workspace import Workspace
 
@@ -136,7 +135,7 @@ def whole_images(ws: Workspace, paths, cfg: dict, channel: int, pixel_um, progre
 def detect_images(ws: Workspace, paths, weights, cfg: dict, channel: int, progress=no_progress) -> BatchReport:
     """CNN candidates for each image, saved as ``candidates.csv`` (marks are not touched)."""
     from .detect_cnn import detect_image, load_model, settings_for
-    from .preprocess import load_dapi_2d, preprocess
+    from .preprocess import dapi_2d, preprocess
 
     paths = list(paths)
     rep = BatchReport()
@@ -147,13 +146,14 @@ def detect_images(ws: Workspace, paths, weights, cfg: dict, channel: int, progre
         progress(i, len(paths))
         iid = ws.image_id(p)
         try:
-            img, _ = load_dapi_2d(str(p), channel, d.get("z_projection", "max"), scaling=d.get("scaling", "legacy"))
+            dapi = stack.read_dapi(p, channel)
+            img, _ = dapi_2d(dapi[0] if len(dapi) == 1 else dapi, d.get("z_projection", "max"), scaling=d.get("scaling", "legacy"))
             found = detect_image(model, preprocess(img, c["preprocess"]), {**c, "detect": {**d, "threshold": 0.0}})
             pts = pd.DataFrame({"image": Path(p).name, "x": found["x"], "y": found["y"],
                                 "slice": pd.array([pd.NA] * len(found), dtype="Int64"), "channel": channel,
                                 "source": "cnn", "confidence": found["confidence"]})
             if len(pts):
-                pts = io.fill_brightest_slice(io.validate_points(pts), np.asarray(stack.read_dapi(p, channel)))
+                pts = io.fill_brightest_slice(io.validate_points(pts), dapi)
             ws.save_candidates(p, pts, weights)
             rep.done.append(iid)
         except Exception as e:  # noqa: BLE001 - one bad file must not stop a batch of hundreds
@@ -237,7 +237,6 @@ def measure_images(ws: Workspace, paths, cfg: dict, fiji_exe: str | None = None,
             continue
         todo.append((p, iid, marks, calib))
     total = len(todo)
-    done = 0
     try:
         _measure_chunks(ws, todo, cfg, fiji_exe, keep_images, chunk, progress, rep, after)
     finally:  # also after Cancel: what was measured stays in all_results.csv
@@ -247,8 +246,10 @@ def measure_images(ws: Workspace, paths, cfg: dict, fiji_exe: str | None = None,
 
 
 def _measure_chunks(ws, todo, cfg, fiji_exe, keep_images, chunk, progress, rep, after=None):
-    from .fiji_bridge import run_measure
+    from .fiji_bridge import engine_for, measured_copy, run_measure
 
+    engine, _ = engine_for(cfg, None, fiji_exe, keep_images)
+    cfg_run = cfg
     total, done = len(todo), 0
     todo_by_id = {}
     for item in todo:
@@ -263,13 +264,13 @@ def _measure_chunks(ws, todo, cfg, fiji_exe, keep_images, chunk, progress, rep, 
             for p, iid, marks, calib in part:
                 name = _safe(Path(iid).stem if not stack.is_zarr(p) else iid.split(".")[0]) + ".tif"
                 try:
-                    overlay.write_premarked(p, img_dir / name, marks, int(cfg["image"]["dapi_channel"]), **calib)
+                    cfg_run = measured_copy(cfg, engine, p, img_dir / name, marks, **calib)
                     names[Path(name).stem] = (p, iid)
                 except Exception as e:  # noqa: BLE001
                     rep.failed[iid] = f"{type(e).__name__}: {e}"
             if not names:
                 continue
-            r = run_measure(cfg, img_dir, out_dir, fiji_exe, keep_images=keep_images,
+            r = run_measure(cfg_run, img_dir, out_dir, fiji_exe, keep_images=keep_images,
                             progress=lambda *_: progress(done, total))
             tables = sorted(out_dir.glob("*.csv"))
             if not tables:

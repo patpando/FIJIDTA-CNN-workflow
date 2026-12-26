@@ -25,7 +25,7 @@ from torch import nn
 
 from . import io
 from .detect_cnn import SimplePatchClassifier, detect_image
-from .preprocess import dapi_2d, dapi_stack, preprocess
+from .preprocess import dapi_2d, preprocess
 
 TRAIN_COLUMNS = ["image_path", "label"]
 

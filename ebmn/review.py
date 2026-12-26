@@ -490,7 +490,7 @@ class Review:
                 rx.notna() & (off > 1.0), "mark moved since review: check", t["Review note"]))
         auto = t["Quality"].astype(str)
         fiji = t["FIJIDTAcc Quality"].astype(str) if "FIJIDTAcc Quality" in t else auto
-        fiji = fiji.where(~fiji.isin(["", "nan"]), auto)
+        fiji = fiji.where(fiji.notna() & ~fiji.isin(["", "nan"]), auto)  # an image without the MIC check has none
         q, mic = t["Quality review"].astype(str), t["MIC review"].astype(str)
         final = np.where(q.isin(QUALITY), q, np.where(mic == "MIC", "B", np.where(mic == "not MIC", fiji, auto)))
         t["Reviewed Quality"] = final
@@ -551,10 +551,11 @@ class Review:
         t["counted"] = np.where(keep == "keep", True, np.where(keep == "exclude", False, ~flagged))
         return t
 
-    def reviewed_cells(self) -> pd.DataFrame:
+    def reviewed_cells(self, results: pd.DataFrame | None = None) -> pd.DataFrame:
         """Every saved cell with its review, final MAC/MIC counts and good EBs by the *reviewed* calls
-        (``ebs_good_reviewed``), saved as ``results/reviewed_cells.csv``."""
-        from . import cells as cells_mod
+        (``ebs_good_reviewed``), saved as ``results/reviewed_cells.csv``. ``results``: :meth:`reviewed_results`,
+        if they are known already."""
+        import tifffile
 
         root = Path(self.ws.root) / "images"
         ids = sorted(p.parent.name for p in root.glob("*/cells.csv"))
@@ -562,21 +563,41 @@ class Review:
         if t.empty:
             return t
         t["ebs_good_reviewed"] = pd.NA
+        good = self._good_marks(ids, results)
+        rows = t.groupby("image_id", sort=False).indices
+        cell, counts = t["cell"].astype(int).to_numpy(), t["ebs_good_reviewed"].to_numpy(dtype=object, copy=True)
         for iid in ids:
             f = root / iid / "cells.tif"
-            if not f.exists():
+            if iid not in good or iid not in rows or not f.exists():
                 continue
-            import tifffile
-
-            n = self.good_per_cell(iid, cells_mod.fill_holes(tifffile.imread(f)))
-            if n is None:
-                continue
-            m = t["image_id"] == iid
-            t.loc[m, "ebs_good_reviewed"] = [int(n[c]) if c < len(n) else 0 for c in t.loc[m, "cell"].astype(int)]
+            n = _marks_per_cell(good[iid], tifffile.imread(f))
+            counts[rows[iid]] = [int(n[c]) if c < len(n) else 0 for c in cell[rows[iid]]]
+        t["ebs_good_reviewed"] = counts
         out = Path(self.ws.root) / "results"
         out.mkdir(parents=True, exist_ok=True)
         slim_cells(t).to_csv(out / "reviewed_cells.csv", index=False)
         return t
+
+    def _good_marks(self, image_ids, results: pd.DataFrame | None = None) -> dict[str, pd.DataFrame]:
+        """Measured images -> the marks (``User X``, ``User Y``) of their EBs that are good by the reviewed calls."""
+        need = {"User X", "User Y"}
+        if results is None:
+            use = need | {"Mark", "Quality", "FIJIDTAcc Quality"}
+            frames, measured = [], []
+            for iid in image_ids:
+                r = self._image_results(iid)
+                if r.empty or not need <= set(r):
+                    continue
+                measured.append(iid)
+                frames.append(r[[c for c in r if c in use]].assign(image_id=str(iid), data="raw", **{"Selection check": ""}))
+            if not frames:
+                return {}
+            results = self.with_reviews(pd.concat(frames, ignore_index=True))
+        elif not len(results) or not need <= set(results):
+            return {}
+        r = results[results["data"] == "raw"]
+        r = r.loc[r["User X"].notna() & r["User Y"].notna(), ["image_id", "User X", "User Y", "Reviewed Quality"]]
+        return {str(iid): e[e["Reviewed Quality"] == "G"] for iid, e in r.groupby("image_id", sort=False)}
 
     # -------------------------------------------------------------- counts
     def counts(self, results: pd.DataFrame | None = None, cells: pd.DataFrame | None = None):
@@ -588,7 +609,7 @@ class Review:
         from .groups import Groups
 
         t = self.reviewed_results() if results is None else results
-        c = self.reviewed_cells() if cells is None else cells
+        c = self.reviewed_cells(t if results is None else None) if cells is None else cells
         c = slim_cells(c).assign(**({"Keep review": c["Keep review"].astype(str)} if "Keep review" in c else {})) if len(c) else c
         ids = (set(t["image_id"].astype(str)) if len(t) else set()) | (set(c["image_id"].astype(str)) if len(c) else set())
         try:
@@ -596,11 +617,17 @@ class Review:
         except Exception:  # noqa: BLE001 - no groups yet
             g = None
         rows = []
+        used = ["image_id", "Reviewed Quality", "Quality", "FIJIDTAcc Quality", "Selection review", "Selection check", "reviewed"]
+        t = t[[k for k in used if k in t]]  # not FIJIDTAcc's ~100 per-slice columns
+        t_of = dict(iter(t.groupby(t["image_id"].astype(str), sort=False))) if len(t) else {}
+        c_of = dict(iter(c.groupby(c["image_id"].astype(str), sort=False))) if len(c) else {}
         for iid in sorted(ids):
-            e = t[t["image_id"].astype(str) == iid] if len(t) else t
+            e = t_of.get(iid, t.iloc[:0])
             q = e["Reviewed Quality"].astype(str) if len(e) else pd.Series(dtype=str)
-            fq = (e["FIJIDTAcc Quality"] if "FIJIDTAcc Quality" in e else e["Quality"]).astype(str) if len(e) else q
-            cc = c[c["image_id"].astype(str) == iid] if len(c) else c
+            fq = e["Quality"].astype(str) if len(e) else q
+            if "FIJIDTAcc Quality" in e:  # empty for an image measured without the MIC check
+                fq = e["FIJIDTAcc Quality"].where(e["FIJIDTAcc Quality"].notna(), fq).astype(str)
+            cc = c_of.get(iid, c.iloc[:0])
             counted = cc[cc["counted"].astype(bool)] if len(cc) else cc
             excl = cc[~cc["counted"].astype(bool)] if len(cc) else cc
             by_hand = excl[excl.get("Keep review", pd.Series("", index=excl.index)).astype(str) == "exclude"] if len(excl) else excl
@@ -741,19 +768,8 @@ class Review:
 
     def good_per_cell(self, image_id, labels: np.ndarray) -> np.ndarray | None:
         """Good EBs in each cell (index = cell number) by the *reviewed* calls; None if not measured."""
-        from . import cells as cells_mod
-
-        res = self._image_results(image_id)
-        if res.empty or not {"User X", "User Y"} <= set(res):
-            return None
-        res.insert(0, "image_id", str(image_id))
-        res = self.with_reviews(res)
-        g = res[res["Reviewed Quality"] == "G"]
-        n = int(labels.max()) + 1
-        if not len(g):
-            return np.zeros(n, int)
-        yi, xi = cells_mod._pixel(g["User X"], g["User Y"], labels.shape)
-        return np.bincount(labels[yi, xi], minlength=n)
+        good = self._good_marks([image_id]).get(str(image_id))
+        return _marks_per_cell(good, labels) if good is not None else None
 
     # -------------------------------------------------------------- "All good"
     def accept_ebs(self, rows: pd.DataFrame, note: str = "All good") -> int:
@@ -943,6 +959,19 @@ class Review:
         return " ".join(parts)
 
 
+def _marks_per_cell(marks: pd.DataFrame, labels: np.ndarray) -> np.ndarray:
+    """How many marks (``User X``, ``User Y``) lie in each cell (index = cell number)."""
+    from . import cells as cells_mod
+
+    n = int(labels.max()) + 1
+    if not len(marks):
+        return np.zeros(n, int)
+    at = cells_mod._pixel(marks["User X"], marks["User Y"], labels.shape)
+    if (labels[at] == 0).any():  # in no cell, or in a hole of one saved by an older version: cells are whole
+        labels = cells_mod.fill_holes(labels)
+    return np.bincount(labels[at], minlength=n)
+
+
 def duplicates(t: pd.DataFrame) -> list:
     """For each EB of one image's results: the earlier mark that is the same EB (FIJIDTAcc's rule: exactly the
     same measured centre), else NA. FIJIDTAcc makes the later one bad, so the EB counts once."""
@@ -950,10 +979,10 @@ def duplicates(t: pd.DataFrame) -> list:
         return [pd.NA] * len(t)
     first: dict[tuple, int] = {}
     out: dict = {}
-    for i, r in t.sort_values("Mark").iterrows():
-        k = (r["Center X"], r["Center Y"])
-        out[i] = pd.NA if pd.isna(k[0]) or k not in first else first[k]
-        first.setdefault(k, int(r["Mark"]))
+    s = t[["Mark", "Center X", "Center Y"]].sort_values("Mark")
+    for i, mark, x, y in zip(s.index, s["Mark"], s["Center X"], s["Center Y"]):
+        out[i] = pd.NA if pd.isna(x) or (x, y) not in first else first[x, y]
+        first.setdefault((x, y), int(mark))
     return [out[i] for i in t.index]
 
 

@@ -50,7 +50,6 @@ OUTPUT_FOLDER = "ebmn_output"   # default workspace name, inside the data folder
 LAZY_GB = 1.0                   # DAPI channels bigger than this are read slice by slice
 PANEL_WIDTH = 480               # px; the dock is never narrower than this
 UNDO_LIMIT = 200                # mark edits kept for Ctrl+Z
-CHANNEL_COLORS = ["green", "magenta", "yellow", "red", "cyan", "blue"]  # other channels, in order
 CHANNEL_NAMES = ["", "DIC", "DAPI", "autofluorescence", "brightfield", "GFP", "mCherry", "Hoechst", "CFP", "YFP"]
 PLAIN_COLORS = ("gray", "cyan", "red", "magenta", "yellow", "green", "blue")
 LUTS = ["gray", "fire", "HiLo", "ice", "inferno", "magma", "viridis", "turbo", "green", "magenta", "cyan",
@@ -1599,7 +1598,7 @@ class EBMNWidget(QWidget):
         marks = self.marks()
         if marks.empty:
             return self._say("No marks to measure.")
-        from ..fiji_bridge import run_measure
+        from ..fiji_bridge import measured_copy, run_measure
 
         chosen = self._measure_engine(self.keep_fiji_images.isChecked())
         if chosen is None:
@@ -1624,13 +1623,14 @@ class EBMNWidget(QWidget):
             work = Path(tempfile.mkdtemp(prefix="ebmn_"))  # local temp: Fiji never writes to the network drive
             try:
                 img_dir, out_dir = work / "images", work / "results"
+                cfg_run = cfg
                 if variant == "deconvolved":
                     from ..psf import write_stack_with_dapi
 
                     write_stack_with_dapi(src, img_dir / name, decon, ch, marks, **calib)
                 else:
-                    overlay.write_premarked(src, img_dir / name, marks, ch, **calib)
-                r = run_measure(cfg, img_dir, out_dir, fiji, engine=engine, keep_images=keep_images,
+                    cfg_run = measured_copy(cfg, engine, src, img_dir / name, marks, **calib)
+                r = run_measure(cfg_run, img_dir, out_dir, fiji, engine=engine, keep_images=keep_images,
                                 progress=progress)
                 tables = sorted(out_dir.glob("*.csv"))
                 if not tables:

@@ -4,12 +4,13 @@ test (tests/golden, engine=python); these cover the ImageJ details it depends on
 from __future__ import annotations
 
 import numpy as np
+import pandas as pd
 import pytest
 import tifffile
 
 from ebmn import fijidtacc, ijport as ij, overlay
 from ebmn.config import load_config
-from ebmn.fiji_bridge import engine_for, run_measure
+from ebmn.fiji_bridge import engine_for, measured_copy, run_measure
 
 PW = 0.1453  # µm per pixel, about the golden 40x images
 
@@ -90,8 +91,6 @@ def test_run_writes_table_and_log(tmp_path):
     src = tmp_path / "src.tif"
     tifffile.imwrite(src, stack, imagej=True, resolution=(1 / PW, 1 / PW),
                      metadata={"axes": "ZCYX", "spacing": 1.0, "unit": "micron"})
-    import pandas as pd
-
     marks = pd.DataFrame({"image": "src.tif", "x": [30.5, 55.5], "y": [30.5, 30.5], "slice": [5, 5],
                           "channel": 2, "source": "user", "confidence": np.nan})
     img_dir = tmp_path / "images"
@@ -106,6 +105,59 @@ def test_run_writes_table_and_log(tmp_path):
     t = read_fijidtacc_table(path)
     assert list(t["Quality"]) == ["G", "G"] and list(t["Mark"]) == [1, 2]
     assert set(t["Label"]) == {"20240101_WT_set1_pos_1"}
+
+
+def test_dapi_only_copy_measures_the_same(tmp_path):
+    """The Python engine is given the DAPI channel alone; its table is that of the whole stack."""
+    data = blob_stack([(4, 30, 30), (4, 30, 55), (5, 60, 6)])
+    src = tmp_path / "src.tif"
+    tifffile.imwrite(src, np.stack([data[::-1], data, data // 2], axis=1), imagej=True, resolution=(1 / PW, 1 / PW),
+                     metadata={"axes": "ZCYX", "spacing": 0.7, "unit": "micron"})
+    marks = pd.DataFrame({"image": "src.tif", "x": [30.5, 55.5, 6.5], "y": [30.5, 30.5, 60.5],
+                          "slice": pd.array([5, pd.NA, 6], dtype="Int64"), "channel": 2, "source": "user", "confidence": 1.0})
+    cfg = load_config("tetrahymena_eb_40x")
+    for calib in ({}, {"pixel_um": 0.1613, "z_um": 0.9}):
+        out = []
+        for engine in ("python", "fiji"):  # what each engine is given, both measured in Python
+            d = tmp_path / f"{engine}{len(calib)}"
+            run = measured_copy(cfg, engine, src, d / "in" / "a_set1.tif", marks, **calib)
+            run_measure(run, d / "in", d / "out", engine="python")
+            out.append([(d / "out" / f).read_text() for f in ("a.csv", "Log.txt")])
+        assert run is cfg and out[0] == out[1] and "/ 3 " in out[0][1]
+        assert (tmp_path / f"python{len(calib)}/in/a_set1.tif").stat().st_size < 0.4 * (d / "in" / "a_set1.tif").stat().st_size
+
+
+def test_line_profile_is_imagejs_point_by_point():
+    """The profile, worked out for all points at once, is exactly what ImageJ's loop over single points gives."""
+    import math
+
+    def profile(img, x1, y1, x2, y2, width):
+        w = ij.jround(width)
+        px, py = ij._spline_points(x1, y1, x2, y2)
+        if w <= 1:
+            return np.array([ij._interp(img, float(x), float(y)) for x, y in zip(px, py)])
+        cols = np.zeros((w, len(px)), np.float32)
+        xb, yb = float(px[0] - (px[1] - px[0])), float(py[0] - (py[1] - py[0]))
+        for i in range(len(px)):
+            xa, ya, xb, yb = xb, yb, float(px[i]), float(py[i])
+            dx, dy = xb - xa, ya - yb
+            length = float(np.float32(math.sqrt(dx * dx + dy * dy)))
+            dx, dy = dx / length, dy / length
+            x, y = xb - dy * (w - 1) / 2.0, yb - dx * (w - 1) / 2.0
+            for j in range(w):
+                cols[j, i] = ij._interp(img, x, y)
+                x, y = x + dy, y + dx
+        return sum(c.astype(float) for c in cols) / w
+
+    rng = np.random.default_rng(2)
+    img = rng.integers(0, 4096, (40, 50)).astype(np.uint16)
+    for k in range(120):
+        x, y = rng.uniform(-3, 52), rng.uniform(-3, 42)
+        if k % 3 == 0:
+            x, y = round(x * 2) / 2, round(y * 2) / 2
+        a, length = np.pi / 4 * rng.integers(8), rng.uniform(4, 40)
+        line = (x, y, x + length * np.cos(a), y + length * np.sin(a), rng.choice([1, 2, 5.9, 11.7]))
+        assert np.array_equal(ij.line_profile(img, *line), profile(img, *line)), line
 
 
 def test_engine_choice(monkeypatch):

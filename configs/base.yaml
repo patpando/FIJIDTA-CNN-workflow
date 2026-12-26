@@ -26,7 +26,7 @@ detect:
   threshold: 0.5
   nms_iou: 0.3
   z_projection: max
-  batch_size: 256
+  batch_size: 256          # windows at a time on a GPU; a processor takes at most 64 (faster there)
 
 psf:                       # optional deconvolution (ebmn.psf); raw data stays the default
   emission_um: 0.461       # DAPI emission

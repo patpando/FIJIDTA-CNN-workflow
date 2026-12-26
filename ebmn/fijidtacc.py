@@ -55,7 +55,6 @@ DEFAULTS = {
     "gaussian_sigma": 0.0,    # gaussianSigma (pixels): blur of the EB box before thresholding
     "threshold_method": "DTA",  # DTA, or an ImageJ auto method as in the macro's threshSweep
 }
-WATERSHED_BIAS = DEFAULTS["watershed_bias"]  # Wbias
 ANGLE_STEP = math.pi / 4  # 45 degrees exactly, as PI / 4 in the headless macro (the published macro has 0.785)
 DIRECTIONS = ["leftIntensity", "topLeftIntensity", "topIntensity", "topRightIntensity", "rightIntensity",
               "botRightIntensity", "botIntensity", "botLeftIntensity"]  # line i = 0..7
@@ -84,11 +83,12 @@ def _steepest_drop(line: np.ndarray, pixel_um: float) -> tuple[int, float]:
     big = 0.0
     k_at, val = 0, 0.0
     dist = pixel_um
+    line = line.tolist()
     for i in range(1, len(line) - 1):
         der = (line[i + 1] - line[i - 1]) / (2 * dist)
         if der < big:
             big = der
-            val = float(line[i])
+            val = line[i]
             k_at = i
         if big < 0 and (der > 0 or der == 0):
             return k_at, val
@@ -184,11 +184,13 @@ class Engine:
         return box
 
     # makeSmallCirc -> pixels (getContainedPoints)
-    def circle_points(self, cx: float, cy: float, r_um: float) -> set[tuple[int, int]]:
+    def in_circle(self, cx: float, cy: float, r_um: float, points) -> list[bool]:
+        """Which of ``points`` (x, y in pixels; None = nowhere) are pixels of the circle."""
         r = ij.jround(r_um / self.pw)
         x0, y0, m = ij.oval_mask(cx - r, cy - r, 2 * r, 2 * r)
-        ys, xs = np.nonzero(m)
-        return set(zip((xs + x0).tolist(), (ys + y0).tolist()))
+        h, w = m.shape
+        return [x is not None and y is not None and 0 <= x - x0 < w and 0 <= y - y0 < h and bool(m[y - y0, x - x0])
+                for x, y in points]
 
     def first_circle(self, plane: np.ndarray, x: float, y: float) -> tuple[float, bool, list]:
         """``firstCircle``: (radius in um, derivative circle made, lines)."""
@@ -230,19 +232,17 @@ class Engine:
 
     def quality_check(self, box: Box, region: ij.Region, r_um: float) -> tuple[bool, bool, bool]:
         """``qualityCheck``: (corner selected, centroid in first circle, centre of mass in first circle)."""
-        h, w = box.img.shape
         m = ij.measure(region, box.img, self.pw, self.ph)
-        ys, xs = np.nonzero(region.mask)
-        corner = bool(((xs == 0) | (xs == w - 1) | (ys == 0) | (ys == h - 1)).any())
+        s = region.mask
+        corner = bool(s[0].any() or s[-1].any() or s[:, 0].any() or s[:, -1].any())
         r_um = max(r_um, self.min_circ_um) if r_um >= self.min_circ_um else self.min_circ_um
-        pts = self.circle_points(*box.mid, r_um)
 
         def floor_px(v):
             return math.floor(v / self.pw) if math.isfinite(v) else None
 
-        xc, yc = floor_px(m["X"]), floor_px(m["Y"])
-        xm, ym = floor_px(m["XM"]), floor_px(m["YM"])
-        return corner, (xc, yc) in pts, (xm, ym) in pts
+        centroid, com = self.in_circle(*box.mid, r_um, [(floor_px(m["X"]), floor_px(m["Y"])),
+                                                        (floor_px(m["XM"]), floor_px(m["YM"]))])
+        return corner, centroid, com
 
     def get_area(self, box: Box, r_um: float) -> None:
         """``getArea`` (DerivativeThresh, Create Selection, the piece holding the box centre)."""

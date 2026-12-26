@@ -129,7 +129,6 @@ class MarkersDialog(QDialog):
         self.close()
 
 COLORS = ["gray", "cyan", "magenta", "yellow", "red", "green", "blue", "white"]
-CELL_PAGE = 6
 EDIT_LAYER = "EB selection (edit)"
 DRAW_LAYER = "Draw cell outline"
 GOOD, BAD, ACCENT = "#5fd068", "#ff6b6b", "#6ab0ff"
@@ -3472,7 +3471,7 @@ class ReviewWindow(QWidget):
 
     def save_tables(self):
         r = self.review.reviewed_results()
-        c = self.review.reviewed_cells()
+        c = self.review.reviewed_cells(r)
         self.review.counts(r, c)
         self.status.setText(f"Saved results/reviewed_results.csv ({len(r)} EBs), results/reviewed_cells.csv "
                             f"({len(c)} cells) and the counts per image and group (results/review_counts_*.csv). "

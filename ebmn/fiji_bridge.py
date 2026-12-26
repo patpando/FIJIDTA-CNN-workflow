@@ -123,6 +123,19 @@ def engine_for(cfg: dict[str, Any], engine: str | None = None, fiji_exe: str | N
     return want, ""
 
 
+def measured_copy(cfg: dict[str, Any], engine: str, src: str | Path, dst: str | Path, marks, **calib) -> dict[str, Any]:
+    """Write the marked copy of ``src`` that ``engine`` measures and return the settings to measure it with: the
+    Python engine gets the DAPI channel alone (as channel 1), Fiji the whole stack. The numbers are the same."""
+    from . import overlay
+
+    channel = int(cfg["image"]["dapi_channel"])
+    if engine != "python":
+        overlay.write_premarked(src, dst, marks, channel, **calib)
+        return cfg
+    overlay.write_dapi_only(src, dst, marks, channel, **calib)
+    return {**cfg, "image": {**cfg["image"], "dapi_channel": 1}}
+
+
 def run_measure(cfg: dict[str, Any], img_dir: str | Path, out_dir: str | Path, fiji_exe: str | None = None,
                 engine: str | None = None, keep_images: bool = False, timeout: int = 3600,
                 progress=None) -> subprocess.CompletedProcess:

@@ -55,8 +55,12 @@ def _spots_off(img: np.ndarray, px: float, um: float = SPOT_UM) -> np.ndarray:
 def _opened(mask: np.ndarray, r_px: float) -> np.ndarray:
     from scipy import ndimage as ndi
 
-    core = ndi.distance_transform_edt(np.pad(mask, 1))[1:-1, 1:-1] > r_px
-    return ndi.distance_transform_edt(~core) <= r_px if core.any() else core
+    out = np.zeros_like(mask)
+    for box in ndi.find_objects(mask.astype(np.uint8)):  # only where the mask is: the same numbers, much faster
+        core = ndi.distance_transform_edt(np.pad(mask[box], 1))[1:-1, 1:-1] > r_px
+        if core.any():
+            out[box] = ndi.distance_transform_edt(~core) <= r_px
+    return out
 
 
 def _uint16(a: np.ndarray) -> np.ndarray:
@@ -69,20 +73,49 @@ def _engine(cfg: dict | None, px: float, z_um: float, **changed):
     return fijidtacc.Engine({"fijidtacc": {**((cfg or {}).get("fijidtacc") or {}), **changed}}, px, px, z_um)
 
 
-def _selection(box, shape) -> np.ndarray:
-    """FIJIDTA's selection in the whole image (bool)."""
+def _selection(box):
+    """FIJIDTA's selection without holes: (mask of its box, where the box is in the image), or (None, None)."""
     from scipy import ndimage as ndi
 
-    out, region = np.zeros(shape, bool), box.sel.region
-    if region is not None:
-        h, w = region.mask.shape
-        out[box.y0:box.y0 + h, box.x0:box.x0 + w] = ndi.binary_fill_holes(region.mask)
+    region = box.sel.region
+    if region is None or not region.mask.any():
+        return None, None
+    h, w = region.mask.shape
+    return ndi.binary_fill_holes(region.mask), (slice(box.y0, box.y0 + h), slice(box.x0, box.x0 + w))
+
+
+def _in_image(mask: np.ndarray, at, shape) -> np.ndarray:
+    out = np.zeros(shape, bool)
+    out[at] = mask
     return out
+
+
+def _near_edge(mask: np.ndarray, at, shape, margin: int) -> bool:
+    """:func:`_at_edge` for a mask of only the part ``at`` of an image."""
+    ys, xs = np.nonzero(mask.any(1))[0] + at[0].start, np.nonzero(mask.any(0))[0] + at[1].start
+    return bool(ys[0] <= margin or xs[0] <= margin or ys[-1] >= shape[0] - 1 - margin or xs[-1] >= shape[1] - 1 - margin)
+
+
+def _rim(mask: np.ndarray, px: int = 2) -> np.ndarray:
+    """The outer ``px`` pixels of the mask."""
+    from scipy import ndimage as ndi
+
+    return mask & ~ndi.binary_erosion(np.pad(mask, px), iterations=px)[px:-px, px:-px]
 
 
 def _at_edge(mask: np.ndarray, margin: int = 0) -> bool:
     m = margin + 1
     return bool(mask[:m].any() or mask[-m:].any() or mask[:, :m].any() or mask[:, -m:].any())
+
+
+def _steepness(plane: np.ndarray, at, sigma: float) -> np.ndarray:
+    """Gradient of the part ``at`` of a slice, as the whole slice blurred by ``sigma`` (px) gives it."""
+    from scipy import ndimage as ndi
+
+    pad = int(4 * sigma + 0.5) + 1  # as far as the blur reaches
+    wide = tuple(slice(max(s.start - pad, 0), s.stop + pad) for s in at)
+    g = ndi.gaussian_gradient_magnitude(plane[wide].astype(np.float32), sigma)
+    return g[tuple(slice(s.start - w.start, s.stop - w.start) for s, w in zip(at, wide))]
 
 
 def _long_mac(plane: np.ndarray, mask: np.ndarray, px: float) -> np.ndarray | None:
@@ -127,12 +160,11 @@ def find_macs(dapi, px: float, cfg: dict | None = None, z_um: float = 1.0) -> tu
         middles += [p.centroid for p in measure.regionprops(measure.label(_opened(m, 2.3 / px)))
                     if p.area * px**2 >= MIN_MAC_UM2]
     labels, rows = np.zeros(mp.shape, np.uint16), []
-    planes, blurred, steep = [], [], []
+    planes, blurred = [], []
     for p in dapi if middles else []:
         q = cv2.GaussianBlur(p.astype(np.float32), (0, 0), 0.4 / px)
         blurred.append(q)
         planes.append(_uint16(cv2.GaussianBlur(_spots_off(q, px, MAC_SPOT_UM), (0, 0), 0.5 / px)))
-        steep.append(ndi.gaussian_gradient_magnitude(p.astype(np.float32), 0.5 / px))
     for k, (cy, cx) in enumerate(middles, 1):
         best = None
         for size in (MAC["box_um"], BIG_BOX_UM):
@@ -140,18 +172,20 @@ def find_macs(dapi, px: float, cfg: dict | None = None, z_um: float = 1.0) -> tu
             for z, plane in enumerate(planes):  # FIJIDTA in every slice
                 radius, _, _ = engine.first_circle(plane, cx + 0.5, cy + 0.5)
                 box = engine.measure_box(plane, cx + 0.5, cy + 0.5, radius)
-                m = _selection(box, mp.shape)
-                if not m.any():
+                m, at = _selection(box)
+                if m is None:
                     continue
-                rim = m & ~ndi.binary_erosion(m, iterations=2)
-                tries.append({"z": z, "quality": engine.quality(box), "mask": m, "corner": box.sel.corner,
-                              "edge": _at_edge(m, 2),
-                              "sharp": float(steep[z][rim].mean() / max(blurred[z][m].mean(), 1))})
+                tries.append({"z": z, "quality": engine.quality(box), "mask": m, "at": at, "corner": box.sel.corner,
+                              "edge": _near_edge(m, at, mp.shape, 2),
+                              "sharp": float(_steepness(dapi[z], at, 0.5 / px)[_rim(m)].mean()
+                                             / max(blurred[z][at][m].mean(), 1))})
             if not tries:
                 break
             best = max([t for t in tries if t["quality"] == "G"] or tries, key=lambda t: t["sharp"])
             if best["quality"] == "G" or best["edge"] or not best["corner"]:
                 break
+        if best is not None:
+            best["mask"] = _in_image(best["mask"], best["at"], mp.shape)
         row = {"mac": k, "x": round(cx + 0.5, 1), "y": round(cy + 0.5, 1), "slice": 0, "quality": "B", "area_um2": 0.0}
         why = []
         m = np.zeros(mp.shape, bool)
@@ -218,15 +252,15 @@ def find_mics(dapi, px: float, labels: np.ndarray, marks: pd.DataFrame | None, m
         y, x = int(r.y), int(r.x)
         z = int(no_glow[:, max(y - 2, 0):y + 3, max(x - 2, 0):x + 3].mean((1, 2)).argmax()) + 1
         eb = engine.measure_eb(no_glow, r.x, r.y, z)
-        m = _selection(eb["_box"], out.shape)
-        area = float(m.sum() * px**2)
-        why = ["touches image edge"] if m.any() and _at_edge(m) else []
+        m, at = _selection(eb["_box"])
+        area = float(m.sum() * px**2) if m is not None else 0.0
+        why = ["touches image edge"] if m is not None and _near_edge(m, at, out.shape, 0) else []
         if eb["Quality"] != "G":
             why.append("FIJIDTA rated it Bad")
         elif area < MIN_MIC_UM2:
             why.append("tiny: probably no MIC here")
         if not why:
-            out[m] = k
+            out[at][m] = k
         rows.append({"mic": k, "cell": int(r.cell), "mac": int(macs[near_y[y, x], near_x[y, x]]) if macs.any() else 0,
                      "x": round(eb["Center X"], 1), "y": round(eb["Center Y"], 1), "slice": int(eb["Slice"]),
                      "quality": eb["Quality"], "area_um2": round(area, 2),

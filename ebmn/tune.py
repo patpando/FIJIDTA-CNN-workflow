@@ -40,7 +40,6 @@ What it is scored against (the ground truth) is the user's own judgement, never 
 from __future__ import annotations
 
 import copy
-import json
 import math
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field

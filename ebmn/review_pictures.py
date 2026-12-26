@@ -19,7 +19,6 @@ from scipy import ndimage as ndi
 BG = (38, 41, 48)
 FG = (230, 230, 230)
 FLAG = (255, 107, 107)
-OK = (95, 208, 104)
 INTENSITY = "Intensity (a.u.)"
 QUALITY_COLORS = {"G": (95, 208, 104), "B": (255, 107, 107), "S": (255, 216, 74)}
 

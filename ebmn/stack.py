@@ -27,7 +27,6 @@ import tifffile
 from .preprocess import dapi_stack
 
 IMAGE_SUFFIXES = (".tif", ".tiff")
-ZARR_SUFFIXES = (".zarr", ".ome.zarr")
 
 
 def is_zarr(path: str | Path) -> bool:

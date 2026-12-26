@@ -61,6 +61,45 @@ class Pictures:
     slice: int            # 1-based
 
 
+# Distances are needed only near one cell or piece, so they are worked out in the part of the image around it: the
+# nearest edge of a mask is never further than its own box, so the numbers are those of the whole image.
+def _box(mask: np.ndarray, pad: int = 1):
+    """The part of the image that holds ``mask`` (bool), ``pad`` pixels wider; None if it is empty."""
+    ys, xs = np.flatnonzero(mask.any(1)), np.flatnonzero(mask.any(0))
+    if not len(ys):
+        return None
+    return slice(max(ys[0] - pad, 0), ys[-1] + pad + 1), slice(max(xs[0] - pad, 0), xs[-1] + pad + 1)
+
+
+def _depth(mask: np.ndarray) -> np.ndarray:
+    """How far (px) each pixel of ``mask`` is from its edge, 0 outside."""
+    from scipy import ndimage as ndi
+
+    box = _box(mask)
+    if box is None or mask.all():
+        return ndi.distance_transform_edt(mask)
+    out = np.zeros(mask.shape)
+    out[box] = ndi.distance_transform_edt(mask[box])
+    return out
+
+
+def _near(mask: np.ndarray, um: float, px: float, touching: bool = True) -> np.ndarray:
+    """Pixels at most ``um`` from ``mask``, itself included (``touching=False``: closer than ``um``)."""
+    from scipy import ndimage as ndi
+
+    out, box = np.zeros(mask.shape, bool), _box(mask, int(np.ceil(um / px)) + 1)
+    if box is not None:
+        d = ndi.distance_transform_edt(~mask[box]) * px
+        out[box] = d <= um if touching else d < um
+    return out
+
+
+def _middle(mask: np.ndarray) -> tuple[float, float]:
+    """(y, x) of the centre of mass."""
+    ys, xs = np.nonzero(mask)
+    return ys.sum() / len(ys), xs.sum() / len(xs)
+
+
 def _blur(a: np.ndarray, um: float, px: float) -> np.ndarray:
     import cv2
 
@@ -95,16 +134,19 @@ def pictures(dic, dapi, px: float) -> Pictures:
 def _closed_path(cost: np.ndarray, max_step: int = 6, bend: float = 0.15) -> np.ndarray:
     """The cheapest closed line through ``cost`` (direction x distance): one distance per direction."""
     n, m = cost.shape
-    c = np.concatenate([cost] * 3)  # three rounds, the middle one is closed
-    steps = range(-max_step, max_step + 1)
-    total, back = c[0].copy(), []
+    c = np.concatenate([cost.astype(np.float64)] * 3)  # three rounds, the middle one is closed
+    steps, at = np.arange(-max_step, max_step + 1)[:, None], np.arange(m)
+    before = at - steps  # where a line that comes here with each step was
+    outside, before = (before < 0) | (before >= m), np.clip(before, 0, m - 1)
+    bending = bend * np.abs(steps)
+    total, back = c[0], []
     for row in c[1:]:
-        options = np.full((len(steps), m), 1e9)
-        for i, s in enumerate(steps):
-            options[i, max(s, 0):m + min(s, 0)] = total[max(-s, 0):m - max(s, 0)] + bend * abs(s)
+        options = total[before]
+        options += bending
+        options[outside] = 1e9
         k = options.argmin(0)
         back.append(k)
-        total = options[k, np.arange(m)] + row
+        total = options[k, at] + row
     j = int(total.argmin())
     path = [j]
     for k in back[::-1]:
@@ -126,7 +168,8 @@ def _snap_one(cell: np.ndarray, others: np.ndarray, other_macs: np.ndarray, pic:
     def polar(img, outside=0.0):
         x = (cx + np.outer(np.cos(angle), r) / px).astype(np.float32)
         y = (cy + np.outer(np.sin(angle), r) / px).astype(np.float32)
-        return cv2.remap(img.astype(np.float32), x, y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=outside)
+        return cv2.remap(img.astype(np.float32, copy=False), x, y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT,
+                         borderValue=outside)
 
     def ahead_behind(a, um):  # the same picture ``um`` further in and further out
         k = int(um / STEP_UM)
@@ -134,7 +177,7 @@ def _snap_one(cell: np.ndarray, others: np.ndarray, other_macs: np.ndarray, pic:
         return p[:, :-2 * k], p[:, 2 * k:]
 
     floor = float(pic.dapi.min())
-    cy, cx = ndi.center_of_mass(cell)
+    cy, cx = _middle(cell)
     out = cell
     for _ in range(2):  # the second time from the middle of the new outline
         inside = polar(cell) > 0.5
@@ -160,7 +203,7 @@ def _snap_one(cell: np.ndarray, others: np.ndarray, other_macs: np.ndarray, pic:
         if not new.any():
             break
         out = new > 0
-        cy, cx = ndi.center_of_mass(out)
+        cy, cx = _middle(out)
     return out
 
 
@@ -168,30 +211,30 @@ def _one_piece(labels: np.ndarray, ids, macs: np.ndarray | None = None) -> np.nd
     """Every cell one filled piece: the one with its MAC, else the biggest."""
     from scipy import ndimage as ndi
 
-    out = np.zeros_like(labels)
+    out, boxes = np.zeros_like(labels), ndi.find_objects(labels)
     for k in ids:
-        piece, n = ndi.label(labels == k)
-        if not n:
+        box = boxes[k - 1] if k <= len(boxes) else None
+        if box is None:
             continue
+        piece, n = ndi.label(labels[box] == k)
         size = np.bincount(piece.ravel(), minlength=n + 1)[1:]
         if macs is not None:
-            on_mac = np.bincount(piece[macs == k], minlength=n + 1)[1:]
+            on_mac = np.bincount(piece[macs[box] == k], minlength=n + 1)[1:]
             size = on_mac if on_mac.any() else size
         whole = ndi.binary_fill_holes(piece == 1 + int(size.argmax()))
-        out[whole & (out == 0)] = k
+        out[box][whole & (out[box] == 0)] = k
     return out
 
 
 def snap(labels: np.ndarray, macs: np.ndarray, pic: Pictures, px: float) -> np.ndarray:
     """Every cell of ``labels`` moved to its edge. ``macs`` has each MAC under its cell's number. Where two new
     outlines overlap, a pixel goes to the cell it lies deeper in."""
-    from scipy import ndimage as ndi
 
     ids = [int(k) for k in np.unique(labels) if k]
     out, depth = np.zeros_like(labels), np.zeros(labels.shape)
     for k in ids:
         new = _snap_one(labels == k, (labels > 0) & (labels != k), (macs > 0) & (macs != k), pic, px)
-        d = ndi.distance_transform_edt(new)
+        d = _depth(new)
         mine = d > depth
         out[mine], depth[mine] = k, d[mine]
     return _one_piece(out, ids)
@@ -362,11 +405,16 @@ def _opened(mask: np.ndarray, r_px: float) -> np.ndarray:
     """Thin bits off; the image border does not count as an edge."""
     from scipy import ndimage as ndi
 
+    box = _box(mask)
+    if box is None:
+        return np.zeros_like(mask)
+    out, mask = np.zeros_like(mask), mask[box]
     n = int(np.ceil(r_px)) + 2
     core = ndi.distance_transform_edt(np.pad(mask, n, mode="edge")) > r_px
     if not core.any():
-        return np.zeros_like(mask)
-    return (ndi.distance_transform_edt(~core) <= r_px)[n:-n, n:-n] & mask
+        return out
+    out[box] = (ndi.distance_transform_edt(~core) <= r_px)[n:-n, n:-n] & mask
+    return out
 
 
 def _ellipse(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -465,7 +513,7 @@ def cut_by_border(cell: np.ndarray, mac: np.ndarray, dark: np.ndarray, px: float
     if not mac.any() or _touches(mac):
         return none
     angle = np.arange(ANGLES) * 2 * np.pi / ANGLES
-    cy, cx = ndi.center_of_mass(mac)
+    cy, cx = _middle(mac)
     r = np.arange(1.5, 60, STEP_UM)
     x, y = ((c + np.outer(f(angle), r) / px).astype(np.float32) for c, f in ((cx, np.cos), (cy, np.sin)))
 
@@ -591,7 +639,7 @@ def grainy_cells(labels: np.ndarray, macs: np.ndarray, pic: Pictures, px: float)
     out = labels.copy()
     for k, mine in level.items():
         cell = labels == k
-        near = (ndi.distance_transform_edt(~cell) * px < 2) & ~cell
+        near = _near(cell, 2, px, touching=False) & ~cell
         beside = max((level[int(j)] for j in np.unique(labels[near]) if int(j) in level), default=None)
         if beside is None or mine < GRAIN * beside:
             continue
@@ -652,16 +700,15 @@ def without_gaps(labels: np.ndarray, macs: np.ndarray, pic: Pictures, px: float)
 def own_tips(labels: np.ndarray, pic: Pictures, px: float) -> np.ndarray:
     """Give a cell back its own end: a leftover piece of cell with no dark line between it and the cell, if the two
     together are still an oval."""
-    from scipy import ndimage as ndi
     from skimage import measure
 
-    out = labels.copy()
+    out, black = labels.copy(), _black(pic)
     for piece, beside in _leftover(labels, pic, px, TIP_CORE_UM2, at_border=True):
         best = (TIP_DARK, 0)
         for k in beside:
             cell = out == k
             both = _blur((piece | cell).astype(np.float32), 1.0, px) > 0.5
-            line = _line(piece, cell, pic, px)
+            line = _line(piece, cell, black, px)
             if line < best[0] and measure.regionprops(both.astype(np.uint8))[0].solidity >= TIP_SOLIDITY:
                 best = (line, k)
         if best[1]:
@@ -687,7 +734,6 @@ def _leftover(labels: np.ndarray, pic: Pictures, px: float, core_um2: float,
               at_border: bool = False) -> list[tuple[np.ndarray, list[int]]]:
     """Pieces of cell in the DIC outside every outline, each with the cells beside it: not the corner between cells or
     their cilia, but big in the middle (``core_um2``) and textured like the cells there. ``at_border``: also pieces that reach the image border."""
-    from scipy import ndimage as ndi
     from skimage import measure
 
     fine = _blur(pic.plane, 0.2, px) - _blur(pic.plane, 0.8, px)
@@ -701,10 +747,10 @@ def _leftover(labels: np.ndarray, pic: Pictures, px: float, core_um2: float,
             continue
         piece = pieces == p.label
         beside = _beside(piece, labels, px)
-        core = ndi.distance_transform_edt(piece) * px > 0.9
+        core = _depth(piece) * px > 0.9
         if not beside or core.sum() * px**2 < core_um2:
             continue
-        if fine[core].std() >= 0.7 * min(fine[ndi.distance_transform_edt(labels == k) * px > 1.5].std() for k in beside):
+        if fine[core].std() >= 0.7 * min(fine[_depth(labels == k) * px > 1.5].std() for k in beside):
             found.append((piece, beside))
     return found
 
@@ -725,24 +771,30 @@ def stacked(labels: np.ndarray, dic, dapi, px: float, macs: np.ndarray | None = 
     the macronuclei as a label image (any numbers)."""
     pic = pictures(dic, dapi, px)
     t = tails(labels, pic, px)
-    found = {k for i in np.unique(t) if i for k in _missing_part(t == i, labels, pic, px)}
+    black = _black(pic)
+    found = {k for i in np.unique(t) if i for k in _missing_part(t == i, labels, pic, px, black)}
     return found | (overlapping(labels, macs, px) if macs is not None else set())
 
 
-def _missing_part(piece: np.ndarray, labels: np.ndarray, pic: Pictures, px: float) -> list[int]:
+def _missing_part(piece: np.ndarray, labels: np.ndarray, pic: Pictures, px: float, black: np.ndarray | None = None) -> list[int]:
     """The cell a leftover ``piece`` (bool) most likely belongs to: the one beside it with the weakest dark line towards
     it, unless that is a clear border too. The other cells beside it are complete and only touch it."""
-    lines = {k: _line(piece, labels == k, pic, px) for k in _beside(piece, labels, px)}
+    black = _black(pic) if black is None else black
+    lines = {k: _line(piece, labels == k, black, px) for k in _beside(piece, labels, px)}
     k = min(lines, key=lines.get, default=0)
     return [k] if k and lines[k] < TOUCHING_DARK else []
 
 
-def _line(piece: np.ndarray, cell: np.ndarray, pic: Pictures, px: float) -> float:
-    """How dark the DIC is between ``piece`` and ``cell`` (bool), against the cell's own mean."""
+def _black(pic: Pictures) -> np.ndarray:
+    """``pic.dark`` with every line a pixel wider on both sides."""
     from scipy import ndimage as ndi
 
-    black = ndi.maximum_filter(pic.dark, 3)
-    seam = (ndi.distance_transform_edt(~piece) * px < 1.6) & (ndi.distance_transform_edt(~cell) * px < 1.6)
+    return ndi.maximum_filter(pic.dark, 3)
+
+
+def _line(piece: np.ndarray, cell: np.ndarray, black: np.ndarray, px: float) -> float:
+    """How dark the DIC (:func:`_black`) is between ``piece`` and ``cell`` (bool), against the cell's own mean."""
+    seam = _near(piece, 1.6, px, touching=False) & _near(cell, 1.6, px, touching=False)
     return float(black[seam].mean() / max(black[cell].mean(), 1e-9)) if seam.any() else np.inf
 
 

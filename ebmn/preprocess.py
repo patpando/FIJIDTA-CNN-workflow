@@ -9,7 +9,6 @@ from typing import Any
 
 import cv2
 import numpy as np
-import tifffile
 
 
 def dapi_stack(img: np.ndarray, dapi_channel: int) -> np.ndarray:

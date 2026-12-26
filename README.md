@@ -16,7 +16,10 @@ an unchanged copy, plus a copy that Python can run in Fiji without dialogs, a st
 ([side by side with the macro](docs/MACRO_VS_PYTHON.md)), and a golden test that checks both
 engines' numbers never change.
 
+**Picture guide** (what every button does and how to use it): [docs/APP_GUIDE.md](docs/APP_GUIDE.md).
 **Lab protocol** (step by step, for new users): [docs/PROTOCOL.md](docs/PROTOCOL.md).
+
+[![The app with its parts numbered; the picture guide explains each one](docs/images/guide/01_window.png)](docs/APP_GUIDE.md)
 
 **Contents:** [Install](#install-once) · [Start a session](#start-a-session) ·
 [Analyze an image](#analyze-each-image) · [Train the CNN](#train-the-cnn) ·
@@ -24,7 +27,7 @@ engines' numbers never change.
 [Learn: how it works (animations)](#learn-how-it-works) ·
 [Outputs](#where-outputs-are-saved) · [Tips](#tips) · [Troubleshooting](#troubleshooting) ·
 [Command line](#command-line) · [For developers](#for-developers) ·
-[Lab protocol](docs/PROTOCOL.md) · [Python engine vs macro](docs/MACRO_VS_PYTHON.md)
+[Picture guide](docs/APP_GUIDE.md) · [Lab protocol](docs/PROTOCOL.md) · [Python engine vs macro](docs/MACRO_VS_PYTHON.md)
 
 Every part of the app explains itself: **hover** over a setting or button for a short tip, or
 click its **ⓘ** for a longer explanation, with an animation for pixel size, numerical aperture
@@ -669,6 +672,7 @@ Settings on the command line: `-c tetrahymena_eb_40x` (a preset) or `-c mn/63x/c
 | `ebmn/masks.py`, `ebmn/idmodel.py` | cell model: training images and masks from corrected outlines, U-Net, test |
 | `ebmn/fijidtacc.py`, `ebmn/ijport.py` | FIJIDTAcc's Python engine and the ImageJ routines it needs ([notes](fiji/PYTHON_ENGINE.md), [side by side](docs/MACRO_VS_PYTHON.md)) |
 | `scripts/compare_engines.py` | measures with both engines and compares every EB (values and selection pixels) |
+| `docs/APP_GUIDE.md` | picture guide: every part of the app, numbered (`scripts/make_guide_pictures.py`) |
 | `docs/PROTOCOL.md` | the lab protocol |
 | `ebmn/fiji_bridge.py`, `ebmn/batch.py` | runs FIJIDTAcc (Python or Fiji), one image or hundreds |
 | `ebmn/stack.py` | DAPI-only and lazy reading of TIFF / OME-Zarr stacks, `ebmn to-zarr` |
