@@ -92,12 +92,12 @@ def _now() -> str:
 # ------------------------------------------------------------------------------- choosing images
 def strain_and_date(ws, image_ids) -> pd.DataFrame:
     """Strain (the top group the image is in, else the part of its name after the date) and imaging date
-    (8 digits at the start of the name) of each image. Capital letters don't make another strain: SB210 and
+    (8 digits at the start of the file name, or as corrected in the workspace's ``dates.csv``) of each image. Capital letters don't make another strain: SB210 and
     sb210 are one, in the spelling most images of the workspace's groups use."""
     from .groups import Groups
-    from .mixed import batch_of
+    from .mixed import batch_of, fixed_dates
 
-    groups = Groups(ws.root)
+    groups, dates = Groups(ws.root), fixed_dates(ws.root)
     count: dict[str, int] = {}
     for g, members in groups.members.items():
         count[g.split("/")[0]] = count.get(g.split("/")[0], 0) + len(members)
@@ -108,7 +108,7 @@ def strain_and_date(ws, image_ids) -> pd.DataFrame:
         m = re.match(r"(?:\d{8}_)?([^_]+)_", iid.rsplit("__", 1)[-1])
         name = m.group(1) if m else "(no strain)"
         rows.append({"image_id": iid, "strain": " + ".join(tops) or spelling.get(name.casefold(), name),
-                     "date": batch_of(iid)})
+                     "date": batch_of(iid, fixed=dates)})
     return pd.DataFrame(rows, columns=["image_id", "strain", "date"])
 
 
@@ -136,10 +136,10 @@ def _outlined(ws) -> list[str]:
 
 
 def _repair(have: pd.DataFrame, info: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
-    """Picked images with today's strain names; where a strain's day is in both sets, its test images move to
+    """Picked images with today's strain names and dates; where a strain's day is in both sets, its test images move to
     training (they are too much like the training images to test with)."""
-    now = info.set_index("image_id")["strain"]
-    have = have.assign(strain=[now.get(i, s) for i, s in zip(have["image_id"], have["strain"])])
+    now = info.set_index("image_id")
+    have = have.assign(**{c: [now[c].get(i, v) for i, v in zip(have["image_id"], have[c])] for c in ("strain", "date")})
     train = set(zip(*[have.loc[(have["set"] == "train") & (have["date"] != ""), c] for c in ("strain", "date")]))
     both = (have["set"] == "test") & np.array([k in train for k in zip(have["strain"], have["date"])], dtype=bool)
     have.loc[both, "set"] = "train"
@@ -241,6 +241,7 @@ def mark_done(ws, image_id: str, done: bool = True, by: str = "", name: str = "c
         r = strain_and_date(ws, [image_id]).iloc[0]
         key = "date" if r["date"] else "position"
         t["position"] = t["image_id"].map(_position)
+        t["date"] = strain_and_date(ws, t["image_id"])["date"].to_numpy(str)
         same = t[(t["strain"] == r["strain"]) & (t[key] == (r["date"] or _position(image_id)))]
         which = "test" if (same["set"] == "test").any() else "train"
         t.loc[len(t)] = {**r.to_dict(), "set": which, "done": False, "done_by": "", "done_at": "", "position": ""}

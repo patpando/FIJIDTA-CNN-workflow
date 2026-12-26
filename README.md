@@ -316,7 +316,8 @@ asked for:
   (KO / control) with 95% confidence intervals and Dunnett-adjusted p-values.
 - **Random effects:** *cell* (as suggested), *image and cell*, *imaging date and cell*, or
   *imaging date, image and cell*
-  (date = the 8 digits at the start of the file name). The report also fits the other choices and a
+  (date = the 8 digits at the start of the file name, not of its folder; for a typo in a file name, list the
+  image and the right date in `dates.csv` in the output folder, columns `image,date`). The report also fits the other choices and a
   lognormal model and shows whether the conclusions hold under each.
 - **EBs per cell** (cells with none count too): a negative binomial (or Poisson, by AIC) GLMM with the
   image (and the date, when a date choice is picked) as random effects, Dunnett against the reference.
@@ -562,6 +563,7 @@ never copied into it.
 ebmn_output/
   ebmn_workspace.yaml          data folder, settings, DAPI channel, NA, pixel size for images without one
   groups.yaml                  your groups and subgroups, and which are ticked for comparing
+  dates.csv                    optional, made by you: right imaging date of images whose file name has a typo
   manifest.csv                 every image: status (new / candidates / reviewed / measured / in_training), counts
   images/<subfolder>__<image>/
     marks.csv                  your reviewed marks (ebmn-points v1)
