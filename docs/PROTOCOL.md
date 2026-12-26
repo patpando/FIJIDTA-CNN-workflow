@@ -1,7 +1,7 @@
 # FIJIDTA-CNN workflow: lab protocol
 
 Patrick Pando, Lee lab (WWU). Updated 2026-12-15. This is the repository copy of the lab protocol;
-it is updated together with the app.
+it is updated together with the app. What each button does, with pictures: [APP_GUIDE.md](APP_GUIDE.md).
 
 ## What this is and what you need
 

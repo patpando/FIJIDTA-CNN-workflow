@@ -31,7 +31,9 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
   (`smallImgs/`, `bigImgs/`) still come only from Fiji.
 - `docs/MACRO_VS_PYTHON.md`: each macro step next to its Python code, and the per-EB comparison of both
   engines from `scripts/compare_engines.py` (values and selection pixels). `docs/PROTOCOL.md`: the lab
-  protocol for users; keep it in step with the README when the app changes.
+  protocol for users; keep it in step with the README when the app changes. `docs/APP_GUIDE.md`: picture guide to every
+  button; pictures by `scripts/make_guide_pictures.py` (made-up stacks, numbers drawn on the real widgets). When buttons
+  change, run it again and keep the numbered lists in the same order.
 - `fiji/FIJIMacroCoordResults2Overlay.ijm`: puts CSV points on images as overlays for review.
 - `ebmn/io.py`: the **one CSV format** (`ebmn-points v1`) every stage reads and writes, plus
   readers for older formats (CNN inference CSV, `TestMake.csv`, FIJIDTAcc results table).
