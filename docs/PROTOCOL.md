@@ -182,7 +182,7 @@ off for stacks without such a stain. Numbers per channel: `images/<image>/channe
 
 **Channels:** click **Channels…** to name each channel, pick its colour (DAPI cyan by default,
 colourblind-friendly), choose which channels go in the merge, and optionally subtract an
-autofluorescence channel. This only changes what you see; FIJIDTAcc always measures raw DAPI.
+autofluorescence channel ([how, and when not to](APP_GUIDE.md#subtract-autofluorescence)). This only changes what you see; FIJIDTAcc always measures raw DAPI.
 **Channels side by side** saves a picture of every channel at the current slice.
 
 ![Load other channels: DAPI cyan, channel 3 red, DIC and autofluorescence left out of the merge](images/03_app_channels_merged.png)

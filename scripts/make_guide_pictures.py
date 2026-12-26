@@ -1,6 +1,7 @@
 """Pictures of every part of the app for the picture guide (docs/APP_GUIDE.md), saved in docs/images/guide/.
 
     xvfb-run -a -s "-screen 0 3600x2400x24" python scripts/make_guide_pictures.py [out_dir]
+    ... make_guide_pictures.py --only subtraction [out_dir]   # only the autofluorescence pictures (34-36), seconds
 
 The app runs on made-up stacks, so no lab image ends up in git. The numbers are drawn on the real buttons and boxes
 (``Shots.save``), so they stay in the right place when the app changes: run this again and check the guide's lists.
@@ -30,9 +31,11 @@ CELLS = [(27, 24, 15, 21, 13), (76, 21, -10, 20, 12.5), (22, 62, -20, 19, 12.5),
          (97, 60, 80, 20, 12)]
 
 
-def synthetic_stack(dst: Path, eb_um: float, seed: int) -> Path:
+def synthetic_stack(dst: Path, eb_um: float, seed: int, glow_in_3: float = 0.0, nuclei_in_4: float = 0.0) -> Path:
     """A field of oval cells: 1 DIC, 2 DAPI (MAC, MIC on its edge, EBs), 3 α-pH3S10 (one MIC in mitosis),
-    4 autofluorescence. EBs and the two halves of the mitotic MIC are marked, as in a premarked TIFF."""
+    4 autofluorescence. EBs and the two halves of the mitotic MIC are marked, as in a premarked TIFF.
+    For the subtraction pictures: ``glow_in_3`` of channel 4's light also reaches channel 3 (1.6 times as much for
+    small glowing grains, which have another color than the rest of the cell, as in real images), and ``nuclei_in_4`` of the MACs' DAPI light reaches channel 4, which then isn't pure autofluorescence."""
     rng = np.random.default_rng(seed)
     yy, xx = np.mgrid[:SIZE[0], :SIZE[1]] * PX
     truth, far = np.zeros(SIZE, int), np.full(SIZE, np.inf)
@@ -81,7 +84,16 @@ def synthetic_stack(dst: Path, eb_um: float, seed: int) -> Path:
         dapi = 110 + (90 * glow + ndi.gaussian_filter(mac, blur)) * w + sum(spot(*s, k) for s in spots)
         third = 150 + 110 * glow + sum(spot(*s, k) for s in ph3)
         planes.append([ndi.gaussian_filter(dic, blur), dapi, third, 240 + 330 * glow * (1 + 0.6 * grain)])
-    data = np.asarray(planes) + rng.normal(0, 12, (NZ, 4, *SIZE))
+    data = np.asarray(planes)
+    if glow_in_3:
+        own = np.random.default_rng(seed + 100)  # so the other pictures' stacks stay as they are
+        far_in = np.argwhere(ndi.distance_transform_edt(inside & (mac < 50)) * PX > 1)
+        grains = sum(spot(x * PX, y * PX, 5, own.uniform(0.5, 0.8), own.uniform(250, 600), 5)
+                     for y, x in own.choice(far_in, 60, replace=False))
+        light = data[:, 3] - 240
+        data[:, 2] = 150 + sum(spot(*s, 5) for s in ph3) + glow_in_3 * (light + 1.6 * grains)
+        data[:, 3] = 240 + light + grains + nuclei_in_4 * mac
+    data = data + rng.normal(0, 12, data.shape)
     data = np.clip(data, 0, 4095).astype(np.uint16)
 
     from ebmn import overlay
@@ -190,6 +202,93 @@ def box_of(root, title: str):
     from qtpy.QtWidgets import QGroupBox
 
     return next(b for b in root.findChildren(QGroupBox) if b.title().startswith(title))
+
+
+def before_after(rows: list[dict], dst: Path):
+    """One row per stack: channel 4, channel 3 as recorded, channel 3 minus channel 4. Both versions of channel 3
+    have the same display range, so a darker picture really is less light."""
+    import matplotlib.pyplot as plt
+
+    from ebmn.explain import BG, FG, intensity_bar, scale_bar, tint_cmap
+
+    fig, axes = plt.subplots(len(rows), 3, figsize=(11, 4.2 * len(rows)), facecolor=BG, squeeze=False)
+    fig.subplots_adjust(left=0.01, right=0.99, top=0.92, bottom=0.08, wspace=0.04, hspace=0.42)
+    for line, r in zip(axes, rows):
+        top = float(np.percentile(r["raw"], 99.9))
+        for ax, img, name, color, hi in (
+                (line[0], r["auto"], "Ch 4: autofluorescence", "yellow", float(np.percentile(r["auto"], 99.9))),
+                (line[1], r["raw"], "Ch 3 as recorded", "red", top),
+                (line[2], r["minus"], f"Ch 3 − {r['factor']:.2f} × Ch 4", "red", top)):
+            ax.imshow(img, cmap=tint_cmap(color), vmin=0, vmax=hi)
+            ax.set_title(name, color=FG, fontsize=11)
+            ax.set_xticks([])
+            ax.set_yticks([])
+            scale_bar(ax, 20, PX, fontsize=8)
+            intensity_bar(ax, 0, hi, tint_cmap(color), horizontal=True, fontsize=8)
+        line[0].text(0, 1.17, r["title"], transform=line[0].transAxes, color=FG, fontsize=13, weight="bold")
+    fig.savefig(dst, dpi=160, facecolor=BG)
+    plt.close(fig)
+    small(dst)
+    print("saved", dst)
+
+
+def subtraction_pictures(out: Path):
+    """Autofluorescence subtraction: the Channels window, the layers it gives, and before / after."""
+    import napari
+    from qtpy.QtCore import QPoint, QRect, Qt
+    from qtpy.QtWidgets import QApplication, QComboBox, QDoubleSpinBox
+
+    from ebmn.ui.widget import EBMNWidget
+
+    out.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="ebmn_guide_"))
+    data = work / "EB images"
+    data.mkdir()
+    good = synthetic_stack(data / "20240110_WT_set1_pos_1.tif", 0.85, 1, glow_in_3=0.5)
+    nuclei = synthetic_stack(data / "20240110_WT_set1_pos_2.tif", 0.85, 1, glow_in_3=0.5, nuclei_in_4=0.2)
+    viewer = napari.Viewer(title="ebmn: EB / MN workflow", show=True)
+    app = QApplication.instance()
+    s = Shots(app, out)
+    w = EBMNWidget(viewer)
+    dock = viewer.window.add_dock_widget(w, name="EB / MN workflow", area="right")
+    win = viewer.window._qt_window
+    win.resize(1700, 930)
+    win.resizeDocks([dock], [640], Qt.Horizontal)
+    w.channel.setValue(2)
+    w.open_folder(str(data))
+    names = {1: "DIC", 3: "pH3S10", 4: "autofluorescence"}
+    rows = []
+    for path, title in ((good, "Works: channel 4 shows only autofluorescence"),
+                        (nuclei, "Goes wrong: the MACs also show in channel 4")):
+        w.load(str(path))
+        w.set_channel_names(names, hidden=[1, 2, 4], colors={3: "red", 4: "yellow"}, subtract=4)
+        w.other_channels_btn.setChecked(True)
+        s.settle()
+        z = int(viewer.dims.current_step[0])
+        layer = next(x for x in viewer.layers if x.name.startswith("Ch 3") and "−" in x.name)
+        rows.append(dict(title=title, raw=tifffile.imread(path)[z, 2], auto=tifffile.imread(path)[z, 3],
+                         minus=np.asarray(layer.data[z]), factor=w._subtracted[3]))
+        print(w.status.text())
+        if path == good:
+            dlg = w.edit_channels()
+            s.settle()
+            combos, factor = dlg.findChildren(QComboBox), dlg.findChildren(QDoubleSpinBox)[0]
+            s.save("34_subtract_window.png", dlg, [combos[-3], combos[-1], factor])
+            dlg.reject()
+            qv = viewer.window._qt_viewer
+            view = qv.layers
+
+            def line(start):  # the layer's line in the list, which shows the last layer first
+                i = next(k for k, x in enumerate(reversed(viewer.layers)) if x.name.startswith(start))
+                box = view.visualRect(view.model().index(i, 0))
+                return QRect(view.viewport().mapTo(win, box.topLeft()), box.size())
+
+            s.save("35_subtract_layers.png", win, [line("Ch 3"), line("DAPI −"), line("DAPI (")],
+                   crop=[line("EB marks"), line("Ch 1")])
+    before_after(rows, out / "36_subtract_before_after.png")
+    w._closing = None
+    viewer.close()
+    shutil.rmtree(work, ignore_errors=True)
 
 
 def main(out: Path):
@@ -455,7 +554,12 @@ def main(out: Path):
     w._closing = None
     viewer.close()
     shutil.rmtree(work, ignore_errors=True)
+    subtraction_pictures(out)
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]) if len(sys.argv) > 1 else Path("docs/images/guide"))
+    args = sys.argv[1:]
+    make = main
+    if args[:2] == ["--only", "subtraction"]:
+        make, args = subtraction_pictures, args[2:]
+    make(Path(args[0]) if args else Path("docs/images/guide"))
