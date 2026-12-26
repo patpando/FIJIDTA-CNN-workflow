@@ -113,6 +113,31 @@ def write_premarked(src: str | Path, dst: str | Path, points: pd.DataFrame, chan
     return dst
 
 
+def write_dapi_only(src: str | Path, dst: str | Path, points: pd.DataFrame, channel: int,
+                    pixel_um: float | None = None, z_um: float | None = None) -> Path:
+    """:func:`write_premarked` with nothing but the DAPI channel, as channel 1: all FIJIDTAcc's Python engine
+    reads, and with 4 channels a quarter of the reading, writing and temporary disk space."""
+    from .stack import read_dapi, stack_info
+
+    info = stack_info(src)
+    dapi = read_dapi(src, channel)
+    if dapi.shape != (info.shape[0], *info.shape[2:]):
+        raise ValueError(f"cannot tell the channels of {Path(src).name} apart (shape {dapi.shape})")
+    pts = io.validate_points(points)
+    if pts["slice"].isna().any():
+        pts = io.fill_brightest_slice(pts, dapi)
+    meta = {k: info.imagej[k] for k in ("spacing", "unit") if k in info.imagej}
+    meta["axes"] = "ZCYX"
+    rois = [point_roi(r.x, r.y, int(r.slice), 1, 1, i + 1) for i, r in enumerate(pts.itertuples())]
+    if rois:
+        meta["Overlays"] = rois
+    dst = Path(dst)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    res = calibrate(meta, info.resolution, pixel_um, z_um)
+    tifffile.imwrite(dst, dapi[:, None], imagej=True, resolution=res, metadata=meta)
+    return dst
+
+
 def calibrate(meta: dict, resolution, pixel_um: float | None = None, z_um: float | None = None):
     """Put a user-set pixel size / z step into ImageJ metadata; returns the TIFF resolution to write."""
     if z_um:

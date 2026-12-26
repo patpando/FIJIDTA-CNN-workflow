@@ -17,6 +17,7 @@ FIJIDTAcc's thresholds, areas and quality calls depend on it.
 
 from __future__ import annotations
 
+import functools
 import math
 from dataclasses import dataclass
 
@@ -55,38 +56,32 @@ def _spline_points(x1: float, y1: float, x2: float, y2: float) -> tuple[np.ndarr
         dlen = f32(0.001)
     nodes = (0.0, float(dlen))
     scale = float(dlen) / (n_eval - 1)
-    sx = np.empty(n_eval, dtype=f32)
-    sy = np.empty(n_eval, dtype=f32)
     ba = nodes[1] - nodes[0]
-    for i in range(n_eval):
-        xv = i * scale
-        xa, bxv = xv - nodes[0], nodes[1] - xv
-        sx[i] = f32((xa * float(xpf[1]) + bxv * float(xpf[0])) / ba)
-        sy[i] = f32((xa * float(ypf[1]) + bxv * float(ypf[0])) / ba)
-    # getEquidistantPoints(segmentLength=1)
-    total = 0.0
-    for i in range(n_eval - 1):
-        total += math.sqrt(float(sx[i + 1] - sx[i]) ** 2 + float(sy[i + 1] - sy[i]) ** 2)
+    xv = np.arange(n_eval) * scale
+    xa, bxv = xv - nodes[0], nodes[1] - xv
+    sx = ((xa * float(xpf[1]) + bxv * float(xpf[0])) / ba).astype(f32)
+    sy = ((xa * float(ypf[1]) + bxv * float(ypf[0])) / ba).astype(f32)
+    # getEquidistantPoints(segmentLength=1); cumsum adds one by one, like the Java loop
+    total = float(np.cumsum(np.sqrt(np.diff(sx).astype(float) ** 2 + np.diff(sy).astype(float) ** 2))[-1])
     n_out = jround(total / 1.0) + 1
     step = total / (n_out - 1)
-    ox = np.zeros(n_out, dtype=f32)
-    oy = np.zeros(n_out, dtype=f32)
-    ox[0], oy[0] = sx[0], sy[0]
-    read, written = 0.0, 1
-    xb, yb = float(sx[0]), float(sy[0])
+    x64, y64 = sx.astype(float), sy.astype(float)
+    ddxs, ddys = np.diff(x64), np.diff(y64)
+    dists = np.sqrt(ddxs * ddxs + ddys * ddys)
+    reads = np.cumsum(dists).tolist()
+    xl, yl, ddxs, ddys, dists = x64.tolist(), y64.tolist(), ddxs.tolist(), ddys.tolist(), dists.tolist()
+    out_x, out_y = [xl[0]], [yl[0]]
+    written = 1
     for i in range(1, n_eval):
-        xa_, ya_ = xb, yb
-        xb, yb = float(sx[i]), float(sy[i])
-        ddx, ddy = xb - xa_, yb - ya_
-        dist = math.sqrt(ddx * ddx + ddy * ddy)
-        read += dist
-        over = read - written * step
+        over = reads[i - 1] - written * step
         while (over >= 0.0 or i == n_eval - 1) and written < n_out:
+            dist = dists[i - 1]
             frac = over / dist if dist != 0 else 0.0
-            ox[written] = f32(xb - frac * ddx)
-            oy[written] = f32(yb - frac * ddy)
+            out_x.append(xl[i] - frac * ddxs[i - 1])
+            out_y.append(yl[i] - frac * ddys[i - 1])
             over -= step
             written += 1
+    ox, oy = np.array(out_x, dtype=f32), np.array(out_y, dtype=f32)
     # setSpline -> resetSplineFitBoundingRect: to absolute, new float bounds, relative again
     ax = (ox + f32(bx)).astype(f32)
     ay = (oy + f32(by)).astype(f32)
@@ -119,30 +114,49 @@ def _interp(img: np.ndarray, x: float, y: float) -> float:
     return lower + yf * (upper - lower)
 
 
+def _interp_many(img: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """:func:`_interp` at many points at once: the same double arithmetic, so the same numbers."""
+    h, w = img.shape
+    edge = (x < 0.0) | (x >= w - 1.0) | (y < 0.0) | (y >= h - 1.0)
+    outside = (x < -1.0) | (x >= w) | (y < -1.0) | (y >= h)
+    any_edge = edge.any()
+    if any_edge:
+        x, y = np.where(outside, 0.0, x), np.where(outside, 0.0, y)
+    xb, yb = x.astype(np.intp), y.astype(np.intp)  # towards zero, like Java's cast
+    xf, yf = x - xb, y - yb
+    xr, yr = xb + 1, yb + 1
+    if any_edge:
+        xf, yf = np.maximum(xf, 0.0), np.maximum(yf, 0.0)
+        xr, yr = np.minimum(xr, w - 1), np.minimum(yr, h - 1)
+        xb, yb = np.maximum(xb, 0), np.maximum(yb, 0)
+    ll, lr = img[yb, xb].astype(np.float64), img[yb, xr].astype(np.float64)
+    ur, ul = img[yr, xr].astype(np.float64), img[yr, xb].astype(np.float64)
+    upper = ul + xf * (ur - ul)
+    lower = ll + xf * (lr - ll)
+    v = lower + yf * (upper - lower)
+    return np.where(outside, 0.0, v) if any_edge else v
+
+
 def line_profile(img: np.ndarray, x1: float, y1: float, x2: float, y2: float, width: float) -> np.ndarray:
     """``makeLine(x1, y1, x2, y2, width); getProfile()`` on a 2D image."""
     w = jround(width)  # makeLine(..., width) -> updateWideLine((float)Math.round(width))
     px, py = _spline_points(x1, y1, x2, y2)
     n = len(px)
+    x64, y64 = px.astype(float), py.astype(float)
     if w <= 1:
-        return np.array([_interp(img, float(px[i]), float(py[i])) for i in range(n)])
-    cols = np.zeros((w, n), dtype=f32)
-    xb = float(px[0] - (px[1] - px[0]))
-    yb = float(py[0] - (py[1] - py[0]))
-    for i in range(n):
-        xa_, ya_ = xb, yb
-        xb, yb = float(px[i]), float(py[i])
-        dx = xb - xa_
-        dy = ya_ - yb
-        length = float(f32(math.sqrt(dx * dx + dy * dy)))
-        dx /= length
-        dy /= length
-        x = xb - dy * (w - 1) / 2.0
-        y = yb - dx * (w - 1) / 2.0
-        for j in range(w):
-            cols[j, i] = f32(_interp(img, x, y))
-            x += dy
-            y += dx
+        return _interp_many(img, x64, y64)
+    dx = np.diff(x64, prepend=float(px[0] - (px[1] - px[0])))
+    dy = -np.diff(y64, prepend=float(py[0] - (py[1] - py[0])))
+    length = np.sqrt(dx * dx + dy * dy).astype(f32).astype(float)
+    dx /= length
+    dy /= length
+    xs, ys = np.empty((w, n)), np.empty((w, n))
+    xs[0] = x64 - dy * (w - 1) / 2.0
+    ys[0] = y64 - dx * (w - 1) / 2.0
+    for j in range(1, w):  # across the line one step at a time, so the rounding is ImageJ's
+        xs[j] = xs[j - 1] + dy
+        ys[j] = ys[j - 1] + dx
+    cols = _interp_many(img, xs, ys).astype(f32)
     prof = np.zeros(n)
     for j in range(w):  # ProfilePlot.getColumnAverageProfile: row by row, in double
         prof += cols[j].astype(np.float64)
@@ -153,14 +167,19 @@ def line_profile(img: np.ndarray, x1: float, y1: float, x2: float, y2: float, wi
 def oval_mask(x: float, y: float, width: float, height: float) -> tuple[int, int, np.ndarray]:
     """``makeOval(x, y, w, h)``: (x0, y0, mask). ImageJ truncates x, y and rounds the size up."""
     x0, y0 = jint(x), jint(y)
-    w, h = int(math.ceil(width)), int(math.ceil(height))
+    return x0, y0, _ellipse_mask(int(math.ceil(width)), int(math.ceil(height)))
+
+
+@functools.lru_cache(maxsize=256)
+def _ellipse_mask(w: int, h: int) -> np.ndarray:
     a, b = w / 2.0, h / 2.0
     a2, b2 = a * a, b * b
     a -= 0.5
     b -= 0.5
     yy, xx = np.mgrid[0:h, 0:w].astype(float)
     m = ((xx - a) ** 2 / a2 + (yy - b) ** 2 / b2) <= 1.0
-    return x0, y0, m
+    m.flags.writeable = False  # shared by every circle of this size
+    return m
 
 
 # ------------------------------------------------------------------------ threshold -> selection
@@ -227,23 +246,19 @@ def trace_outlines(sel: np.ndarray) -> list[list[tuple[int, int]]]:
     counter-clockwise, holes clockwise), in the order ImageJ closes them."""
     h, w = sel.shape
     polygons = []
-    prev = [False] * (w + 2)
-    this = [False] * (w + 2)
+    pad = np.zeros((h + 2, w + 2), bool)
+    pad[1:-1, 1:-1] = sel
+    # an outline only changes at a pixel that differs from the one above it or from the one to its left
+    busy = pad[1:, 1:] != pad[:-1, 1:]
+    busy |= pad[1:, 1:] != pad[1:, :-1]
+    this = pad[0].tolist()
     outline: list[_Outline | None] = [None] * (w + 1)
 
-    def selected(xx, yy):
-        return bool(sel[yy, xx])
-
     for y in range(h + 1):
-        prev, this = this, prev
+        prev, this = this, pad[y + 1].tolist()
         x_after = -1
         o_after = None
-        this[1] = selected(0, y) if y < h else False
-        for x in range(w + 1):
-            if y < h and x < w - 1:
-                this[x + 2] = selected(x + 1, y)
-            elif x < w - 1:
-                this[x + 2] = False
+        for x in np.flatnonzero(busy[y]).tolist():
             if this[x + 1]:
                 if not prev[x + 1]:
                     if outline[x] is None:
@@ -364,9 +379,11 @@ def polygon_mask(poly, shape) -> np.ndarray:
     x0, x1 = max(int(xa.min()), 0), min(int(xa.max()), w)
     if x1 <= x0:
         return m
-    cx = np.arange(x0, x1) + 0.5
-    hits = cross[:, :, None] & (cx[None, None, :] < xc[:, :, None])
-    m[y0:y1, x0:x1] = (hits.sum(axis=1) % 2).astype(bool)
+    row, edge = np.nonzero(cross)  # each crossing flips the pixels of its row whose centre is left of it
+    left_of = np.searchsorted(np.arange(x0, x1) + 0.5, xc[row, edge], side="left")
+    n = x1 - x0 + 1
+    flips = np.bincount(row * n + left_of, minlength=(y1 - y0) * n).reshape(-1, n)
+    m[y0:y1, x0:x1] = (np.cumsum(flips[:, ::-1], axis=1)[:, ::-1][:, 1:] % 2).astype(bool)
     return m
 
 
@@ -374,7 +391,7 @@ def traced_perimeter(poly) -> tuple[int, int, int]:
     """``PolygonRoi.getTracedPerimeter``: (sum |dx|, sum |dy|, number of corners counted)."""
     n = len(poly)
     if n < 4:
-        return 0.0
+        return 0, 0, 0
     xp = [p[0] for p in poly]
     yp = [p[1] for p in poly]
     sumdx = sumdy = ncorners = 0
@@ -493,68 +510,43 @@ MAXIMUM, LISTED, PROCESSED, MAX_AREA, EQUAL, MAX_POINT, ELIMINATED = 1, 2, 4, 8,
 def float_edm(fg: np.ndarray) -> np.ndarray:
     """``EDM.makeFloatEDM(ip, 0, false)``: distance of each foreground pixel to the background."""
     h, w = fg.shape
-    big = np.finfo(np.float32).max
-    f = np.where(fg, big, 0).astype(f32).ravel()
-    b = fg.ravel()
-    NO = -1
+    far = float(2 ** 31)  # (float) Integer.MAX_VALUE: no background met yet
+    rows = fg.tolist()
+    f = [[far] * w for _ in range(h)]
 
-    def min_dist2(points, p_prev, p_diag, x, y, dist_sqr):
-        p0 = points[x]
-        nearest = p0
-        if p0 != NO:
-            x0, y0 = p0
-            d = (x - x0) ** 2 + (y - y0) ** 2
-            if d < dist_sqr:
-                dist_sqr = d
-        if p_diag != p0 and p_diag != NO:
-            x1, y1 = p_diag
-            d = (x - x1) ** 2 + (y - y1) ** 2
-            if d < dist_sqr:
-                nearest, dist_sqr = p_diag, d
-        if p_prev != p_diag and p_prev != NO:
-            x1, y1 = p_prev
-            d = (x - x1) ** 2 + (y - y1) ** 2
-            if d < dist_sqr:
-                nearest, dist_sqr = p_prev, d
-        points[x] = nearest
-        return f32(dist_sqr)
-
-    INT_MAX = 2 ** 31 - 1
-
-    def edm_line(bufs, y):
-        points = bufs[0]
-        p_prev = p_diag = NO
-        off = y * w
-        for x in range(w):
+    def edm_line(points, y, order):
+        """One line in one direction. ``points``: the nearest background pixel found so far, per column."""
+        b, out = rows[y], f[y]
+        p_prev = p_diag = None
+        for x in order:
             p_next = points[x]
-            if not b[off + x]:
-                points[x] = (x, y)
+            if not b[x]:
+                p_prev = points[x] = (x, y)
+                out[x] = 0.0
             else:
-                d2 = min_dist2(points, p_prev, p_diag, x, y, INT_MAX)
-                if f[off + x] > d2:
-                    f[off + x] = d2
-            p_prev = points[x]
-            p_diag = p_next
-        points = bufs[1]
-        p_prev = p_diag = NO
-        for x in range(w - 1, -1, -1):
-            p_next = points[x]
-            if not b[off + x]:
-                points[x] = (x, y)
-            else:
-                d2 = min_dist2(points, p_prev, p_diag, x, y, INT_MAX)
-                if f[off + x] > d2:
-                    f[off + x] = d2
-            p_prev = points[x]
+                nearest, best = p_next, far
+                if p_next is not None:
+                    best = (x - p_next[0]) ** 2 + (y - p_next[1]) ** 2
+                if p_diag is not None and p_diag != p_next:
+                    d = (x - p_diag[0]) ** 2 + (y - p_diag[1]) ** 2
+                    if d < best:
+                        nearest, best = p_diag, d
+                if p_prev is not None and p_prev != p_diag:
+                    d = (x - p_prev[0]) ** 2 + (y - p_prev[1]) ** 2
+                    if d < best:
+                        nearest, best = p_prev, d
+                p_prev = points[x] = nearest
+                if best < out[x]:
+                    out[x] = best
             p_diag = p_next
 
-    bufs = [[NO] * w, [NO] * w]
-    for y in range(h):
-        edm_line(bufs, y)
-    bufs = [[NO] * w, [NO] * w]
-    for y in range(h - 1, -1, -1):
-        edm_line(bufs, y)
-    return np.sqrt(f).astype(f32).reshape(h, w)
+    right, left = range(w), range(w - 1, -1, -1)
+    for lines in (range(h), range(h - 1, -1, -1)):
+        to_right, to_left = [None] * w, [None] * w
+        for y in lines:
+            edm_line(to_right, y, right)
+            edm_line(to_left, y, left)
+    return np.sqrt(np.array(f, dtype=f32)).astype(f32).reshape(h, w)
 
 
 class _MaxFinder:
@@ -599,7 +591,7 @@ class _MaxFinder:
     def true_h(self, x, y):
         return self.th[x + y * self.w]
 
-    def _true_h_slow(self, x, y):
+    def _true_h_slow(self, x, y):  # one pixel as the Java code does it; the tests check _true_heights with it
         px, w = self.px, self.w
         off = x + y * w
         v = px[off]
@@ -634,49 +626,36 @@ class _MaxFinder:
         out = self._make8bit(types, gmax)
         self._cleanup(out, types, max_points)
         self._watershed(out)
-        return np.array([v == 255 for v in out], bool).reshape(h, w)
+        return np.frombuffer(out, np.uint8).reshape(h, w) == 255
 
     def _sorted_max(self, types, gmin, gmax):
-        w, h, px = self.w, self.h, self.px
-        pts = []
-        for y in range(h):
-            for x in range(w):
-                i = x + y * w
-                v = px[i]
-                vt = self.true_h(x, y)
-                if v == gmin:
-                    continue
-                is_max = True
-                inner = 0 < y < h - 1 and 0 < x < w - 1
-                for d in range(8):
-                    if inner or self.within(x, y, d):
-                        x2, y2 = x + _DX[d], y + _DY[d]
-                        vn = px[x2 + y2 * w]
-                        if vn > v and self.true_h(x2, y2) > vt:
-                            is_max = False
-                            break
-                if is_max:
-                    types[i] = MAXIMUM
+        """Offsets of the local maxima, lowest first; marks them in ``types``."""
+        v = self.px.reshape(self.h, self.w)
+        th = self.th.reshape(self.h, self.w)
+        is_max = v != gmin
+        padded_v = np.pad(v, 1, constant_values=-np.inf)  # outside the image: never higher
+        padded_th = np.pad(th, 1, constant_values=-np.inf)
+        for dx, dy in zip(_DX, _DY):
+            there = (slice(1 + dy, 1 + dy + self.h), slice(1 + dx, 1 + dx + self.w))
+            is_max &= ~((padded_v[there] > v) & (padded_th[there] > th))
+        at = np.flatnonzero(is_max)
         vfac = f32(2e9 / float(gmax - gmin))
-        for y in range(h):
-            for x in range(w):
-                p = x + y * w
-                if types[p] == MAXIMUM:
-                    fv = self.true_h(x, y)
-                    iv = int(f32(f32(fv - gmin) * vfac))
-                    pts.append((iv << 32) | p)
-        pts.sort()
-        return pts
+        height = ((self.th[at] - gmin).astype(f32) * vfac).astype(f32).astype(np.int64)
+        for p in at.tolist():
+            types[p] = MAXIMUM
+        return at[np.argsort(height, kind="stable")].tolist()
 
     def _analyze(self, types, max_points, gmin, tol, sort_err):
-        w, h, px = self.w, self.h, self.px
+        w, h = self.w, self.h
+        # Python floats: much faster to compare than numpy's, and every float32 is exact in them
+        px, th = self.px.tolist(), self.th.tolist()
         plist = [0] * (w * h)
         for imax in range(len(max_points) - 1, -1, -1):
-            offset0 = max_points[imax] & 0xFFFFFFFF
+            offset0 = max_points[imax]
             if types[offset0] & PROCESSED:
                 continue
             x0, y0 = offset0 % w, offset0 // w
-            v0 = self.true_h(x0, y0)
+            v0 = th[offset0]
             while True:
                 plist[0] = offset0
                 types[offset0] |= (EQUAL | LISTED)
@@ -684,6 +663,7 @@ class _MaxFinder:
                 sorting_error = False
                 max_possible = True
                 x_eq, y_eq, n_eq = float(x0), float(y0), 1
+                highest, lowest = float(f32(v0) + sort_err), float(f32(v0) - tol)
                 while True:
                     offset = plist[list_i]
                     x, y = offset % w, offset // w
@@ -697,14 +677,15 @@ class _MaxFinder:
                                 max_possible = False
                                 break
                             x2, y2 = x + _DX[d], y + _DY[d]
-                            v2 = self.true_h(x2, y2)
-                            if v2 > f32(v0 + sort_err):
+                            v2 = th[offset2]
+                            if v2 > highest:
                                 max_possible = False
                                 break
-                            elif v2 >= f32(v0 - tol):
+                            elif v2 >= lowest:
                                 if v2 > v0:
                                     sorting_error = True
                                     offset0, v0, x0, y0 = offset2, v2, x2, y2
+                                    highest, lowest = float(f32(v0) + sort_err), float(f32(v0) - tol)
                                 plist[list_len] = offset2
                                 list_len += 1
                                 types[offset2] |= LISTED
@@ -749,23 +730,17 @@ class _MaxFinder:
         factor = 253 / (gmax - min_value) if gmax != min_value else float("inf")
         if factor > 1:
             factor = 1
-        out = bytearray(self.w * self.h)
-        for i in range(self.w * self.h):
-            raw = float(self.px[i])
-            if raw < threshold:
-                out[i] = 0
-            elif types[i] & MAX_AREA:
-                out[i] = 255
-            else:
-                v = 1 + jround((raw - offset) * factor)
-                out[i] = 1 if v < 1 else (v if v <= 254 else 254)
-        return out
+        raw = self.px.astype(float)
+        out = np.clip(1 + np.floor((raw - offset) * factor + 0.5), 1, 254).astype(np.uint8)
+        out[(np.frombuffer(types, np.uint8) & MAX_AREA) > 0] = 255
+        out[raw < threshold] = 0
+        return bytearray(out)
 
     def _cleanup(self, pixels, types, max_points):
         w, h = self.w, self.h
         plist = [0] * (w * h)
         for imax in range(len(max_points) - 1, -1, -1):
-            offset0 = max_points[imax] & 0xFFFFFFFF
+            offset0 = max_points[imax]
             if types[offset0] & (MAX_AREA | ELIMINATED):
                 continue
             level = pixels[offset0]
@@ -804,6 +779,7 @@ class _MaxFinder:
                 types[plist[k]] |= ELIMINATED
 
     @staticmethod
+    @functools.cache
     def _fate_table():
         table = [0] * 256
         for item in range(256):
@@ -822,10 +798,8 @@ class _MaxFinder:
 
     def _watershed(self, pixels):
         w, h = self.w, self.h
-        hist = [0] * 256
-        for v in pixels:
-            hist[v] += 1
-        coords = [0] * (w * h - hist[0] - hist[255])
+        values = np.frombuffer(bytes(pixels), np.uint8)
+        hist = np.bincount(values, minlength=256).tolist()
         highest, offset = 0, 0
         level_start = [0] * 256
         for v in range(1, 255):
@@ -833,13 +807,9 @@ class _MaxFinder:
             offset += hist[v]
             if hist[v] > 0:
                 highest = v
-        level_off = [0] * (highest + 1)
-        for y in range(h):
-            for x in range(w):
-                v = pixels[x + y * w]
-                if 0 < v < 255:
-                    coords[level_start[v] + level_off[v]] = (x, y)
-                    level_off[v] += 1
+        between = np.flatnonzero((values > 0) & (values < 255))
+        between = between[np.argsort(values[between], kind="stable")]  # by level, each level row by row
+        coords = list(zip((between % w).tolist(), (between // w).tolist()))
         table = self._fate_table()
         seq = (7, 3, 1, 5, 0, 4, 2, 6)
         for level in range(highest, 0, -1):
@@ -883,40 +853,39 @@ class _MaxFinder:
                                 coords.append((x, y))
                             new_end += 1
                     hist[nxt] = new_end - level_start[nxt]
-        for i in range(w * h):
-            if pixels[i] < 255:
-                pixels[i] = 0
 
     def _process_level(self, pass_, pixels, table, start, n_points, coords):
-        w, h = self.w, self.h
-        xmax, ymax = w - 1, h - 1
+        w = self.w
+        xmax, ymax = w - 1, self.h - 1
         changed = []
-        unchanged = 0
+        unchanged = start
         mask = 1 << pass_
-        for i in range(n_points):
-            x, y = coords[start + i]
+        for x, y in coords[start:start + n_points]:
             o = x + y * w
+            up, down, left, right = y > 0, y < ymax, x > 0, x < xmax
             idx = 0
-            if y > 0 and pixels[o - w] == 255:
-                idx ^= 1
-            if x < xmax and y > 0 and pixels[o - w + 1] == 255:
-                idx ^= 2
-            if x < xmax and pixels[o + 1] == 255:
-                idx ^= 4
-            if x < xmax and y < ymax and pixels[o + w + 1] == 255:
-                idx ^= 8
-            if y < ymax and pixels[o + w] == 255:
-                idx ^= 16
-            if x > 0 and y < ymax and pixels[o + w - 1] == 255:
-                idx ^= 32
-            if x > 0 and pixels[o - 1] == 255:
-                idx ^= 64
-            if x > 0 and y > 0 and pixels[o - w - 1] == 255:
-                idx ^= 128
-            if (table[idx] & mask) == mask:
+            if up:
+                if pixels[o - w] == 255:
+                    idx = 1
+                if right and pixels[o - w + 1] == 255:
+                    idx |= 2
+                if left and pixels[o - w - 1] == 255:
+                    idx |= 128
+            if right and pixels[o + 1] == 255:
+                idx |= 4
+            if left and pixels[o - 1] == 255:
+                idx |= 64
+            if down:
+                if right and pixels[o + w + 1] == 255:
+                    idx |= 8
+                if pixels[o + w] == 255:
+                    idx |= 16
+                if left and pixels[o + w - 1] == 255:
+                    idx |= 32
+            if table[idx] & mask:
                 changed.append(o)
             else:
-                coords[start + unchanged] = (x, y)
+                coords[unchanged] = (x, y)
                 unchanged += 1
         for o in changed:
             pixels[o] = 255

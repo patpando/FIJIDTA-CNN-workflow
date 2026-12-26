@@ -51,7 +51,7 @@ def reviewed_inputs(ws) -> tuple[pd.DataFrame, pd.DataFrame]:
         if "Mean" in res:
             m = pd.to_numeric(res["Reviewed Mean"], errors="coerce")
             res["Mean"] = m.where(m.notna(), pd.to_numeric(res["Mean"], errors="coerce"))
-    cells = rv.reviewed_cells()
+    cells = rv.reviewed_cells(res)
     if len(cells):
         cells = cells.copy()
         cells["flag"] = np.where(cells["counted"].astype(bool), "",

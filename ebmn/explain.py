@@ -743,12 +743,6 @@ def slice_table(dapi, v: EBView, cfg: dict | None = None) -> list[dict]:
     return out
 
 
-def _chosen_marker(fig, ax, text, color):
-    bb = ax.get_position()
-    fig.add_artist(matplotlib.lines.Line2D([bb.x0, bb.x1], [bb.y0 - 0.012, bb.y0 - 0.012], color=color, lw=2))
-    fig.text((bb.x0 + bb.x1) / 2, bb.y0 - 0.045, text, ha="center", va="top", fontsize=6.5, color=color)
-
-
 def first_circle_frames(dapi, v: EBView, cfg: dict | None = None, head: str = "EB") -> list:
     """Derivative threshold analysis, first pass (FIJIDTAcc's ``firstCircle`` / ``makeDerivativeCircle``):
     on your marked slice, 8 lines from your mark; where each line's intensity drops fastest gives a
@@ -769,7 +763,6 @@ def first_circle_frames(dapi, v: EBView, cfg: dict | None = None, head: str = "E
     r_tab = row.get("1st Radius um")
     r_um = float(r_tab) if r_tab is not None and pd.notna(r_tab) else max(r_calc, s["min_circle_radius_um"])
     n = box.shape[0]
-    c = n / 2
     vmax = float(max(np.percentile(box, 99.9), 1))
     frames = []
     with plt.rc_context(_STYLE):

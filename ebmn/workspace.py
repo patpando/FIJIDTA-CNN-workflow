@@ -44,7 +44,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -474,16 +473,16 @@ class Workspace:
         for variant in VARIANTS:
             for f in sorted((self.root / "images").glob(f"*/{self._results_name(variant)}")):
                 t = pd.read_csv(f)
-                t.insert(0, "image_id", f.parent.name)
-                t.insert(1, "data", variant)
-                frames.append(t)
+                who = pd.DataFrame({"image_id": f.parent.name, "data": variant}, index=t.index)
+                frames.append(pd.concat([who, t], axis=1))
         self.results_dir.mkdir(parents=True, exist_ok=True)
         if not frames:
             return pd.DataFrame()
         allr = pd.concat(frames, ignore_index=True)
         allr.to_csv(self.results_dir / "all_results.csv", index=False)
         rows = []
-        for (iid, variant), t in allr.groupby(["image_id", "data"], sort=True):
+        used = [c for c in ("image_id", "data", "Quality", "MIC check", "Area", "Mean") if c in allr]  # of ~150 columns
+        for (iid, variant), t in allr[used].groupby(["image_id", "data"], sort=True):
             q = t["Quality"].astype(str) if "Quality" in t else pd.Series([""] * len(t))
             g = t[q == "G"]
             rows.append({

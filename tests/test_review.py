@@ -214,6 +214,21 @@ def test_saved_cells_have_nuclei_and_over_mac(tmp_path):
     r.set_eb(ws.image_id(img), 1, "quality", "B")
     rc = r.reviewed_cells()
     assert rc.loc[0, "ebs_good"] == 2 and rc.loc[0, "ebs_good_reviewed"] == 1
+    pd.testing.assert_frame_equal(rc, r.reviewed_cells(r.reviewed_results()))  # known results, same cells
+
+
+def test_images_with_and_without_the_mic_check_together(tmp_path):
+    """An image measured without the MIC check has no "FIJIDTAcc Quality": its own call stands, nothing counts as changed."""
+    ws, paths = _workspace(tmp_path, 2)
+    a, b = (ws.image_id(p) for p in paths)
+    t = ws.load_results(paths[0])
+    ws.save_results(paths[0], t.assign(**{"FIJIDTAcc Quality": t["Quality"], "MIC check": "ok"}))
+    r = review.Review(ws)
+    r.set_eb(b, 1, "mic", "not MIC")
+    res = r.reviewed_results()
+    assert (res["Reviewed Quality"] == res["Quality"]).all()
+    per_image, _ = r.counts(res, pd.DataFrame())
+    assert per_image["ebs_call_changed"].tolist() == [0, 0]
 
 
 def test_cli_review(tmp_path, capsys):

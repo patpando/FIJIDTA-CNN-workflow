@@ -245,7 +245,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Answer key: {review.Review(ws).export_labels(a.out, a.group_level)}")
         elif a.action == "tables":
             r = review.Review(ws)
-            res, cel = r.reviewed_results(), r.reviewed_cells()
+            res = r.reviewed_results()
+            cel = r.reviewed_cells(res)
             _, groups = r.counts(res, cel)
             print(f"{len(res)} EBs, {len(cel)} cells in {ws.root / 'results'} (+ review_counts_images.csv, review_counts_groups.csv)")
             if len(groups):
@@ -368,7 +369,7 @@ def main(argv: list[str] | None = None) -> int:
     elif a.cmd == "deconvolve":
         from pathlib import Path
 
-        from .psf import IMMERSION, PSFSettings, deconvolve_dapi, write_stack_with_dapi
+        from .psf import PSFSettings, deconvolve_dapi, write_stack_with_dapi
         from .stack import list_images, read_marks
 
         cfg = load_config(a.config)
