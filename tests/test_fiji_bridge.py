@@ -3,6 +3,8 @@ import hashlib
 import re
 from collections import Counter
 
+import pytest
+
 from ebmn.config import load_config
 from ebmn.fiji_bridge import MACRO, ORIGINAL_MACRO, build_args
 
@@ -118,3 +120,12 @@ def test_fiji_path_with_pasted_quotes_is_cleaned():
     assert clean_exe('"C:\\Fiji.app\\fiji-windows-x64.exe"') == "C:\\Fiji.app\\fiji-windows-x64.exe"
     assert clean_exe("  '/opt/Fiji.app/ImageJ-linux64' \n") == "/opt/Fiji.app/ImageJ-linux64"
     assert clean_exe(None) == ""
+
+
+def test_fiji_only_checks_saturation_in_the_box(tmp_path):
+    """The macro looks in the whole EB box; the other choice needs the Python engine."""
+    cfg = load_config("tetrahymena_eb_40x")
+    plain = build_args(cfg, tmp_path, tmp_path)
+    assert build_args({**cfg, "fijidtacc": {**cfg["fijidtacc"], "saturation_check": "box"}}, tmp_path, tmp_path) == plain
+    with pytest.raises(ValueError, match="saturation_check"):
+        build_args({**cfg, "fijidtacc": {**cfg["fijidtacc"], "saturation_check": "selection"}}, tmp_path, tmp_path)

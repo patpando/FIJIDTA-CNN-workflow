@@ -32,21 +32,21 @@ differing pixels).
 
 | Step (thesis method) | Macro function | Python |
 | --- | --- | --- |
-| EB box around a point | [`makeSquare`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L381) | [`Engine.box`](../ebmn/fijidtacc.py#L154) |
-| Circle of a radius in µm | [`makeSmallCirc`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L392) | [`Engine.circle_points`](../ebmn/fijidtacc.py#L164), [`ijport.oval_mask`](../ebmn/ijport.py#L153) |
-| Line profile (8 lines, PI / 4 rad apart) | `makeLine` + `getProfile` ([L474](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L474)) | [`_line_ends`](../ebmn/fijidtacc.py#L65), [`ijport.line_profile`](../ebmn/ijport.py#L122) |
-| Steepest drop on a line | [`derivative`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L694), [`dropOff`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L719) | [`_steepest_drop`](../ebmn/fijidtacc.py#L75) |
-| DTA threshold (mean of the 8 drops) | [`DerivativeThresh`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L455) | [`dta`](../ebmn/fijidtacc.py#L92) + [`Engine.get_area`](../ebmn/fijidtacc.py#L224) |
-| First circle (pass 1, from the mark) | [`makeDerivativeCircle`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L746), [`firstCircle`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L798) | [`Engine.first_circle`](../ebmn/fijidtacc.py#L170) |
-| Highest intensity pixel (HIP) per slice | [`findHIP`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L676) | [`Engine.hip`](../ebmn/fijidtacc.py#L180) |
-| Threshold, Create Selection, piece at the centre (pass 2) | [`getArea`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L503) | [`Engine.get_area`](../ebmn/fijidtacc.py#L224), [`ijport.create_selection`](../ebmn/ijport.py#L438) |
+| EB box around a point | [`makeSquare`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L381) | [`Engine.box`](../ebmn/fijidtacc.py#L192) |
+| Circle of a radius in µm | [`makeSmallCirc`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L392) | [`Engine.in_circle`](../ebmn/fijidtacc.py#L205), [`ijport.oval_mask`](../ebmn/ijport.py#L153) |
+| Line profile (8 lines, PI / 4 rad apart) | `makeLine` + `getProfile` ([L474](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L474)) | [`_line_ends`](../ebmn/fijidtacc.py#L74), [`ijport.line_profile`](../ebmn/ijport.py#L122) |
+| Steepest drop on a line | [`derivative`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L694), [`dropOff`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L719) | [`_steepest_drop`](../ebmn/fijidtacc.py#L84) |
+| DTA threshold (mean of the 8 drops) | [`DerivativeThresh`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L455) | [`dta`](../ebmn/fijidtacc.py#L102) + [`Engine.get_area`](../ebmn/fijidtacc.py#L265) |
+| First circle (pass 1, from the mark) | [`makeDerivativeCircle`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L746), [`firstCircle`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L798) | [`Engine.first_circle`](../ebmn/fijidtacc.py#L213) |
+| Highest intensity pixel (HIP) per slice | [`findHIP`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L676) | [`Engine.hip`](../ebmn/fijidtacc.py#L223) |
+| Threshold, Create Selection, piece at the centre (pass 2) | [`getArea`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L503) | [`Engine.get_area`](../ebmn/fijidtacc.py#L265), [`ijport.create_selection`](../ebmn/ijport.py#L438) |
 | Area, mean, centroid, centre of mass, circularity | `List.setMeasurements` / `getValue` | [`ijport.measure`](../ebmn/ijport.py#L458), [`ijport.perimeter_um`](../ebmn/ijport.py#L404) |
-| Quality checks (corner, centroid, COM) | [`qualityCheck`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L629) | [`Engine.quality_check`](../ebmn/fijidtacc.py#L208), [`Engine.quality`](../ebmn/fijidtacc.py#L326) |
-| Watershed (circularity below 0.5 + 0.25 bias) | [`watershed`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L1513) | [`Engine.watershed`](../ebmn/fijidtacc.py#L269), [`ijport.watershed`](../ebmn/ijport.py#L926) |
-| Slices within 9 µm, pick the brightest good one | [`checkSlices`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L823) | [`Engine.measure_eb`](../ebmn/fijidtacc.py#L333) |
-| Duplicates, saturated (S) | [`checkDuplicates`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L1634) | [`measure_image`](../ebmn/fijidtacc.py#L521) |
-| Results table with the double header | [`createTableWLabels`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L1715) | [`Table`](../ebmn/fijidtacc.py#L553) |
-| Log summary (G / total, mean area) | [`printGoodQuality`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L1153) | [`summary`](../ebmn/fijidtacc.py#L648) |
+| Quality checks (corner, centroid, COM) | [`qualityCheck`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L629) | [`Engine.quality_check`](../ebmn/fijidtacc.py#L251), [`Engine.quality`](../ebmn/fijidtacc.py#L373) |
+| Watershed (circularity below 0.5 + 0.25 bias) | [`watershed`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L1513) | [`Engine.watershed`](../ebmn/fijidtacc.py#L316), [`ijport.watershed`](../ebmn/ijport.py#L926) |
+| Slices within 9 µm, pick the brightest good one | [`checkSlices`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L823) | [`Engine.measure_eb`](../ebmn/fijidtacc.py#L380) |
+| Duplicates, saturated (S) | [`checkDuplicates`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L1634) | [`measure_image`](../ebmn/fijidtacc.py#L577) |
+| Results table with the double header | [`createTableWLabels`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L1715) | [`Table`](../ebmn/fijidtacc.py#L611) |
+| Log summary (G / total, mean area) | [`printGoodQuality`](../fiji/20250511_FIJIDTAccV1A_headless.ijm#L1153) | [`summary`](../ebmn/fijidtacc.py#L706) |
 
 Line numbers are those of the version that added the Python engine; later edits can move them.
 

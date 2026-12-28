@@ -66,8 +66,11 @@ What you are looking at, and with what. The app remembers these for each output 
 5. **DAPI channel:** which channel is DAPI (2 for Lee lab stacks). If the image looks wrong or black, check this first.
 6. **CNN weights:** the model file (`.pth`) that suggests EBs. Not needed if you mark by hand.
 7. **Measure with:** *Python* is fast and gives the same table as *Fiji*.
-8. **Fiji launcher:** only needed if you measure with Fiji.
-9. **Training set:** the file that collects your examples for [training the CNN](#train-the-cnn).
+8. **Saturated pixels in:** *EB box* (the default, as FIJIDTAcc does) makes an EB saturated (S) when any pixel in its box
+   is at the camera's maximum. *EB's selection only* ignores bright pixels beside the EB, for example in the MAC. It counts
+   from the next time you measure; use the same choice for all images you compare.
+9. **Fiji launcher:** only needed if you measure with Fiji.
+10. **Training set:** the file that collects your examples for [training the CNN](#train-the-cnn).
 
 ## Image info
 

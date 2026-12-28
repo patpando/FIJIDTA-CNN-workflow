@@ -851,6 +851,51 @@ def test_measuring_runs_the_mic_check(widget, tmp_path, qtbot):
     assert (widget.ws.image_dir(src) / "channel_check.csv").exists()
 
 
+def test_saturated_pixels_in_the_eb_box_or_the_selection(widget, tmp_path, qtbot):
+    """The Settings choice: the EB box unless changed, remembered with the output folder, used by the next
+    measurement (one image or a batch); Fiji can only look in the box."""
+    z, y, x = np.mgrid[0:9, 0:80, 0:80]
+    dapi = np.round(100 + 2500 * np.exp(-((x - 40) ** 2 + (y - 40) ** 2) / 12.5 - (z - 4) ** 2 / 2.0)).astype(np.uint16)
+    dapi[4, 50, 62] = 4095  # beside the EB, in its box
+    src = tmp_path / "sat.tif"
+    tifffile.imwrite(src, np.stack([np.zeros_like(dapi), dapi], axis=1), imagej=True, resolution=(1 / 0.1453, 1 / 0.1453),
+                     metadata={"axes": "ZCYX", "spacing": 1.0, "unit": "micron"})
+    widget.channel.setValue(2)
+    widget.load(str(src))
+    widget.show_while_measuring.setChecked(False)
+    widget.viewer.layers[MARKS].data = np.array([[4.0, 40.0, 40.0]])
+
+    def quality(measure):
+        measure()
+        qtbot.waitUntil(lambda: widget._job is None, timeout=120000)
+        t = widget.ws.load_results(src)
+        return t["Quality"][0], "Saturation check" in t
+
+    assert widget.saturation.currentData() == "box"
+    assert quality(widget.measure) == ("S", False)
+    widget.saturation.setCurrentIndex(widget.saturation.findData("selection"))
+    assert "Measure again" in widget.status.text()  # results on screen were made with the other choice
+    assert quality(widget.measure) == ("G", True)
+    widget.batch_scope.setCurrentIndex(widget.batch_scope.findData("shown"))
+    widget.images = [src]
+    widget._refresh_list()
+    widget.saturation.setCurrentIndex(widget.saturation.findData("box"))
+    assert quality(widget.batch_measure) == ("S", False)
+    widget.saturation.setCurrentIndex(widget.saturation.findData("selection"))
+    assert quality(widget.batch_measure) == ("G", True)
+
+    root = widget.ws.root
+    widget.saturation.setCurrentIndex(widget.saturation.findData("box"))
+    widget.ws.save_settings(saturation_check="selection")
+    widget.set_workspace(str(root))
+    assert widget.saturation.currentData() == "selection"
+
+    widget.engine.setCurrentIndex(widget.engine.findData("fiji"))
+    widget.fiji.setText("fiji")
+    widget.measure()
+    assert widget._job is None and "EB box" in widget.status.text() and "Python" in widget.status.text()
+
+
 def test_measure_all_marked_uses_premarked_tiffs(widget, marked_stack, tmp_path, monkeypatch):
     import ebmn.batch as batch
 

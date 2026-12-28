@@ -120,6 +120,9 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
 - `ebmn/tune.py`: `ebmn tune`, random search + grouped k-fold CV on 80% of images, locked 20% test set
   (`split.csv`, looks counted in `test_log.csv`). Ground truth is the user's Good/Bad calls (FIJIDTAcc) or
   marks (CNN), never FIJIDTAcc's own output (circular). `docs/TUNING.md`.
+- `fijidtacc: saturation_check` (`box` = the macro's rule and default; `selection` = only saturated pixels in the EB's
+  selection, holes included): app *Saturated pixels in*, `ebmn measure --saturation`; Python engine only. Only the G/B/S call
+  can change; the table then gets a `Saturation check` column. Thesis and paper stay on `box`.
 - `ebmn/autothreshold.py`: ImageJ 1.54f AutoThresholder methods (for `threshold_method`, the macro's
   commented-out `threshSweep`), checked against ij.jar. `watershed_bias`, `gaussian_sigma`, `threshold_method`
   are macro constants: Python engine only, defaults = macro, so golden is unchanged.

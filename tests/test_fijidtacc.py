@@ -187,3 +187,69 @@ def test_box_cut_by_image_edge_keeps_its_centre_on_the_eb():
     assert left.img.shape == (50, 36) and left.mid == (11, 25)
     right = eng.box(plane, 290.5, 190.5)  # cut on the right and bottom: centre stays 25 from the left/top
     assert right.img.shape == (35, 35) and right.mid == (25, 25)
+
+
+# ---------------------------------------------------- where saturated pixels are looked for (box / selection)
+def _measured(data, **fijidtacc_settings):
+    img = fijidtacc.ImageData("a", data, PW, PW, 1.0, pd.DataFrame({"x": [40.5], "y": [40.5], "slice": [5]}))
+    return fijidtacc.measure_image(img, {"fijidtacc": fijidtacc_settings})[0]
+
+
+def test_saturated_pixel_beside_the_eb_counts_in_the_box_but_not_in_the_selection():
+    data = blob_stack([(4, 40, 40)])
+    data[4, 50, 62] = 4095  # in the 58 px box, away from the EB and from the 8 lines
+    box, sel = _measured(data), _measured(data, saturation_check="selection")
+    assert box["Quality"] == "S" and sel["Quality"] == "G"
+    assert _measured(data, saturation_check="box")["Quality"] == "S"
+    # only the call changes: every number is the same, and the table says which check was used
+    assert sel["Saturation check"] == "selection" and "Saturation check" not in box
+    skip = {"Quality", "Saturation check"}
+    assert ({k: v for k, v in sel.items() if k not in skip and k[0] != "_"}
+            == {k: v for k, v in box.items() if k not in skip and k[0] != "_"})
+
+
+def test_saturated_pixel_in_the_eb_counts_either_way():
+    data = np.minimum(blob_stack([(4, 40, 40)], peak=5000), 4095)
+    assert _measured(data)["Quality"] == "S"
+    assert _measured(data, saturation_check="selection")["Quality"] == "S"
+
+
+def test_pixels_above_the_limit_are_holes_in_the_selection_but_still_count():
+    """ImageJ's threshold stops at the saturation value, so a brighter pixel is a hole in the EB's selection."""
+    eng = fijidtacc.Engine({"fijidtacc": {"saturation_check": "selection"}}, PW)
+    img = np.full((9, 9), 100, np.uint16)
+    img[2:7, 2:7] = 2000
+    img[4, 4] = 5000
+    mask = (img >= 1000) & (img <= 4095)
+    box = fijidtacc.Box(img, 0, 0, sel=fijidtacc.Selection(ij.Region(mask, 1.0)))
+    assert not mask[4, 4] and eng.is_saturated(box)
+    img[4, 4], img[0, 0] = 2000, 5000
+    assert not eng.is_saturated(box)
+    assert eng.is_saturated(fijidtacc.Box(img, 0, 0))  # no selection to look in: the whole box
+
+
+def test_saturation_check_must_be_box_or_selection():
+    with pytest.raises(ValueError, match="saturation_check"):
+        fijidtacc.Engine({"fijidtacc": {"saturation_check": "eb"}}, PW)
+
+
+def test_measure_command_can_check_saturation_in_the_selection(tmp_path):
+    from ebmn.cli import main
+    from ebmn.io import read_fijidtacc_table
+
+    data = blob_stack([(4, 40, 40)])
+    data[4, 50, 62] = 4095
+    src = tmp_path / "src.tif"
+    tifffile.imwrite(src, np.stack([data, data], axis=1), imagej=True, resolution=(1 / PW, 1 / PW),
+                     metadata={"axes": "ZCYX", "spacing": 1.0, "unit": "micron"})
+    marks = pd.DataFrame({"image": "src.tif", "x": [40.5], "y": [40.5], "slice": [5], "channel": 2,
+                          "source": "user", "confidence": np.nan})
+    overlay.write_premarked(src, tmp_path / "in" / "a_set1.tif", marks, 2)
+    got = {}
+    for name, extra in (("default", []), ("box", ["--saturation", "box"]), ("selection", ["--saturation", "selection"])):
+        assert not main(["measure", str(tmp_path / "in"), str(tmp_path / name), "--engine", "python", *extra])
+        got[name] = (tmp_path / name / "a.csv")
+    assert got["default"].read_bytes() == got["box"].read_bytes()
+    assert list(read_fijidtacc_table(got["box"])["Quality"]) == ["S"]
+    t = read_fijidtacc_table(got["selection"])
+    assert list(t["Quality"]) == ["G"] and list(t["Saturation check"]) == ["selection"]

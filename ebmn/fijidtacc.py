@@ -17,7 +17,8 @@ Method (Pando thesis, "Developing FIJIDTAcc"):
    is the thresholded piece holding the box centre.
 4. **Quality** (``qualityCheck``): no box edge selected, centroid and centre of mass inside the first
    circle, circularity at least the minimum (+0.25 watershed bias before trying ``watershed``), area
-   above the minimum. G = good, B = bad, S = any saturated pixel in the box.
+   above the minimum. G = good, B = bad, S = any saturated pixel in the box (``saturation_check:
+   selection``, not in the macro: only in the EB's selection).
 5. The brightest (highest mean) good slice is the EB's result; with none, the brightest slice (B).
 """
 
@@ -54,7 +55,10 @@ DEFAULTS = {
     "watershed_bias": 0.25,   # Wbias: watershed is tried below min_circularity + this
     "gaussian_sigma": 0.0,    # gaussianSigma (pixels): blur of the EB box before thresholding
     "threshold_method": "DTA",  # DTA, or an ImageJ auto method as in the macro's threshSweep
+    # Where a saturated pixel makes the EB S: "box" (the whole EB box, as in the macro) or "selection"
+    "saturation_check": "box",
 }
+SATURATION_CHECKS = ("box", "selection")
 ANGLE_STEP = math.pi / 4  # 45 degrees exactly, as PI / 4 in the headless macro (the published macro has 0.785)
 DIRECTIONS = ["leftIntensity", "topLeftIntensity", "topIntensity", "topRightIntensity", "rightIntensity",
               "botRightIntensity", "botIntensity", "botLeftIntensity"]  # line i = 0..7
@@ -164,11 +168,25 @@ class Engine:
         self.circularity = float(s["min_circularity"])
         self.saturated = float(s["saturated_value"])
         self.upper = self.saturated
+        self.sat_check = str(s["saturation_check"])
+        if self.sat_check not in SATURATION_CHECKS:
+            raise ValueError(f"saturation_check {self.sat_check!r}: use {' or '.join(SATURATION_CHECKS)}")
         self.w_bias = float(s["watershed_bias"])
         self.sigma = float(s["gaussian_sigma"])
         self.method = str(s["threshold_method"])
         if self.method != "DTA" and self.method not in autothreshold.METHODS:
             raise ValueError(f"threshold_method {self.method!r}: use DTA or one of {', '.join(autothreshold.METHODS)}")
+
+    def is_saturated(self, box: Box) -> bool:
+        """A saturated pixel in the EB box (the macro's ``max >= saturated``) or, with ``saturation_check:
+        selection``, in the EB's selection. Pixels above the saturation value are holes in the selection
+        (the threshold stops there), so holes count as inside; without a selection the whole box is checked."""
+        sat = box.img >= self.saturated
+        if self.sat_check == "selection" and box.sel is not None and box.sel.region is not None:
+            from scipy.ndimage import binary_fill_holes
+
+            sat = sat & binary_fill_holes(box.sel.region.mask)
+        return bool(sat.any())
 
     # makeSquare + Duplicate
     def box(self, plane: np.ndarray, x: float, y: float) -> Box:
@@ -419,7 +437,6 @@ class Engine:
         for i, name in enumerate(DIRECTIONS):
             row[name] = box.lines[i][1] if box.lines else 0.0
         row["_box"] = box
-        row["_max"] = float(box.img.max()) if box.img.size else 0.0
         return row
 
 
@@ -573,8 +590,10 @@ def measure_image(img: ImageData, cfg: dict | None = None, progress=None) -> lis
             for prev in rows:
                 if prev["Quality"] == "G" and prev["Center X"] == r["Center X"] and prev["Center Y"] == r["Center Y"]:
                     r["Quality"] = "B"
-        if r["_max"] >= eng.saturated:
+        if eng.is_saturated(r["_box"]):
             r["Quality"] = "S"
+        if eng.sat_check != "box":  # the table says so when it isn't the macro's rule
+            r["Saturation check"] = eng.sat_check
         rows.append(r)
         if progress:
             progress(k + 1, len(marks))
