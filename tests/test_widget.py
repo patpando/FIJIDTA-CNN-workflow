@@ -1504,3 +1504,14 @@ def test_fix_selection_moves_a_faint_eb_to_its_slice(widget, tmp_path, qtbot):
     assert abs(dlg.cx - 60.5) <= 1 and dlg.area > 0.5
     dlg.use()
     assert Review(widget.ws).eb(iid, 1)["selection"] == "threshold"
+
+
+def test_opened_marks_keep_their_slice(widget, marked_stack, tmp_path):
+    """Marks whose slice is only in Fiji's counters open on it; marks with none open on the brightest, and it says so."""
+    from test_overlay import _mark_as
+
+    xyz = [(20.5, 30.5, 3), (60.5, 15.5, 5)]
+    widget.load(str(_mark_as(marked_stack, tmp_path / "counter.tif", xyz, "counter")))
+    assert widget.marks()["slice"].tolist() == [3, 5] and "brightest" not in widget.status.text()
+    widget.load(str(_mark_as(marked_stack, tmp_path / "none.tif", xyz, "nothing")))
+    assert widget.marks()["slice"].tolist() == [2, 4] and "2 marks have no slice" in widget.status.text()
