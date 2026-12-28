@@ -961,6 +961,9 @@ class EBMNWidget(QWidget):
             self._add_other_channels(big)
         saved = self.ws.load_marks(self.path)
         pts = saved if saved is not None else stack.read_marks(self.path)
+        no_slice = int(pts["slice"].isna().sum())
+        if no_slice:
+            pts = io.fill_brightest_slice(pts, self.dapi)
         self.viewer.add_points(convert.points_to_layer(pts), name=MARKS, scale=self._scale(), size=12,
                                face_color="transparent", border_color="cyan", border_width=0.15,
                                out_of_slice_display=False, ndim=3)
@@ -989,13 +992,15 @@ class EBMNWidget(QWidget):
         self._refresh_list()
         self._show_info()
         self._groups_changed()
+        guessed = (f" {no_slice} mark{'s have' if no_slice != 1 else ' has'} no slice in the file: put on the brightest "
+                   "slice there, please check." if no_slice else "")
         if px is None:
             self._say(f"{self.path.name} has no pixel size in the file: set it under Image info "
-                      "(FIJIDTAcc's sizes and areas are in µm). Shown as 1 px = 1 µm until then.")
+                      "(FIJIDTAcc's sizes and areas are in µm). Shown as 1 px = 1 µm until then." + guessed)
             return
         self._say(f"{self.path.name}: {si.shape[0]} slices, {si.shape[1]} channels ({si.gigabytes:.2f} GB, "
                   f"DAPI only loaded{', slice by slice' if big else ''}), {self.info['pixel_um']:.4f} µm/px, "
-                  f"{len(pts)} {'saved' if saved is not None else 'existing'} marks.")
+                  f"{len(pts)} {'saved' if saved is not None else 'existing'} marks.{guessed}")
 
     # ------------------------------------------------------------------ other channels and colors
     def _channel_layers(self):

@@ -154,7 +154,7 @@ def fill_brightest_slice(points: pd.DataFrame, stack_zyx: np.ndarray, radius: in
         x0, x1 = max(0, x - radius), min(w, x + radius + 1)
         if y0 >= y1 or x0 >= x1:
             continue
-        means = stack_zyx[:, y0:y1, x0:x1].reshape(z, -1).mean(axis=1)
+        means = np.asarray(stack_zyx[:, y0:y1, x0:x1]).reshape(z, -1).mean(axis=1)
         out.at[i, "slice"] = int(np.argmax(means)) + 1
     return out
 

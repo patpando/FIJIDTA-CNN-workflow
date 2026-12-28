@@ -50,6 +50,24 @@ def _res_to_um(tag):
     return den / num if num else None
 
 
+def _places(roi, n_points: int, n_channels: int, n_slices: int) -> list[tuple]:
+    """(slice, channel) of each point of a Fiji point ROI, 1-based; NA where the file does not say.
+
+    Fiji keeps a mark's slice as the ROI's z position, or only as a place in the whole stack (channels first, then
+    slices): one per point (``counter_positions``), or one for the ROI (``position``)."""
+    def split(place):
+        place = int(place) - 1
+        z = place // n_channels % n_slices + 1
+        return (z, place % n_channels + 1) if place >= 0 else (pd.NA, pd.NA)
+
+    each = roi.counter_positions
+    each = [split(p) for p in each] if each is not None and len(each) == n_points else [split(0)] * n_points
+    whole = (roi.z_position, roi.c_position or pd.NA) if roi.z_position else split(roi.position)
+    # one point: the ROI's own position first. Several points in one ROI can each be on another slice
+    first, second = ([whole] * n_points, each) if n_points == 1 else (each, [whole] * n_points)
+    return [(b[0] if a[0] is pd.NA else a[0], b[1] if a[1] is pd.NA else a[1]) for a, b in zip(first, second)]
+
+
 def read_points(path: str | Path) -> pd.DataFrame:
     """Point overlay of a TIFF as an ``ebmn-points v1`` table (source ``user``)."""
     with tifffile.TiffFile(path) as tf:
@@ -57,15 +75,18 @@ def read_points(path: str | Path) -> pd.DataFrame:
     blobs = ij.get("Overlays") or ij.get("ROI") or []
     if isinstance(blobs, bytes):
         blobs = [blobs]
+    n_c = int(ij.get("channels") or 1)
+    n_z = int(ij.get("slices") or 0) or max(int(ij.get("images") or 1) // n_c, 1)
     rows = []
     for b in blobs:
         roi = roifile.ImagejRoi.frombytes(b)
         if roi.roitype != roifile.ROI_TYPE.POINT:
             continue
-        for x, y in roi.coordinates():
+        xy = roi.coordinates()
+        for (x, y), (z, c) in zip(xy, _places(roi, len(xy), n_c, n_z)):
             rows.append({
                 "image": Path(path).name, "x": float(x), "y": float(y),
-                "slice": roi.z_position or pd.NA, "channel": roi.c_position or pd.NA,
+                "slice": z, "channel": c,
                 "source": "user", "confidence": 1.0,
             })
     if not rows:

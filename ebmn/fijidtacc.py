@@ -533,7 +533,7 @@ def load_image(path: str | Path, channel: int, marks: pd.DataFrame | None = None
     """Read the DAPI channel, ImageJ's calibration and (by default) the image's point overlay."""
     import tifffile
 
-    from . import overlay, stack
+    from . import io, overlay, stack
 
     path = Path(path)
     info = stack.stack_info(path)
@@ -553,6 +553,8 @@ def load_image(path: str | Path, channel: int, marks: pd.DataFrame | None = None
     dapi = stack.read_dapi(path, channel)
     if marks is None:
         marks = overlay.read_points(path)
+        if marks["slice"].isna().any():  # the file does not say: start where the EB is brightest, not on slice 1
+            marks = io.fill_brightest_slice(marks, dapi)
     return ImageData(path.stem if not stack.is_zarr(path) else path.name.split(".")[0], dapi, pw, ph,
                      info.z_um or 1.0, marks)
 
