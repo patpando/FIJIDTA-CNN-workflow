@@ -354,7 +354,7 @@ def main(out: Path):
 
     # --- the panel, box by box
     b = box_of(w, "Settings")
-    s.save("02_settings.png", inner, [w.learn_btn, w.body, w.objective, w.microscope, w.channel, w.weights, w.engine,
+    s.save("02_settings.png", inner, [w.learn_btn, w.body, w.objective, w.microscope, w.channel, w.min_pixels, w.weights, w.engine,
                                       w.saturation, w.fiji, w.training_csv], crop=[w.learn_btn, b])
     b = box_of(w, "Image info")
     s.save("03_image_info.png", inner, [w.dims_label, w.pixel_row, w.z_row, w.na_row, w.psf_immersion], crop=b)

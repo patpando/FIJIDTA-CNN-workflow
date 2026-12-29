@@ -8,6 +8,10 @@ fijidtacc:                 # Lee lab defaults, same as the FIJIDTAcc dialog
   z_search_um: 9
   context_box_um: 50
   min_circularity: 0.5
+  # Smallest selection that can be Good. In pixels, not microns: it is about how few pixels can still show
+  # a shape, and the macro counts pixels too. 9 = 3 x 3 (0.26 um2 at 0.17 um per pixel): no Good EB of the thesis is smaller, and
+  # empty spots called Good fell from 27% to 9% (220 spots) and 32% to 14% (1,000 new ones). Tested at 40x only.
+  min_pixels: 9
 
 detect:
   weights: weights/eb_patch_classifier_cnn50_loss_combined2.pth   # not in git, see weights/README.md

@@ -20,7 +20,8 @@ methods figures 14 to 20:
 3. **Pass 2**: an 8.5 µm EB box centred on that slice's HIP; DTA from the box centre gives the
    threshold, and the selection is the thresholded piece that holds the centre.
 4. **Quality**: no box edge selected, centroid and centre of mass inside the first circle,
-   circularity at least 0.5 (0.75 before ImageJ's Watershed is tried), area at least 1 pixel.
+   circularity at least 0.5 (0.75 before ImageJ's Watershed is tried), area at least `min_pixels` (9 pixels for EBs,
+   2 for other bodies; the macro's own default is 2).
    G = good, B = bad, S = a saturated pixel (4095) in the box
    (or, with `saturation_check: selection`, which the macro does not have, only in the EB's selection).
 5. The good slice with the highest mean is the EB's result (else the brightest slice, B). Duplicate

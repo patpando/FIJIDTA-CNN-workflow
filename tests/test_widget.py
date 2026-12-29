@@ -288,6 +288,27 @@ def test_measure_with_python_engine_needs_no_fiji(widget, marked_stack, qtbot):
     assert "Fiji launcher" in widget.status.text()
 
 
+def test_smallest_eb_can_be_changed_and_is_remembered(widget, marked_stack, qtbot):
+    assert widget.min_pixels.value() == 9 and widget.cfg["fijidtacc"]["min_pixels"] == 9
+    widget.load(str(marked_stack))
+    px = widget.info["pixel_um"]
+    assert f"{9 * px * px:.2f} µm²" in widget.min_pixels.suffix()
+    widget.min_pixels.setValue(400)  # bigger than both EBs
+    widget.measure()
+    qtbot.waitUntil(lambda: widget._job is None, timeout=60000)
+    assert set(widget.results["Quality"]) == {"B"}
+    assert "Smallest EB: 400 pixels" in (widget.ws.fijidtacc_dir(marked_stack) / "fiji_log.txt").read_text()
+    widget.body.setCurrentIndex(widget.body.findData("mn"))  # every body type has its own
+    assert widget.min_pixels.value() == widget.cfg["fijidtacc"]["min_pixels"] == 2
+    widget.body.setCurrentIndex(widget.body.findData("eb"))
+    assert widget.min_pixels.value() == widget.cfg["fijidtacc"]["min_pixels"] == 400
+    root = widget.ws.root
+    widget.set_workspace(str(root.parent / "another"))
+    assert widget.min_pixels.value() == 9
+    widget.set_workspace(str(root))
+    assert widget.min_pixels.value() == widget.cfg["fijidtacc"]["min_pixels"] == 400
+
+
 def test_cancel_measure_stops_fiji(widget, marked_stack, tmp_path, qtbot):
     widget.load(str(marked_stack))
     widget.fiji.setText(str(_fake_fiji(tmp_path, "--slow")))
