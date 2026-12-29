@@ -112,8 +112,8 @@ The symbol in front of each image shows its progress: ○ new, ◔ CNN run, ◑ 
    While it runs, a preview window plays the algorithm on your first mark. Afterwards the
    **EB gallery** shows every EB of the image, largest first, with FIJIDTAcc's outline and area;
    select a row and click **Explain selected EB** for an animation of how that EB was measured
-   (slices searched, the 8 derivative lines, the threshold as a plane through its intensity, the
-   result). These are drawn from your own stack with FIJIDTAcc's numbers and saved in
+   (your mark and the first circle, the 8 derivative lines, the threshold as a plane through its
+   intensity, every slice's selection, the slice that is kept, the result). These are drawn from your own stack with FIJIDTAcc's numbers and saved in
    `images/<image>/explain/`; switch them on or off under *Saving*. Before measuring, **EB
    gallery** shows every mark on its slice for review. The box next to it adds context (20 or 50 µm
    around each EB, FIJIDTAcc's EB box dashed).

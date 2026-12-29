@@ -841,7 +841,7 @@ def recentre_frames(dapi, v: EBView, click: tuple[float, float], r_um: float, cf
                 for ln in lines:
                     L = len(ln["prof"]) - 1
                     a.plot([hxv, hxv + L * ln["dx"]], [hyv, hyv + L * ln["dy"]], color=ACCENT, lw=1, alpha=0.7)
-            a.set_title(f"slice {v.slice}", fontsize=9)
+            a.set_title(f"example: slice {v.slice}", fontsize=9)
             t = fig.add_axes([0.53, 0.1, 0.46, 0.76])
             t.axis("off")
             txt = [("+  your click", WARN), ("○  first circle (pass 1)", FG), ("■  brightest pixel (HIP) in the circle", BAD)]
@@ -1043,14 +1043,6 @@ def stack3d_frames(dapi, v: EBView, cfg: dict | None = None, z_um: float | None 
     return frames
 
 
-def stack_3d_frames(dapi, v: EBView, cfg: dict | None = None, z_um: float | None = None, head: str = "EB",
-                    turns: int = 6) -> list:
-    """The z-stack in 3D built from each slice's selection, then FIJIDTAcc's slice search (thesis-figure
-    layout) with its own per-slice numbers."""
-    return (stack3d_frames(dapi, v, cfg, z_um, head, turns) + first_circle_frames(dapi, v, cfg, head)
-            + slices_frames(dapi, v, cfg, head))
-
-
 def quality_checks(v: EBView, cfg: dict | None = None) -> dict:
     """FIJIDTAcc's quality criteria for the measured selection: centroid and centre of mass inside the
     first circle (radius '1st Radius um', at least the minimum), no box corner/edge selected, circularity
@@ -1174,9 +1166,11 @@ def mic_frame(v: EBView, check_stack, channel: int, name: str = "", ratio: float
 def explain_gif(dapi, row: pd.Series, pixel_um: float, dst: str | Path, cfg: dict | None = None,
                 z_um: float | None = None, stack_3d: bool = False, check_stack=None, check_channel: int | None = None,
                 check_name: str = "", ratio: float = 1.5) -> Path:
-    """One EB, step by step, as an animated GIF. ``stack_3d`` adds the real z-stack as tilted slices
-    and the EB as a turning 3D surface (longer GIF). ``check_stack`` (the mitotic-MIC channel) adds the
-    other-channel check after FIJIDTAcc's quality check."""
+    """One EB, step by step, as an animated GIF, in the order FIJIDTAcc works: the first circle on your slice
+    and the HIP (``stack_3d``), the 8 lines, the threshold and the quality check (shown on the kept slice as the
+    example), then every slice's selection (``stack_3d``) and only then the slice that is kept. ``stack_3d`` also
+    adds the z-stack in 3D (longer GIF). ``check_stack`` (the mitotic-MIC channel) adds the other-channel check
+    before the result."""
     s = _settings(cfg)
     v = eb_view(dapi, row, pixel_um, cfg, z_um)
     lines, mean_lines = dta_lines(v.box, pixel_um, s["box_um"], s["line_width_um"])
@@ -1190,7 +1184,7 @@ def explain_gif(dapi, row: pd.Series, pixel_um: float, dst: str | Path, cfg: dic
     head = f"EB #{mark}" + (" (preview)" if preview else "")
     frames = []
     with plt.rc_context(_STYLE):
-        # 1. the slices around the mark
+        # the slice comparison: drawn here, shown once every slice has its selection (3c)
         k = len(v.slices)
         fig = plt.figure(figsize=(7.2, 3.6))
         for i, (zs, b) in enumerate(v.slices):
@@ -1207,13 +1201,18 @@ def explain_gif(dapi, row: pd.Series, pixel_um: float, dst: str | Path, cfg: dic
             ax.set_title(f"{zs}", fontsize=8, color=GOOD if chosen else FG)
         intensity_bar(fig, 0, vmax, FIRE, rect=[0.915, 0.3, 0.012, 0.45], fontsize=6)
         fig.text(0.5, 0.15, (f"The brightest of these slices near your mark is slice {v.slice}" if preview else
-                             f"FIJIDTAcc searched these slices around your mark and measured on slice {v.slice}\n"
-                             "(the brightest good selection)"), ha="center", fontsize=9, color=GOOD)
-        fig.suptitle(f"{head}: which slice?", fontsize=11)
-        frames += [_frame(fig)] * 3
+                             f"Every slice now has its own selection. FIJIDTAcc keeps slice {v.slice}:\n"
+                             "the highest mean intensity among the good selections"
+                             + ("" if q == "G" else " (among all, if none is good)")),
+                 ha="center", fontsize=9, color=GOOD)
+        fig.suptitle(f"{head}: which slice?" if preview else f"{head}: which slice is kept?", fontsize=11)
+        choice = [_frame(fig)] * 5
+        # 1. your slice and mark: the first circle, then the HIP and the box around it
+        if preview:
+            frames += choice
         if stack_3d:
-            frames += stack_3d_frames(dapi, v, cfg, z_um, head)
-        # 2. the 8 lines
+            frames += first_circle_frames(dapi, v, cfg, head)
+        # 2. the 8 lines, on the kept slice as the example (every slice is done this way)
         for i in range(9):
             fig = plt.figure(figsize=(7.2, 3.6))
             a = fig.add_axes([0.02, 0.08, 0.38, 0.76])
@@ -1228,7 +1227,8 @@ def explain_gif(dapi, row: pd.Series, pixel_um: float, dst: str | Path, cfg: dic
                        color=WARN if cur else ACCENT, lw=3 if cur else 1.3, alpha=0.9 if cur else 0.6)
                 if ln["k"]:
                     a.plot(c - 0.5 + ln["k"] * ln["dx"], c - 0.5 + ln["k"] * ln["dy"], "o", color=GOOD, ms=4)
-            a.set_title(f"slice {v.slice}, {s['box_um']:g} µm box", fontsize=9)
+            a.set_title(f"slice {v.slice}, {s['box_um']:g} µm box" if preview else
+                        f"example: slice {v.slice}, {s['box_um']:g} µm box\n(every slice is done this way)", fontsize=8)
             p = fig.add_axes([0.6, 0.18, 0.225, 0.62])
             dist = np.arange(len(lines[0]["prof"])) * pixel_um
             if i < 8:
@@ -1282,7 +1282,14 @@ def explain_gif(dapi, row: pd.Series, pixel_um: float, dst: str | Path, cfg: dic
         # 3b. the quality check (after the threshold): FIJIDTAcc's five criteria
         if not preview:
             frames += [quality_frame(v, cfg)] * 4
-        # 3c. the mitotic-MIC check in the other channel (a signal there = not an EB)
+        # 3c. the same in every slice, then the slice that is kept
+        if stack_3d:
+            frames += slices_frames(dapi, v, cfg, head)
+        if not preview:
+            frames += choice
+        if stack_3d:
+            frames += stack3d_frames(dapi, v, cfg, z_um, head)
+        # 3d. the mitotic-MIC check in the other channel (a signal there = not an EB)
         if check_stack is not None and check_channel and not preview:
             frames += [mic_frame(v, check_stack, check_channel, check_name, ratio, pixel_um)] * 4
         # 4. the result

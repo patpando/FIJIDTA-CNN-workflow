@@ -99,3 +99,40 @@ def test_mic_check_turns_a_mitotic_micronucleus_into_a_bad_eb(tmp_path):
                       check_name="pH3S10")
     assert Image.open(gif).n_frames > 10
     assert gallery({None: dapi}, t, 0.17, tmp_path / "gal.png", z_um=1.0).exists()
+
+
+def test_explain_gif_follows_fijidtaccs_order(tmp_path, monkeypatch):
+    """Your slice and the first circle, the HIP, one slice as the example, every slice, then the kept slice."""
+    from PIL import Image
+
+    from ebmn import explain
+
+    titles = []
+
+    def tagged(fig):  # one flat color per title, so the saved GIF tells the order
+        title = fig._suptitle.get_text().split(": ", 1)[1]
+        explain.plt.close(fig)
+        title = "every slice" if "every slice" in title or "keeps slice" in title else title
+        if title not in titles:
+            titles.append(title)
+        return Image.new("RGB", (8, 8), (20 * titles.index(title) + 10,) * 3)
+
+    monkeypatch.setattr(explain, "_frame", tagged)
+    zz, yy, xx = np.mgrid[:9, :80, :80]
+    dapi = (100 + 3000 * np.exp(-((xx - 40) ** 2 + (yy - 40) ** 2) / 30 - (zz - 4) ** 2 / 4)).astype(np.uint16)
+
+    def order(**kw):
+        gif = Image.open(explain.explain_gif(dapi, _eb_row(1, 40, 40), 0.17, tmp_path / "eb.gif", z_um=1.0, **kw))
+        out = []
+        for i in range(gif.n_frames):
+            gif.seek(i)
+            t = titles[round((gif.convert("RGB").getpixel((4, 4))[0] - 10) / 20)]
+            if not out or out[-1] != t:
+                out.append(t)
+        return [t.split(":")[0].split(",")[0] for t in out]
+
+    one_slice = ["derivative threshold analysis", "the threshold as a plane", "threshold first"]
+    assert order(stack_3d=True) == (["derivative threshold analysis", "re-centring on the brightest pixel before pass 2"]
+                                    + one_slice + ["every slice", "which slice is kept?", "the z-stack in 3D",
+                                                   "FIJIDTAcc's measurement"])
+    assert order() == one_slice + ["which slice is kept?", "FIJIDTAcc's measurement"]
