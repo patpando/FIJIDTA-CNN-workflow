@@ -22,7 +22,7 @@ one. *FIJIDTAcc* = the published method that measures EBs. *CNN* = a trained mod
 | [Data: open your images](#data-open-your-images) | [Review: one EB](#review-one-eb) |
 | [Mark EBs](#mark-ebs) and [CNN suggestions](#let-the-cnn-suggest-ebs) | [Review: fix a selection](#fix-a-selection) |
 | [Measure and read the results](#measure-and-read-the-results) | [Review: one cell](#review-one-cell) |
-| [View](#view-slices-3d-and-channels) and [channels](#channels) | [Review: find MICs](#find-mics-slice-by-slice) |
+| [View](#view-slices-3d-and-channels) and [channels](#channels), [autofluorescence](#subtract-autofluorescence) | [Review: find MICs](#find-mics-slice-by-slice) |
 | [Cells: EBs per cell](#cells-ebs-per-cell) and [outlines](#fix-an-outline-by-dragging-points) | [Learn](#learn-animations) |
 | [Train the CNN](#train-the-cnn) | [Which tool do I need?](#which-tool-do-i-need) |
 | [Optional: filters, deconvolution, saving](#optional-boxes) | |
@@ -191,7 +191,7 @@ Only changes what you see, never the results.
 1. **What the channel is.** Name your DIC channel *DIC*: the app uses that name to find whole cells.
 2. **Its color.**
 3. **In merge:** show it when the channels are laid over each other.
-4. **Subtract:** take an autofluorescence channel away, only for looking.
+4. **Subtract:** take an autofluorescence channel away, only for looking. See [below](#subtract-autofluorescence).
 
 With **Load other channels** on:
 
@@ -199,6 +199,44 @@ With **Load other channels** on:
 
 1. DAPI is cyan and channel 3 is red here, so the two halves of the dividing MIC stand out.
 2. Each channel is a layer: click its eye to show or hide it.
+
+### Subtract autofluorescence
+
+Cells glow a little by themselves, in every channel. If you recorded a channel with only that glow (channel 4 here), the app
+can take it away from the other channels, so a real stain stands out. **It only changes what you see:** FIJIDTAcc, the CNN
+and the MIC check always use the images as recorded.
+
+Click **Channels…**:
+
+<img src="images/guide/34_subtract_window.png" width="620" alt="Channels window with channel 4 picked to subtract">
+
+1. **Name the channel** *autofluorescence*.
+2. **Subtract:** pick that channel.
+3. **factor:** how much of it to take away. Leave it on *auto* first. Set a higher number if glow is left, a lower one if real
+   signal goes away. Then click **OK**.
+
+Now click **Load other channels**. The layer list has the subtracted channels:
+
+<img src="images/guide/35_subtract_layers.png" width="324" alt="Layer list with the subtracted channels">
+
+1. **Ch 3 − Ch 4:** channel 3 without the glow. It is shown instead of channel 3.
+2. **DAPI − Ch 4 (look only):** switched off; click its eye to see it.
+3. **DAPI:** as recorded. This is the one that is measured.
+
+The message under the buttons gives the factor used for each channel. **Channels side by side** saves the subtracted
+channels as a picture. The app stretches the contrast of each layer by itself, so the empty background can look brighter
+after subtracting; it is not.
+
+**Always look at the autofluorescence channel by itself first.** These made-up cells show why (channel 3 has the same
+brightness scale before and after):
+
+<img src="images/guide/36_subtract_before_after.png" width="800" alt="Channel 3 before and after subtracting channel 4, once working and once with holes at the MACs">
+
+- **Top, it works:** the glow is gone and the two halves of the dividing MIC stay. Small glowing grains can stay a little,
+  because their color differs from the rest of the cell. A spot that is also bright in channel 4 is probably
+  not real stain.
+- **Bottom, it goes wrong:** the MACs also show in channel 4, so it is not only autofluorescence. Subtracting it cuts dark holes
+  where the MACs are, and a real signal there would get weaker or disappear. Use channel 3 as recorded for those places.
 
 ## Cells: EBs per cell
 
