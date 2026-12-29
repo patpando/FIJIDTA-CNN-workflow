@@ -86,6 +86,12 @@ and paste.
      and the same results as the macro, in a few seconds per image and without starting Fiji.
      *Fiji* runs the macro itself in Fiji. Both give the same table; use Fiji to double-check, or
      when you keep FIJIDTAcc's EB image stacks (these come only from Fiji).
+   - **Saturated pixels in:** *EB box* (the default, and FIJIDTAcc's own rule) rates an EB S when any
+     pixel in its 8.5 µm box is at the camera's maximum, because such pixels can affect the EB's
+     intensity profile. *EB's selection only* looks only inside the EB's outline, so a saturated MAC
+     beside the EB doesn't count. Only the G/B/S call can change, never an area or intensity. It is
+     used the next time you measure (Python engine only), and those results get a *Saturation check*
+     column. Keep one choice for all images you compare.
    - **Fiji launcher:** click **…** and pick the Fiji launcher from step 6 (only needed to measure
      with Fiji). To fill it in automatically every time, run this once in the prompt with your own
      path, then reopen the prompt:
@@ -257,7 +263,7 @@ macronuclei (MACs) and micronuclei (MICs) are counted as well; an EB lying over 
    **✓ EBs all good, next image**: every EB you have scrolled to is right as FIJIDTAcc called it (call, outline, and the
    MIC check where it flagged one); your own calls are kept and each one is logged as "All good". EBs further
    down are not confirmed unseen: it scrolls to them, and you press it again. A saturated EB (S)
-   is left for you: the page stays open with it framed until you press G, B or S. FIJIDTAcc says S when any pixel in the box reaches the camera's
+   is left for you: the page stays open with it framed until you press G, B or S. FIJIDTAcc says S when any pixel in the box (or in the selection, if you set *Saturated pixels in* so) reaches the camera's
    maximum, also one of a MAC beside the EB: press **S** if the EB itself is saturated, **G** if only the MAC is and
    the outline is right. S never counts as good and is counted apart from bad. **Saved stack…** opens that EB's saved stack (every slice and channel,
    FIJIDTAcc's selection as a mask) in its own small viewer. **Its cell ▸** jumps to the EB's cell.
@@ -607,6 +613,7 @@ panel.
 | Find EBs in a whole folder, no review | `ebmn detect "<folder>" -o points.csv --workspace "<folder>\ebmn_output"` |
 | Measure premarked TIFFs (Python engine) | `ebmn measure "<premarked folder>" out\` |
 | Measure in Fiji instead | `ebmn measure "<premarked folder>" out\ --engine fiji --fiji "<Fiji launcher>"` |
+| Saturated pixels only inside the EB's selection | `ebmn measure "<premarked folder>" out\ --saturation selection` |
 | Outline cells, EBs per cell | `ebmn cells "<data folder>" -w "<output folder>"` |
 | Whole cells with their MAC, MICs and EBs | the same with `--outline whole`; `--measure-only` keeps the saved outlines |
 | Mixed model, Dunnett vs control (needs R) | `ebmn stats "<output folder>"` or `ebmn stats old.xlsx --control SB210 -w "<output folder>"` |

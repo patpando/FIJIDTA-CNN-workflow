@@ -221,6 +221,11 @@ class EBMNWidget(QWidget):
         self.engine.currentIndexChanged.connect(
             lambda *_: self.ws is not None and self.ws.save_settings(engine=self.engine.currentData()))
         form.addRow(self._label("Measure with", "engine"), self.engine)
+        self.saturation = QComboBox()
+        self.saturation.addItem("EB box (as FIJIDTAcc does)", "box")
+        self.saturation.addItem("EB's selection only", "selection")
+        self.saturation.currentIndexChanged.connect(self._saturation_changed)
+        form.addRow(self._label("Saturated pixels in", "saturation"), self.saturation)
         self.fiji = self._path_row(form, self._label("Fiji launcher", "fiji"), "Fiji (*)")
         self.fiji.setText(clean_exe(os.environ.get("FIJI_EXE", "")))
         self.training_csv = self._path_row(form, self._label("Training set", "training_set"), "CSV (*.csv)")
@@ -830,6 +835,9 @@ class EBMNWidget(QWidget):
         self.engine.blockSignals(True)
         self.engine.setCurrentIndex(max(self.engine.findData(self.ws.settings.get("engine", "python")), 0))
         self.engine.blockSignals(False)
+        self.saturation.blockSignals(True)
+        self.saturation.setCurrentIndex(max(self.saturation.findData(self.ws.settings.get("saturation_check", "box")), 0))
+        self.saturation.blockSignals(False)
         k = self.gallery_context.findData(float(self.ws.settings.get("gallery_context_um", 0.0) or 0.0))
         self.gallery_context.blockSignals(True)
         self.gallery_context.setCurrentIndex(max(k, 0))
@@ -1408,7 +1416,8 @@ class EBMNWidget(QWidget):
         self.save_marks()
         ws = self.ws
         cfg = {**self.cfg, "image": {**self.cfg["image"], "dapi_channel": self.channel.value()},
-               "fijidtacc": {**self.cfg.get("fijidtacc", {}), "engine": engine}}
+               "fijidtacc": {**self.cfg.get("fijidtacc", {}), "engine": engine,
+                             "saturation_check": self.saturation.currentData()}}
 
         cals = {p: self._calibration(stack.stack_info(p), p) for p in paths}  # main thread
         mic = self._mic_for_measure(cals=cals)
@@ -1583,7 +1592,19 @@ class EBMNWidget(QWidget):
         if engine == "fiji" and not fiji:
             self._say("Set the Fiji launcher (ImageJ-win64.exe / ImageJ-linux64) first, or measure with Python.")
             return None
+        if engine == "fiji" and self.saturation.currentData() != "box":
+            self._say("Fiji can only look for saturated pixels in the whole EB box. Set 'Saturated pixels in' to EB box, "
+                      "or measure with Python"
+                      + (" and untick Keep FIJIDTAcc's EB images." if keep_images else "."))
+            return None
         return engine, fiji, note
+
+    def _saturation_changed(self, *_):
+        """Used by the next measurement; results already made keep the check they were made with."""
+        if self.ws is not None:
+            self.ws.save_settings(saturation_check=self.saturation.currentData())
+        if self.results is not None and len(self.results):
+            self._say("Saved. Measure again to use it: the results shown were made with the choice before.")
 
     def save_premarked(self, dst: str | None = None):
         if self.path is None:
@@ -1612,11 +1633,12 @@ class EBMNWidget(QWidget):
         self.save_marks()
         name = self.path.name if not stack.is_zarr(self.path) else self.path.name.split(".")[0] + ".tif"
         variant = self.variant()
-        cfg = {**self.cfg, "image": {**self.cfg["image"], "dapi_channel": self.channel.value()}}
+        cfg = {**self.cfg, "image": {**self.cfg["image"], "dapi_channel": self.channel.value()},
+               "fijidtacc": {**self.cfg.get("fijidtacc", {}), "saturation_check": self.saturation.currentData()}}
         if variant == "deconvolved":
             # deconvolution makes peaks brighter than the camera's limit; saturation is a property of
             # the raw data, so it is not flagged again here
-            cfg["fijidtacc"] = {**cfg.get("fijidtacc", {}), "saturated_value": 65535}
+            cfg["fijidtacc"]["saturated_value"] = 65535
         ws, src, ch, decon = self.ws, self.path, self.channel.value(), self.decon
         keep_images = self.keep_fiji_images.isChecked()
         calib = self._calibration_overrides()  # a pixel size the user set goes into the measured copy

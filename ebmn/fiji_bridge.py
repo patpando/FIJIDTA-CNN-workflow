@@ -35,8 +35,9 @@ ARG_NAMES = {
 }
 
 
-# Macro constants that only the Python engine lets you change (ebmn tune): key -> the macro's value
-PYTHON_ONLY = {"watershed_bias": 0.25, "gaussian_sigma": 0.0, "threshold_method": "DTA"}
+# What only the Python engine lets you change (macro constants for ebmn tune, where saturation is checked): key -> the macro's value
+PYTHON_ONLY = {"watershed_bias": 0.25, "gaussian_sigma": 0.0, "threshold_method": "DTA",
+               "saturation_check": "box"}
 
 
 def build_args(cfg: dict[str, Any], img_dir: str | Path, out_dir: str | Path) -> str:
@@ -45,7 +46,7 @@ def build_args(cfg: dict[str, Any], img_dir: str | Path, out_dir: str | Path) ->
     changed = [k for k, v in PYTHON_ONLY.items() if k in cfg.get("fijidtacc", {}) and cfg["fijidtacc"][k] != v]
     if changed:
         raise ValueError(f"{', '.join(changed)} can only be changed with the Python engine "
-                         "(the macro keeps them as constants); use --engine python")
+                         "(the macro has them fixed); use --engine python")
     for key, name in ARG_NAMES.items():
         if key in cfg.get("fijidtacc", {}):
             v = cfg["fijidtacc"][key]

@@ -50,6 +50,15 @@ HELP: dict[str, tuple[str, str, str | None]] = {
         "the macro in Fiji (21 of 23 good, mean area 5.0126 µm²) in a few seconds instead of starting Fiji. "
         "<b>Fiji</b> runs the macro itself; use it to double-check, or to keep FIJIDTAcc's EB image stacks "
         "and masks for U-Net training (these come only from Fiji).", "dta.gif"),
+    "saturation": (
+        "Where a saturated pixel makes an EB S: anywhere in its EB box (as FIJIDTAcc does) or only inside its selection.",
+        "A saturated pixel is at the camera's maximum, so its real brightness is unknown. FIJIDTAcc rates an EB "
+        "<b>S</b> (saturated, not used in the averages) when any pixel in its <b>EB box</b> (8.5 µm wide) is saturated, "
+        "because such pixels can affect the EB's intensity profile. That is the default. <b>EB's selection</b> looks "
+        "only inside the EB's outline, so a bright macronucleus beside the EB no longer makes it S; the EB is then "
+        "good or bad by the other rules. Areas and intensities are the same either way. It is used the next time you "
+        "measure, needs <b>Measure with: Python</b>, and results made with it have a <i>Saturation check</i> column. "
+        "Use one choice for all images you compare.", None),
     "fiji": (
         "The Fiji launcher, e.g. ImageJ-win64.exe or fiji-windows-x64.exe. Only needed to measure with Fiji.",
         "Point this at the Fiji program once if you want to measure with Fiji. FIJIDTAcc then runs in Fiji in "

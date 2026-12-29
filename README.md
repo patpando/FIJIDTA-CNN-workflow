@@ -85,6 +85,8 @@ output folders are separate, so updating never touches results.
    - **Measure with:** *Python* (default: FIJIDTAcc rewritten in Python, same table, seconds
      instead of minutes) or *Fiji* (runs the macro in Fiji; then set the **Fiji launcher**). See
      [FIJIDTAcc in Python](fiji/PYTHON_ENGINE.md).
+   - **Saturated pixels in:** *EB box* (default, FIJIDTAcc's rule: any saturated pixel in the box makes
+     the EB S) or *EB's selection only* (Python engine). Used the next time you measure.
 4. **Image info** shows what is known about the open image: **Pixel size** and **Z step** from the
    file ("known: 0.1705 µm (from the file)"), or "unknown: set" when the file has none; click
    *set* to enter it. **Objective NA** and **Immersion** come from the objective barrel (e.g.
@@ -648,6 +650,7 @@ conda activate ebmn
 ebmn ui [stack.tif]                                            # the app
 ebmn detect "<folder>" -o points.csv --workspace "<folder>/ebmn_output"   # CNN candidates
 ebmn measure "<premarked folder>" out/                         # FIJIDTAcc (Python engine)
+ebmn measure "<premarked folder>" out/ --saturation selection  # S only for saturated pixels in the EB itself
 ebmn measure "<premarked folder>" out/ --engine fiji --fiji "<Fiji launcher>"  # the macro in Fiji
 ebmn cells "<data folder>" -w "<output folder>"                # outline cells, EBs per cell
 ebmn review sample -w "<output folder>" -n 300                # random review sample over groups

@@ -7,6 +7,7 @@ fijidtacc:                 # all sizes in microns, so they carry over between ma
   engine: python           # python (ebmn/fijidtacc.py, same table, faster) or fiji (the macro in Fiji)
   line_width_um: 0.85
   min_area_px: 1
+  saturation_check: box    # S = a saturated pixel in the whole EB box (as in the macro), or: selection (Python engine)
   title_cut: _set
   grayscale: true
   double_header: true
