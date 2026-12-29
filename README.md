@@ -234,8 +234,10 @@ saved with your name and the time. FIJIDTAcc's tables are never changed: the rev
   it in the viewer. The selection is measured where you put it: its own slice and a box re-centred on it, so the
   reviewed tables get `Final Area`, `Final Slice`, `Final Center X/Y` beside FIJIDTAcc's `Area`, `Slice`,
   `Center X/Y`. Every row shows area, threshold and slice; **Selection looks wrong** (orange) flags a selection
-  that is tiny (< 0.25 µm²), measured 3 or more slices from the mark, more than 1.5 µm off the mark, or much smaller
-  than the spot at the mark (a faint EB measured as a speck). `ebmn review checks -w ws` counts these over the
+  that is tiny (< 0.25 µm²), measured 3 or more slices from the mark, more than 1.5 µm off the mark, much smaller
+  than the spot at the mark (a faint EB measured as a speck), peanut-shaped (maybe two bodies, such as an EB and the
+  MIC beside it), on the same spot as another good EB (one EB counted twice), or good on only one slice (often a
+  blurred one). `ebmn review checks -w ws` counts these over the
   whole workspace (`results/selection_checks.csv`; they then also show in `reviewed_results.csv` as
   `Selection check`). The flag never changes a call. *hide FIJIDTAcc's call* judges blind.
 - **Cells**, one row each: the outline, MAC, MIC and EB marks on DAPI and DIC (and any other channel

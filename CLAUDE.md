@@ -92,7 +92,8 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
   `follow_cells` when numbers change (`relabel=False, follow=False` for edits that keep them). Unsaved outlines:
   `widget.keep_outlines` before anything that replaces the Cells layer. `moved_row` applies the moved selection,
   tables get `Final Slice`/`Final Center X/Y`. `selection_check` (tiny, far slice,
-  off the mark, smaller than the spot; look-only) + `ebmn review checks`; `counts` = per image / per group tallies. MICs marked slice by slice: `mic_points`/`save_mic_points`
+  off the mark, smaller than the spot, `two_bodies` = one vs two Gaussian spots, same EB twice = overlap with another good
+  mark, one slice passed; look-only; settings `CHECK`, set on the 1,947 thesis EBs) + `ebmn review checks`; `counts` = per image / per group tallies. MICs marked slice by slice: `mic_points`/`save_mic_points`
   (`review/mic_points.csv`, sets the cell's `mics`/`mitotic`), window `CellSlicesDialog` (also look-only: per-channel levels, zoom/pan, intensity read-out, line profile `review_pictures.profile_plot`); MIC-like spots at an EB mark
   (not counted by `cells.nuclei`) are offered as "EB or MIC?". Count boxes ignore a stray mouse wheel (`CountBox`). Pictures in
   `ebmn/review_pictures.py` (PIL; EB rows are drawn when scrolled to, `_draw_visible`; "All good" confirms only EBs in `_seen`), window in `ebmn/ui/review.py`. `cells.nuclei` counts MACs and MICs

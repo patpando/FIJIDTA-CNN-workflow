@@ -1110,14 +1110,159 @@ def moved_row(row: pd.Series, st: dict | None) -> pd.Series:
 
 
 # ------------------------------------------------------------------------------------------ selection check
-CHECK = {"tiny_um2": 0.25, "slice_gap": 3, "off_um": 1.5, "spot_ratio": 3.0, "spot_sigma_um": 0.2}
+CHECK = {"tiny_um2": 0.25, "slice_gap": 3, "off_um": 1.5, "spot_ratio": 3.0, "spot_sigma_um": 0.2,
+         "body_gap_um": 0.8, "body_dip": 0.2, "body_gain": 0.5, "body_vs_oval": 0.8,
+         "same_overlap": 0.5, "min_slices": 2}
+CHECK_REASONS = ("tiny", "far slice", "off the mark", "smaller than the spot", "two bodies", "same EB twice", "one slice passed")
 CHECK_COLUMNS = ["image_id", "data", "Mark", "Selection check", "check_area_um2", "check_offset_um",
                  "check_spot_um2", "check_spot_slice"]
 
 
+def passed_slices(row: pd.Series) -> tuple[int, int]:
+    """(slices of this EB that passed FIJIDTAcc's checks, slices it measured), from ``Quality1``, ``Quality2``...
+    (0, 0) for a table without them."""
+    q = [str(v)[:1] for k, v in row.items() if str(k).startswith("Quality") and str(k)[7:].isdigit()]
+    return q.count("G"), sum(v in ("G", "B", "S") for v in q)
+
+
+def _spots(p, x, y):
+    """Background plus round Gaussian spots (``p`` = background, then height, x, y, sigma of each), and how the
+    sum changes with each number."""
+    f, d = np.full(x.shape, p[0]), [np.ones_like(x)]
+    for h, cx, cy, sd in zip(*[iter(p[1:])] * 4):
+        e = np.exp(-((x - cx) ** 2 + (y - cy) ** 2) / (2 * sd * sd))
+        g = h * e
+        f = f + g
+        d += [e, g * (x - cx) / sd**2, g * (y - cy) / sd**2, g * ((x - cx) ** 2 + (y - cy) ** 2) / sd**3]
+    return f, np.array(d).T
+
+
+def _fit_spots(p, x, y, v) -> tuple[np.ndarray, float]:
+    """Least-squares fit of :func:`_spots` (Levenberg-Marquardt): the numbers and the squared error left."""
+    p = np.array(p, float)
+    f, j = _spots(p, x, y)
+    err, damp = float(((v - f) ** 2).sum()), 1e-2
+    for _ in range(60):
+        h = j.T @ j
+        try:
+            q = p + np.linalg.solve(h + damp * np.diag(np.diag(h) + 1e-9), j.T @ (v - f))
+        except np.linalg.LinAlgError:
+            break
+        q[1::4] = np.maximum(q[1::4], 1e-3)
+        q[4::4] = np.clip(np.abs(q[4::4]), 0.8, 14)
+        f2, j2 = _spots(q, x, y)
+        e2 = float(((v - f2) ** 2).sum())
+        if e2 < err:
+            done = err - e2 < 1e-5 * err
+            p, f, j, err, damp = q, f2, j2, e2, max(damp / 5, 1e-7)
+            if done:
+                break
+        else:
+            damp *= 5
+            if damp > 1e8:
+                break
+    return p, err
+
+
+def _fit_oval(p, x, y, v) -> float:
+    """Squared error left by one oval Gaussian spot (``p`` = background, height, x, y, long and short sigma, angle)."""
+    from scipy.optimize import least_squares
+
+    def miss(p):
+        c, s = np.cos(p[6]), np.sin(p[6])
+        a, b = (x - p[2]) * c + (y - p[3]) * s, (y - p[3]) * c - (x - p[2]) * s
+        return p[0] + p[1] * np.exp(-(a**2) / (2 * p[4] ** 2) - b**2 / (2 * p[5] ** 2)) - v
+
+    return 2 * float(least_squares(miss, p, method="lm", x_scale=[50, 100, 1, 1, 1, 1, 0.3], max_nfev=400).cost)
+
+
+def two_bodies(box: np.ndarray, mask: np.ndarray, pixel_um: float, settings: dict | None = None) -> float | None:
+    """µm between the two bright centres of a peanut-shaped selection (e.g. an EB and the MIC beside it), else
+    None. One round spot is fitted to the selection (grown by 2 px), then two: it is a peanut when both centres
+    lie in the selection, are further apart than their widths (sigmas) added and than ``body_gap_um``, the dimmer one has
+    more than ``body_dip`` of the other's brightness, and two spots leave less than ``1 - body_gain`` of the
+    error of one and less than ``body_vs_oval`` of the error of one oval spot (a long EB is not a peanut)."""
+    from scipy.ndimage import binary_dilation
+
+    s = {**CHECK, **(settings or {})}
+    mask = np.asarray(mask, bool)
+    if mask.sum() < 20:
+        return None
+    my, mx = np.nonzero(mask)
+    ys, xs = np.nonzero(binary_dilation(mask, iterations=2))
+    x, y, v = xs.astype(float), ys.astype(float), np.asarray(box, float)[ys, xs]
+    bg, top = v.min(), max(v.max() - v.min(), 1e-3)
+    cx, cy = mx.mean(), my.mean()
+    _, one = _fit_spots([bg, top, cx, cy, max(np.sqrt(mask.sum() / np.pi) / 1.2, 1)], x, y, v)
+    w, u = np.linalg.eigh(np.cov(np.array([mx, my])) + np.eye(2) * 0.1)
+    dx, dy = u[:, 1] * np.sqrt(w[1])  # one spread along the selection's long side
+    sd = max(np.sqrt(mask.sum() / np.pi) / 1.2, 1) * 0.7
+    fits = [_fit_spots([bg, top, cx + k * dx, cy + k * dy, sd, top * a, cx - k * dx, cy - k * dy, sd], x, y, v)
+            for k in (0.8, -0.8, 1.4, -1.4) for a in (1, 0.5)]
+    p, two = min(fits, key=lambda t: t[1])
+    _, h1, x1, y1, s1, h2, x2, y2, s2 = p
+
+    def inside(a, b):
+        a, b = int(round(a)), int(round(b))
+        return 0 <= b < mask.shape[0] and 0 <= a < mask.shape[1] and bool(mask[b, a])
+
+    gap = float(np.hypot(x1 - x2, y1 - y2))
+    peanut = (inside(x1, y1) and inside(x2, y2) and gap > s1 + s2 and gap * pixel_um > float(s["body_gap_um"])
+              and min(h1, h2) > float(s["body_dip"]) * max(h1, h2) and two < (1 - float(s["body_gain"])) * one)
+    if not peanut:
+        return None
+    oval = _fit_oval([bg, top, cx, cy, 1.2 * np.sqrt(w[1]), 1.2 * np.sqrt(w[0]), np.arctan2(u[1, 1], u[0, 1])], x, y, v)
+    return gap * pixel_um if two < float(s["body_vs_oval"]) * oval else None
+
+
+def overlap(a: tuple, b: tuple) -> float:
+    """How much of the smaller of two selections lies in the other (0 to 1); each is (x0, y0, mask) with the
+    image position of the mask's first pixel."""
+    (ax, ay, am), (bx, by, bm) = a, b
+    x0, y0 = max(ax, bx), max(ay, by)
+    x1, y1 = min(ax + am.shape[1], bx + bm.shape[1]), min(ay + am.shape[0], by + bm.shape[0])
+    small = min(am.sum(), bm.sum())
+    if x1 <= x0 or y1 <= y0 or not small:
+        return 0.0
+    return float((am[y0 - ay:y1 - ay, x0 - ax:x1 - ax] & bm[y0 - by:y1 - by, x0 - bx:x1 - bx]).sum() / small)
+
+
+def other_selections(rv, row: pd.Series, results: pd.DataFrame, fixed, pixel_um: float, cfg: dict | None = None,
+                     z_um: float | None = None) -> list:
+    """The selections near ``row``'s in the same image that also count as good: [(mark, (x0, y0, mask))], for
+    :func:`selection_check`'s ``others``. Empty when the EB itself is not good, since the spot then counts once.
+    ``results``: the image's FIJIDTAcc table. ``fixed(row)`` gives (moved row, fixed mask or None, DAPI stack)."""
+    from . import explain
+
+    iid, data = str(row["image_id"]), str(row.get("data", "raw"))
+
+    def good(r):
+        q = rv.eb(iid, int(r["Mark"]), data).get("quality", "")
+        return str(q if q and str(q) != "nan" else r.get("Quality", ""))[:1] == "G"
+
+    if not good(row) or len(results) < 2:
+        return []
+    at = moved_row(row, rv.eb(iid, int(row["Mark"]), data))
+    reach = 2 * int(round(explain._settings(cfg)["box_um"] / pixel_um / 2))
+    out = []
+    for _, r in results.iterrows():
+        if int(r["Mark"]) == int(row["Mark"]) or not good(r):
+            continue
+        m = moved_row(r, rv.eb(iid, int(r["Mark"]), data))
+        if any(abs(float(m[c]) - float(at[c])) >= reach for c in ("Center X", "Center Y")):
+            continue
+        r = r.copy()
+        r["image_id"], r["data"] = iid, data
+        m, mask, dapi = fixed(r)[:3]
+        v = explain.eb_view(dapi, m, pixel_um, cfg, z_um)
+        sel = np.asarray(mask, bool) if mask is not None and np.shape(mask) == v.box.shape else v.mask
+        out.append((int(r["Mark"]), (*box_origin(m, v.box.shape[0]), sel)))
+    return out
+
+
 def selection_check(dapi, row: pd.Series, pixel_um: float, cfg: dict | None = None, z_um: float | None = None,
-                    mask: np.ndarray | None = None, settings: dict | None = None) -> dict:
-    """Does this selection look wrong? Three signs, each a word in ``reasons`` (look-only: nothing is changed):
+                    mask: np.ndarray | None = None, settings: dict | None = None, others: list | tuple = ()) -> dict:
+    """Does this selection look wrong? Each sign is a word in ``reasons`` (look-only: nothing is changed):
 
     - ``tiny``: smaller than ``tiny_um2`` (0.25 µm²: in the lab's data most EBs of 0.3 to 0.5 µm² were real);
     - ``far slice``: measured ``slice_gap`` or more slices from the slice it was marked on (every clear bad
@@ -1125,7 +1270,12 @@ def selection_check(dapi, row: pd.Series, pixel_um: float, cfg: dict | None = No
     - ``off the mark``: its middle is more than ``off_um`` from where the EB was marked (User X/Y);
     - ``smaller than the spot``: the spot at the mark (smoothed, half-way between the box's background and the
       spot's peak, on the mark's slice or the measured one, not touching the box edge, so a MAC is never the
-      spot) is more than ``spot_ratio`` times the selection's area. This is a faint EB measured as a speck.
+      spot) is more than ``spot_ratio`` times the selection's area. This is a faint EB measured as a speck;
+    - ``two bodies``: peanut-shaped, two bright centres (:func:`two_bodies`), e.g. an EB and the MIC beside it;
+    - ``same EB twice``: at least ``same_overlap`` of it (or of the other, if smaller) is shared with the selection
+      of another good mark, so one EB would count twice (``others`` from :func:`other_selections`);
+    - ``one slice passed``: a good EB with fewer than ``min_slices`` slices that passed FIJIDTAcc's checks. That
+      slice is used even when it is blurred or shows only a speck. Not asked of a selection fixed by hand.
 
     ``mask``: a fixed selection on the (moved) row's box; FIJIDTAcc's own otherwise. Settings: :data:`CHECK`,
     overridden by ``cfg["review"]["selection_check"]`` and ``settings``."""
@@ -1180,7 +1330,21 @@ def selection_check(dapi, row: pd.Series, pixel_um: float, cfg: dict | None = No
                 spot, spot_z = a, z
         if spot > float(s["spot_ratio"]) * max(area, pixel_um**2):
             reasons.append("smaller than the spot")
-    return {"reasons": reasons, "area_um2": area, "offset_um": off, "spot_um2": spot, "spot_slice": spot_z,
+    gap = two_bodies(v.box, sel, pixel_um, s)
+    if gap:
+        reasons.append("two bodies")
+    same, shared = None, 0.0
+    if len(others):
+        here = (*box_origin(row, n), sel)
+        shared, same = max((overlap(here, o), m) for m, o in others)
+        if shared >= float(s["same_overlap"]):
+            reasons.append("same EB twice")
+        else:
+            same = None
+    passed, measured = passed_slices(row)
+    if mask is None and str(row.get("Quality", ""))[:1] == "G" and measured > 1 and passed < int(s["min_slices"]):
+        reasons.append("one slice passed")
+    return {"reasons": reasons, "gap_um": gap, "same_as": same, "passed": passed, "measured": measured, "area_um2": area, "offset_um": off, "spot_um2": spot, "spot_slice": spot_z,
             "slice": int(v.slice), "user_slice": int(float(user_z)) if user_z is not None and pd.notna(user_z) and str(user_z) != "" else None}
 
 
@@ -1196,6 +1360,12 @@ def check_text(c: dict) -> str:
             bits.append(f"measured on z{c['slice']}, marked on z{c['user_slice']}")
         elif r == "off the mark":
             bits.append(f"{c['offset_um']:.1f} µm off the mark")
+        elif r == "two bodies":
+            bits.append(f"peanut-shaped: maybe two bodies {c['gap_um']:.1f} µm apart (an EB and a MIC?)")
+        elif r == "same EB twice":
+            bits.append(f"same spot as EB {c['same_as']}: it counts twice")
+        elif r == "one slice passed":
+            bits.append(f"only {c['passed']} of {c['measured']} slices passed FIJIDTAcc's checks")
         else:
             bits.append(f"the spot at the mark is {c['spot_um2']:.1f} µm² (z{int(c['spot_slice'])})")
     return "; ".join(bits)
@@ -1236,19 +1406,26 @@ def check_selections(ws, data: str = "raw", progress=None) -> pd.DataFrame:
         big = stack.PlaneReader(p, dapi_c)
         saved = eb_stacks.Saved.of(Path(ws.root) / "images" / iid / eb_stacks.DIR)
         rows = []
+
+        def fixed(row):
+            st = rv.eb(iid, int(row["Mark"]), data)
+            r = moved_row(row, st)
+            crop = saved.crop(r) if saved is not None else None
+            dapi = stack.CropStack(big, crop, dapi_c) if crop is not None else big
+            mask = None
+            if st.get("selection") == "redrawn":
+                got = rv.load_selection(iid, int(row["Mark"]), data)
+                mask = got[0] if got else None
+            elif st.get("selection") == "threshold" and str(st.get("threshold", "")) != "":
+                mask = reselect(dapi, r, pixel, float(st["threshold"]), cfg, z_um)[0]
+            return r, mask, dapi
+
         try:
-            for _, row in res[res["image_id"].astype(str) == iid].iterrows():
-                st = rv.eb(iid, int(row["Mark"]), data)
-                r = moved_row(row, st)
-                crop = saved.crop(r) if saved is not None else None
-                dapi = stack.CropStack(big, crop, dapi_c) if crop is not None else big
-                mask = None
-                if st.get("selection") == "redrawn":
-                    got = rv.load_selection(iid, int(row["Mark"]), data)
-                    mask = got[0] if got else None
-                elif st.get("selection") == "threshold" and str(st.get("threshold", "")) != "":
-                    mask = reselect(dapi, r, pixel, float(st["threshold"]), cfg, z_um)[0]
-                c = selection_check(dapi, r, pixel, cfg, z_um, mask=mask)
+            mine = res[res["image_id"].astype(str) == iid]
+            for _, row in mine.iterrows():
+                r, mask, dapi = fixed(row)
+                near = other_selections(rv, row, mine, fixed, pixel, cfg, z_um)
+                c = selection_check(dapi, r, pixel, cfg, z_um, mask=mask, others=near)
                 rows.append({"image_id": iid, "data": data, "Mark": int(row["Mark"]),
                              "Selection check": ", ".join(c["reasons"]), "check_area_um2": round(c["area_um2"], 4),
                              "check_offset_um": round(c["offset_um"], 3), "check_spot_um2": round(c["spot_um2"], 4),
