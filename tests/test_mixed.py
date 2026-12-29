@@ -35,8 +35,27 @@ def test_names_groups_dates():
     assert mixed.batch_of("20210420_N2KO_set1") == "20210420"
     assert mixed.batch_of("WT__20210420_x.tif") == "20210420"
     assert mixed.batch_of("N2KO_set1") == ""
+    assert mixed.batch_of("20210719-20210720 (rep 1)__20210720_N2KO_marked__20210720_N2KO_set1.tif") == "20210720"
+    assert mixed.batch_of("20210816_SB210__20210819_sb210_set3.tif") == "20210819"
+    assert mixed.batch_of("20210816_SB210__set3.tif") == "20210816"  # no date in the file name: its folder's
     m = mixed.match_images(["20210420_A_1_marked", "B_2", "C_3"], ["20210420_A_1.tif", "sub__B_2.tif"])
     assert m == {"20210420_A_1_marked": "20210420_A_1.tif", "B_2": "sub__B_2.tif", "C_3": None}
+
+
+def test_dates_corrected_by_hand(tmp_path):
+    assert mixed.fixed_dates(tmp_path) == {}
+    f = tmp_path / "dates.csv"
+    f.write_text("\ufeffimage,date,note\n20210719_Twi8KO_set2_pos_2,20210819,typo\nsub__A_2_marked.tif,2021-08-20,\n,,\n", encoding="utf-8")
+    d = mixed.fixed_dates(tmp_path)
+    assert mixed.batch_of("20210819_Twi8KO__20210719_Twi8KO_set2_pos_2_marked.tif", fixed=d) == "20210819"
+    assert mixed.batch_of("20210719_Twi7KO_set2_pos_2_marked.tif", fixed=d) == "20210719"  # really that day
+    assert mixed.batch_of("other__A_2.tif", fixed=d) == "20210820"
+    ebs = pd.DataFrame({"group": "A", "image_id": ["20210719_Twi8KO_set2_pos_2.tif"], "Area": [1.0], "cell": [1]})
+    assert mixed.eb_table(ebs, "Area", dates=d)[0]["batch"].tolist() == ["20210819"]
+    assert mixed.cell_count_table(ebs.assign(EBs=1), dates=d)["batch"].tolist() == ["20210819"]
+    f.write_text("image,date\na,8/19/2021\n")
+    with pytest.raises(ValueError, match="20210819"):
+        mixed.fixed_dates(tmp_path)
 
 
 def test_cells_of_points_and_eb_table():

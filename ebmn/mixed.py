@@ -84,12 +84,43 @@ def match_images(labels, image_ids) -> dict[str, str | None]:
     return {lab: by_key.get(image_key(lab)) for lab in dict.fromkeys(labels)}
 
 
-def batch_of(name: str, pattern: str | None = r"(?:^|__)(\d{8})") -> str:
-    """Imaging date (or any batch) from the image name: the first ( ) of ``pattern``; '' if none."""
+DATE_PATTERN = r"(?:^|__)(\d{8})"
+DATES_FILE = "dates.csv"
+
+
+def fixed_dates(root: str | Path) -> dict[str, str]:
+    """Imaging dates corrected by hand: ``dates.csv`` in the workspace (columns ``image`` and ``date``, more
+    are ignored), for images whose file name has a typo. {image name: date}, for :func:`batch_of`."""
+    f = Path(root) / DATES_FILE
+    if not f.exists():
+        return {}
+    t = pd.read_csv(f, dtype=str, keep_default_na=False, encoding="utf-8-sig")
+    if not {"image", "date"} <= set(t.columns):
+        raise ValueError(f"{f}: needs the columns image and date")
+    out = {}
+    for image, date in zip(t["image"].str.strip(), t["date"].str.strip()):
+        if not image and not date:
+            continue
+        if not re.fullmatch(r"\d{4}([-/.]?)\d{2}\1\d{2}", date) or not image:
+            raise ValueError(f"{f}: {image or '(no image)'} has the date {date!r}, write it as 20210819")
+        out[_file_key(image)] = re.sub(r"\D", "", date)
+    return out
+
+
+def _file_key(name: str) -> str:
+    return image_key(str(name).rsplit("__", 1)[-1]).casefold()
+
+
+def batch_of(name: str, pattern: str | None = DATE_PATTERN, fixed: dict[str, str] | None = None) -> str:
+    """Imaging date (or any batch) of an image: from ``fixed`` (:func:`fixed_dates`) if it is there, else the
+    ( ) of ``pattern`` in its name; '' if none. The last match counts, so the date of the file goes before
+    that of its folder: a folder can cover two days (``20210719-20210720 (...)__20210720_N2KO_set1``)."""
     if not pattern:
         return ""
-    m = re.search(pattern, str(name))
-    return m.group(1) if m else ""
+    if fixed and (day := fixed.get(_file_key(name))):
+        return day
+    found = [m.group(1) for m in re.finditer(pattern, str(name))]
+    return found[-1] if found else ""
 
 
 def group_of(name: str, pattern: str) -> str | None:
@@ -134,9 +165,10 @@ def workspace_labels(ws):
 
 
 def eb_table(ebs: pd.DataFrame, measure: str = "Area", cell_col: str = "cell", group_col: str = "group",
-             image_col: str = "image_id", batch_pattern: str | None = r"(?:^|__)(\d{8})") -> tuple[pd.DataFrame, dict]:
+             image_col: str = "image_id", batch_pattern: str | None = DATE_PATTERN,
+             dates: dict[str, str] | None = None) -> tuple[pd.DataFrame, dict]:
     """The table the model needs: ``group, image_id, cell_id, value, batch``; and counts of what was left
-    out (EBs in no cell, in images without cells, without a value)."""
+    out (EBs in no cell, in images without cells, without a value). ``dates``: :func:`fixed_dates`."""
     t = ebs.copy()
     v = pd.to_numeric(t[measure], errors="coerce") if measure in t else pd.Series(np.nan, index=t.index)
     cell = pd.to_numeric(t[cell_col], errors="coerce") if cell_col in t else pd.Series(np.nan, index=t.index)
@@ -149,21 +181,21 @@ def eb_table(ebs: pd.DataFrame, measure: str = "Area", cell_col: str = "cell", g
         "image_id": t[image_col].astype(str).values,
         "cell_id": (t[image_col].astype(str) + ":" + cell[keep].astype(int).astype(str)).values,
         "value": v[keep].astype(float).values,
-        "batch": [batch_of(i, batch_pattern) for i in t[image_col].astype(str)],
+        "batch": [batch_of(i, batch_pattern, dates) for i in t[image_col].astype(str)],
     })
     info["used"] = len(out)
     return out, info
 
 
 def cell_count_table(cells: pd.DataFrame, group_col: str = "group", count: str = "EBs",
-                     batch_pattern: str | None = r"(?:^|__)(\d{8})") -> pd.DataFrame:
+                     batch_pattern: str | None = DATE_PATTERN, dates: dict[str, str] | None = None) -> pd.DataFrame:
     """EBs per cell for the count model: ``group, image_id, EBs, batch`` (flagged cells already out)."""
     if cells is None or not len(cells):
         return pd.DataFrame(columns=["group", "image_id", "EBs", "batch"])
     c = cells[pd.to_numeric(cells[count], errors="coerce").notna()]
     return pd.DataFrame({"group": c[group_col].astype(str).values, "image_id": c["image_id"].astype(str).values,
                          "EBs": pd.to_numeric(c[count]).astype(int).values,
-                         "batch": [batch_of(i, batch_pattern) for i in c["image_id"].astype(str)]})
+                         "batch": [batch_of(i, batch_pattern, dates) for i in c["image_id"].astype(str)]})
 
 
 # ---------------------------------------------------------------------- old result spreadsheets
@@ -427,11 +459,12 @@ def from_workspace(ws, groups, paths: list[str], control: str | None = None, dat
         raise ValueError("no measured EBs in these groups")
     ebs = ebs.copy()
     ebs["cell"] = cells_of_points(ebs, workspace_labels(ws))
-    table, info = eb_table(ebs, measure)
+    dates = fixed_dates(ws.root)
+    table, info = eb_table(ebs, measure, dates=dates)
     ct = None
     if len(cells):
         _, cl = compare_cells(cells, groups, paths, count="ebs_good" if good_only else "ebs_marked")
-        ct = cell_count_table(cl)
+        ct = cell_count_table(cl, dates=dates)
     folder = folder or ws.results_dir / "mixed_model" / f"{measure}_{data}"
     if "cfg" not in kw and ws.settings.get("config"):
         try:
@@ -472,7 +505,7 @@ def from_table(path: str | Path, control: str, group_pattern: str = r"^[^_]+_([^
         t["image_id"] = t["image_id"].fillna(t["Label"].map(image_key))
     else:
         raise ValueError("the table has no Cell column: give a workspace with the images' cells outlined")
-    table, info = eb_table(t, measure)
+    table, info = eb_table(t, measure, dates=fixed_dates(ws.root) if ws is not None else None)
     if note:
         info["note"] = note
     folder = folder or Path(path).with_suffix("").parent / f"{Path(path).stem}_mixed_model"

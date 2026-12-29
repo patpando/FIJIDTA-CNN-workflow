@@ -69,6 +69,18 @@ def test_spelling_of_a_strain_does_not_split_its_day(ws):
     assert (t.groupby("strain")["set"].value_counts().unstack()["test"] >= 1).all()
 
 
+def test_corrected_date_does_not_split_a_day(ws):
+    sb = [i for i in ws.manifest()["image_id"] if "SB210" in i]
+    rows = [(sb[0], "SB210", "20210401", "train"), (sb[2], "SB210", "20210402", "test")]
+    masks._save_images(ws, pd.DataFrame(rows, columns=["image_id", "strain", "date", "set"]).assign(done=False, done_by="", done_at=""), "cell")
+    (ws.root / "dates.csv").write_text("image,date\n" + "".join(f"{i},20210401\n" for i in sb[2:4]))
+    assert masks.strain_and_date(ws, sb)["date"].tolist() == ["20210401"] * 4 + ["20210403"] * 2
+    assert masks.mark_done(ws, sb[3])["set"] == "test"
+    t, notes = masks.pick(ws, 8)
+    assert not sessions(t, "test") & sessions(t, "train") and "moved from test to train" in notes[0]
+    assert set(t.loc[t["image_id"].isin(sb[2:4]), "date"]) == {"20210401"}
+
+
 def test_images_in_no_group_are_left_out(ws):
     from ebmn.groups import Groups
 

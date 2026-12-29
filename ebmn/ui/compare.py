@@ -176,7 +176,8 @@ class CompareWindow(QWidget):
             self.random.addItem(label, key)
         self.random.setToolTip("<p style='white-space:normal'>What EBs share. Cell: EBs of one cell are alike "
                                "(Gamma GLMM, measure ~ group + (1 | cell)). Image and date add the image and the "
-                               "imaging day (date = the 8 digits at the start of the file name).</p>")
+                               "imaging day (date = the 8 digits at the start of the file name; "
+                               "a typo there is corrected in dates.csv in the output folder).</p>")
         row.addWidget(self.random, 1)
         self.mixed_btn = self._button(row, "Run mixed model", lambda: self.run_mixed())
         self.mixed_btn.setToolTip("<p style='white-space:normal'>Runs in R (glmmTMB, emmeans). Needs cells "
