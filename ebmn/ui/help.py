@@ -222,9 +222,10 @@ HELP: dict[str, tuple[str, str, str | None]] = {
     "subtract": (
         "Show the other channels minus an autofluorescence channel. For looking only: DAPI is measured raw.",
         "Each fluorescence channel is shown as signal − factor × (autofluorescence − its background). With "
-        "<b>auto</b>, the factor is fitted on the middle slice from the dim pixels (below the 95th percentile), "
-        "where nearly all light is autofluorescence, so the real stain hardly counts. Set a factor yourself if it "
-        "removes too much or too little. Subtraction can also remove real signal (Leica's note on "
+        "<b>auto</b>, the factor comes from the cells on the middle slice, without the MACs: how much brighter they are "
+        "than the empty slide in the channel, divided by the same in the autofluorescence channel. A stain in small "
+        "spots hardly counts; if your stain fills the whole cell, or no empty slide is in view, set the factor "
+        "yourself. Subtraction can also remove real signal (Leica's note on "
         "autofluorescence), which is why FIJIDTAcc always gets the raw DAPI channel. DAPI minus "
         "autofluorescence is added as an extra layer, switched off.", None),
     "eb_channels": (

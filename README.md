@@ -128,8 +128,8 @@ magma, green, magenta and more. Colors are remembered per channel; until you pic
 uses colorblind-friendly defaults: DAPI cyan, DIC black and white, the others red, magenta or
 yellow. **Channels…** says what each channel is (for example 1 DIC, 2 DAPI, 4 autofluorescence),
 its color, and whether it goes in the merge, so you can merge only the channels you need. It can
-also show the other channels minus an autofluorescence channel (factor fitted automatically, or
-set by you); that is for looking only, FIJIDTAcc always measures the raw DAPI. Names, colors and
+also show the other channels minus an autofluorescence channel (factor fitted on the cells
+automatically, or set by you); that is for looking only, FIJIDTAcc always measures the raw DAPI. Names, colors and
 choices are kept for the whole output folder. **Channels side by side** saves a picture of the
 current slice with every channel next to each other plus the merge, marks circled
 (`images/<image>/channels_slice<n>.png`). *Image info* shows each image's size, slices, depth

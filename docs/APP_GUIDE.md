@@ -215,7 +215,8 @@ Click **Channels…**:
 
 1. **Name the channel** *autofluorescence*.
 2. **Subtract:** pick that channel.
-3. **factor:** how much of it to take away. Leave it on *auto* first. Set a higher number if glow is left, a lower one if real
+3. **factor:** how much of it to take away. Leave it on *auto* first: the app compares how much brighter the cells (without
+   their MACs) are than the empty slide in both channels. If your stain fills the whole cell, set the factor yourself. Set a higher number if glow is left, a lower one if real
    signal goes away. Then click **OK**.
 
 Now click **Load other channels**. The layer list has the subtracted channels:
@@ -228,7 +229,7 @@ Now click **Load other channels**. The layer list has the subtracted channels:
 
 The message under the buttons gives the factor used for each channel. **Channels side by side** saves the subtracted
 channels as a picture. The app stretches the contrast of each layer by itself, so the empty background can look brighter
-after subtracting; it is not.
+after subtracting; it is not, it keeps its level.
 
 **Always look at the autofluorescence channel by itself first.** These made-up cells show why (channel 3 has the same
 brightness scale before and after):
