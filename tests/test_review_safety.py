@@ -573,6 +573,20 @@ def test_duplicate_marks_are_named_and_g_asks(app):
     assert len(asked) == 1 and Review(widget.ws).eb("a.tif", 5)["quality"] == "G"
 
 
+def test_one_eb_measured_from_two_centres_warns_until_one_is_bad(app):
+    widget, win, a, _ = app
+    _, pts, _ = made_up_cells()
+    near = pts.iloc[[0]].assign(x=pts["x"].iloc[0] + 1)  # not the same centre, so FIJIDTAcc counts both
+    widget.ws.save_results(a, table(pd.concat([pts, near], ignore_index=True), ("G", "G", "G", "B", "G")))
+    win.reload()
+    row = next(r for r in win.rows if r.key == ("a.tif", 5, "raw"))
+    row.refresh(draw=True)
+    assert "Duplicate" not in row.title.text() and "same spot as EB 1: it counts twice" in row.title.text()
+    win.review.set_eb("a.tif", 1, "quality", "B")
+    row.refresh(draw=True)
+    assert "counts twice" not in row.title.text()
+
+
 def test_duplicates_need_the_same_centre():
     t = pd.DataFrame({"Mark": [2, 1, 3], "Center X": [5.5, 5.5, 6.5], "Center Y": 1.0})
     assert [None if pd.isna(x) else x for x in duplicates(t)] == [1, None, None]

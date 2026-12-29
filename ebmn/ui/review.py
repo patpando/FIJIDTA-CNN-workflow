@@ -2067,12 +2067,17 @@ class ReviewWindow(QWidget):
 
     def selection_check(self, row: pd.Series) -> str:
         """What looks wrong with this EB's (fixed) selection, as one line; "" = looks fine (:func:`ebmn.review.selection_check`)."""
-        from ..review import check_text, selection_check
+        from ..review import check_text, other_selections, selection_check
 
-        d = self.image_data(str(row["image_id"]))
+        iid = str(row["image_id"])
+        d = self.image_data(iid)
         try:
             r, mask, dapi, _ = self.fixed(row)
-            return check_text(selection_check(dapi, r, d.pixel_um, self.cfg, d.z_um, mask=mask))
+            near = []
+            if pd.isna(row.get("duplicate_of", pd.NA)):  # an exact duplicate has its own line
+                near = other_selections(self.review, row, self.review._image_results(iid, str(row.get("data", "raw"))),
+                                        self.fixed, d.pixel_um, self.cfg, d.z_um)
+            return check_text(selection_check(dapi, r, d.pixel_um, self.cfg, d.z_um, mask=mask, others=near))
         except Exception:  # noqa: BLE001 - a check must never stop the review
             return ""
 

@@ -240,8 +240,10 @@ macronuclei (MACs) and micronuclei (MICs) are counted as well; an EB lying over 
    (9 µm), and channel 3 at the same spot. Press **G** (good), **B** (bad) or **S** (saturated) for your quality call (it moves to the
    next EB), **M** / **N** if the channel-3 signal is / is not a mitotic MIC, **O** if the outline is
    right. Each row shows the area, threshold and slice; an orange **Selection looks wrong** line means the
-   outline is tiny, on a slice 3 or more away from your mark, off the mark, or much smaller than the spot at
-   the mark. If the outline is wrong, click **Fix…**: move the **Slice** slider to where the EB is, press
+   outline is tiny, on a slice 3 or more away from your mark, off the mark, much smaller than the spot at
+   the mark, peanut-shaped (maybe two bodies: look for a MIC beside the EB), on the same spot as another good EB
+   (call one of them **B**, or it counts twice), or that only one slice passed FIJIDTAcc's checks (often a blurred
+   one: look at the other slices). It is only a warning, many of these EBs are fine. If the outline is wrong, click **Fix…**: move the **Slice** slider to where the EB is, press
    **Fit to the EB** (or move Black / White) so a faint EB next to a bright MAC shows, and outline it with a
    **Threshold** (click the EB to centre it), a **Circle** (press on its middle, drag to its edge) or **Points**
    clicked around it; the plot below shows the EB's brightness on every slice. **Use this selection**: the EB

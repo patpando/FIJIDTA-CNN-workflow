@@ -149,7 +149,8 @@ def main(argv: list[str] | None = None) -> int:
     rv.add_argument("action", choices=["sample", "labels", "tables", "summary", "checks"],
                     help="sample: random EBs spread over groups; labels: answer key for 'ebmn tune --labels'; "
                          "tables: results/reviewed_results.csv + reviewed_cells.csv + counts per image and group; summary: what was reviewed; "
-                         "checks: find selections that look wrong (tiny, far slice, off the mark, smaller than the spot) "
+                         "checks: find selections that look wrong (tiny, far slice, off the mark, smaller than the spot, "
+                         "two bodies, same EB twice, only one slice passed) "
                          "-> results/selection_checks.csv")
     rv.add_argument("-w", "--workspace", required=True)
     rv.add_argument("-n", type=int, default=300, help="sample: EBs")
@@ -256,7 +257,7 @@ def main(argv: list[str] | None = None) -> int:
             t = review.check_selections(ws, progress=lambda k, n, iid: print(f"[{k + 1}/{n}] {iid}", flush=True))
             bad = t[t["Selection check"].astype(str) != ""]
             print(f"{len(bad)} of {len(t)} selections look wrong -> {ws.root / 'results' / 'selection_checks.csv'}")
-            for reason in ("tiny", "far slice", "off the mark", "smaller than the spot"):
+            for reason in review.CHECK_REASONS:
                 print(f"  {reason}: {int(t['Selection check'].astype(str).str.contains(reason).sum())}")
         else:
             print(review.Review(ws).summary_text())
