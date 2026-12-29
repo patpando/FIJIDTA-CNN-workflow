@@ -214,6 +214,9 @@ class EBMNWidget(QWidget):
         self.channel = QSpinBox(minimum=1, maximum=8)
         form.addRow(self._label("DAPI channel", "channel"), self.channel)
         self.channel.valueChanged.connect(self._channel_changed)
+        self.min_pixels = QSpinBox(minimum=1, maximum=9999, suffix=" pixels")
+        self.min_pixels.valueChanged.connect(self._min_pixels_changed)
+        form.addRow(self._label("Smallest EB", "min_pixels"), self.min_pixels)
         self.weights = self._path_row(form, self._label("CNN weights", "weights"), "Model weights (*.pth *.pt)")
         self.engine = QComboBox()
         self.engine.addItem("Python (fast, same results)", "python")
@@ -710,6 +713,32 @@ class EBMNWidget(QWidget):
         if getattr(self, "ws", None) is not None:
             self.ws.save_settings(uses=self.uses(), config=self.settings_name())
             self._psf_changed()
+        self._show_min_pixels()
+
+    def _show_min_pixels(self):
+        """The smallest EB of this output folder and body type (else the body type's own), in the box and the settings."""
+        saved = (self.ws.settings.get("min_pixels") or {}) if getattr(self, "ws", None) is not None else {}
+        body = self.uses()["body"]
+        n = int(saved.get(body, compose(**self.uses())["fijidtacc"]["min_pixels"]))
+        self.cfg["fijidtacc"]["min_pixels"] = n
+        self.min_pixels.blockSignals(True)
+        self.min_pixels.setValue(n)
+        self.min_pixels.blockSignals(False)
+        self._show_min_area()
+
+    def _show_min_area(self):
+        px = (getattr(self, "calib", None) or {}).get("pixel_um", (None,))[0]
+        area = f" = {self.min_pixels.value() * px * px:.2f} µm²" if px else ""
+        self.min_pixels.setSuffix(" pixels" + area)
+
+    def _min_pixels_changed(self, n: int):
+        """Used by the next measurement; results already made keep the calls they were made with."""
+        self.cfg["fijidtacc"]["min_pixels"] = n
+        self._show_min_area()
+        if self.ws is not None:
+            self.ws.save_settings(min_pixels={**(self.ws.settings.get("min_pixels") or {}), self.uses()["body"]: n})
+        if self.results is not None and len(self.results):
+            self._say("Saved. Measure again to use it: the results shown were made with the size before.")
 
     def _channel_changed(self, _):
         if self.ws is not None:
@@ -813,6 +842,7 @@ class EBMNWidget(QWidget):
             self.set_uses(self.ws.settings["uses"])  # this output folder's body type, objective, microscope
         else:
             self.ws.save_settings(uses=self.uses(), config=self.settings_name())
+        self._show_min_pixels()
         self.workspace_dir.setText(str(self.ws.root))
         self.groups = Groups(self.ws.root)
         self._groups_changed()
@@ -1335,6 +1365,7 @@ class EBMNWidget(QWidget):
             edit.blockSignals(True)
             edit.setValue(value or 0.0)
             edit.blockSignals(False)
+        self._show_min_area()
         na = self.psf_na.value()
         self.na_row.set_state(f"{na:.2f}" if na else None, "set by you" if na else "")
 

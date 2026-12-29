@@ -6,7 +6,7 @@ image:
 fijidtacc:                 # all sizes in microns, so they carry over between magnifications
   engine: python           # python (ebmn/fijidtacc.py, same table, faster) or fiji (the macro in Fiji)
   line_width_um: 0.85
-  min_area_px: 1
+  min_pixels: 2            # smallest selection that can be Good, in pixels (the macro's own minimum); EBs: bodies/eb.yaml
   title_cut: _set
   grayscale: true
   double_header: true

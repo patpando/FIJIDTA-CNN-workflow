@@ -31,6 +31,8 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("--fiji", help="Fiji launcher (default: $FIJI_EXE); only for --engine fiji")
     m.add_argument("--engine", choices=["python", "fiji"],
                    help="python (default, same results, faster) or fiji (runs the macro in Fiji)")
+    m.add_argument("--min-pixels", type=int, metavar="N",
+                   help="smallest selection that can be Good, in pixels (default: 9 for EBs, 2 for other bodies)")
     m.add_argument("--keep-images", action="store_true",
                    help="also keep FIJIDTAcc's EB images (image stacks and masks come from Fiji)")
     m.add_argument("--deconvolved", action="store_true",
@@ -184,6 +186,9 @@ def main(argv: list[str] | None = None) -> int:
         cfg = load_config(a.config)
         if a.deconvolved:
             cfg["fijidtacc"]["saturated_value"] = 65535
+        if a.min_pixels is not None:
+            cfg["fijidtacc"]["min_pixels"] = a.min_pixels
+            cfg["fijidtacc"].pop("min_area_px", None)
         r = run_measure(cfg, a.images, a.out_dir, a.fiji, engine=a.engine, keep_images=a.keep_images)
         sys.stdout.write(r.stdout)
         sys.stderr.write(r.stderr)

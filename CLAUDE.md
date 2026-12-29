@@ -120,6 +120,9 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
 - `ebmn/tune.py`: `ebmn tune`, random search + grouped k-fold CV on 80% of images, locked 20% test set
   (`split.csv`, looks counted in `test_log.csv`). Ground truth is the user's Good/Bad calls (FIJIDTAcc) or
   marks (CNN), never FIJIDTAcc's own output (circular). `docs/TUNING.md`.
+- `fijidtacc: min_pixels`: smallest selection that can be Good (`bodies/eb.yaml` 9, else 2 = the macro's default); app *Smallest EB*
+  (saved per body type), `ebmn measure --min-pixels`. The macro gets `minAreaPixels = min_pixels - 1.5` (`fijidtacc.macro_min_area`):
+  the limit sits half a pixel lower, else rounding rejects exact 9-pixel EBs at some pixel sizes. `whole.py` keeps MACs / MICs at 2.
 - `ebmn/autothreshold.py`: ImageJ 1.54f AutoThresholder methods (for `threshold_method`, the macro's
   commented-out `threshSweep`), checked against ij.jar. `watershed_bias`, `gaussian_sigma`, `threshold_method`
   are macro constants: Python engine only, defaults = macro, so golden is unchanged.

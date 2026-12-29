@@ -1055,6 +1055,8 @@ def quality_checks(v: EBView, cfg: dict | None = None) -> dict:
     """FIJIDTAcc's quality criteria for the measured selection: centroid and centre of mass inside the
     first circle (radius '1st Radius um', at least the minimum), no box corner/edge selected, circularity
     and area above their minimums. Redrawn from the outline; circularity is FIJIDTAcc's own value."""
+    from .fijidtacc import min_pixels
+
     s = _settings(cfg)
     px = v.pixel_um
     n = v.box.shape[0]
@@ -1074,13 +1076,15 @@ def quality_checks(v: EBView, cfg: dict | None = None) -> dict:
         return (np.floor(p[0]) + 0.5 - c) ** 2 + (np.floor(p[1]) + 0.5 - c) ** 2 <= r ** 2
 
     circ = float(v.row.get("circularity", np.nan))
+    least = min_pixels((cfg or {}).get("fijidtacc", cfg or {}))
     edge = bool(m[0].any() or m[-1].any() or m[:, 0].any() or m[:, -1].any())
     return {"radius_px": r, "centroid": cen, "com": com,
             "criteria": [("Centroid inside first circle", inside(cen)),
                          ("Center of mass inside first circle", inside(com)),
                          ("Corner/edge not selected", not edge),
                          (f"Circularity {circ:.2f} > minimum 0.5", bool(circ > 0.5)),
-                         (f"Area {v.area:.2f} µm² > minimum (1 pixel)", bool(v.area > px * px))]}
+                         (f"Area {v.area:.2f} µm² ≥ {least * px * px:.2f} ({least} pixels)",
+                          bool(v.area >= (least - 0.5) * px * px))]}
 
 
 def quality_frame(v: EBView, cfg: dict | None = None):

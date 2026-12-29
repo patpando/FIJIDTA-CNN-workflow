@@ -25,7 +25,6 @@ ARG_NAMES = {
     "min_circle_radius_um": "minCirc_um",
     "z_search_um": "zVol_um",
     "context_box_um": "bigBoxmicrons",
-    "min_area_px": "minAreaPixels",
     "min_circularity": "circularity",
     "saturated_value": "saturated",
     "title_cut": "letter",
@@ -41,6 +40,8 @@ PYTHON_ONLY = {"watershed_bias": 0.25, "gaussian_sigma": 0.0, "threshold_method"
 
 def build_args(cfg: dict[str, Any], img_dir: str | Path, out_dir: str | Path) -> str:
     """Build the ``key=value;...`` argument string the macro reads in headless mode."""
+    from .fijidtacc import macro_min_area
+
     pairs = {"imgDir": _dir(img_dir), "saveImg": _dir(out_dir), "channel": cfg["image"]["dapi_channel"]}
     changed = [k for k, v in PYTHON_ONLY.items() if k in cfg.get("fijidtacc", {}) and cfg["fijidtacc"][k] != v]
     if changed:
@@ -50,6 +51,7 @@ def build_args(cfg: dict[str, Any], img_dir: str | Path, out_dir: str | Path) ->
         if key in cfg.get("fijidtacc", {}):
             v = cfg["fijidtacc"][key]
             pairs[name] = str(v).lower() if isinstance(v, bool) else v
+    pairs["minAreaPixels"] = macro_min_area(cfg.get("fijidtacc"))
     for k, v in pairs.items():
         if ";" in str(v):
             raise ValueError(f"';' is not allowed in macro argument {k}={v!r}")
@@ -141,11 +143,13 @@ def run_measure(cfg: dict[str, Any], img_dir: str | Path, out_dir: str | Path, f
                 progress=None) -> subprocess.CompletedProcess:
     """FIJIDTAcc on the premarked TIFFs in ``img_dir`` with either engine; same outputs (``<title>.csv``
     and ``Log.txt``) in ``out_dir``. Returns a CompletedProcess like :func:`run_fijidtacc`."""
+    from .fijidtacc import min_pixels
+
     which, note = engine_for(cfg, engine, fiji_exe, keep_images)
+    note = (note + "\n" if note else "") + f"Smallest EB: {min_pixels(cfg.get('fijidtacc'))} pixels"  # kept in fiji_log.txt
     if which == "fiji":
         r = run_fijidtacc(cfg, img_dir, out_dir, fiji_exe, timeout=timeout, progress=progress)
-        if note:
-            r.stdout = note + "\n" + (r.stdout or "")
+        r.stdout = note + "\n" + (r.stdout or "")
         return r
     from . import fijidtacc
 
@@ -153,4 +157,4 @@ def run_measure(cfg: dict[str, Any], img_dir: str | Path, out_dir: str | Path, f
     fijidtacc.run(img_dir, out_dir, cfg, save_boxes=keep_images, progress=step)
     log = (Path(out_dir) / "Log.txt").read_text()
     return subprocess.CompletedProcess(["ebmn.fijidtacc", str(img_dir)], 0,
-                                       ((note + "\n") if note else "") + "FIJIDTAcc (Python engine)\n" + log, "")
+                                       note + "\nFIJIDTAcc (Python engine)\n" + log, "")
