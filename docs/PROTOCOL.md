@@ -81,6 +81,14 @@ and paste.
      them.
    - **DAPI channel:** 2 for Lee lab stacks. Only this channel is loaded, which keeps big stacks
      fast.
+   - **Smallest EB:** the fewest pixels an outline needs to be Good, 9 (3 × 3) for EBs and 2 for other bodies. At 40x even a
+     single point of DAPI should blur over about 4 pixels (an estimate), so an outline of 2 or 3 pixels is too small to trust. In the test
+     on the thesis images 9 pixels lost none of the 1,769 Good EBs, and empty spots called Good fell from 27% to 9% (220
+     spots) and from 32% to 14% (1,000 new spots), so you still have to mark the EBs yourself. The smallest Good EB
+     there is exactly 9 pixels: lower the number if yours are smaller. It counts pixels, as the macro does; at another
+     pixel size, look at the µm² shown beside it (9 pixels are 0.26 µm² at 0.17 µm per pixel, 0.10 µm² at 0.108). It
+     applies from the next time you measure; use one number for all images you compare. The number used is written in
+     each image's `fiji_log.txt`. MACs and MICs are not affected.
    - **CNN weights:** the `.pth` file to use.
    - **Measure with:** *Python* (the default) runs FIJIDTAcc rewritten in Python: the same steps
      and the same results as the macro, in a few seconds per image and without starting Fiji.
@@ -612,6 +620,7 @@ panel.
 | Start the app | `conda activate ebmn` then `ebmn ui` |
 | Find EBs in a whole folder, no review | `ebmn detect "<folder>" -o points.csv --workspace "<folder>\ebmn_output"` |
 | Measure premarked TIFFs (Python engine) | `ebmn measure "<premarked folder>" out\` |
+| Another smallest EB, in pixels | `ebmn measure "<premarked folder>" out\ --min-pixels 4` |
 | Measure in Fiji instead | `ebmn measure "<premarked folder>" out\ --engine fiji --fiji "<Fiji launcher>"` |
 | Saturated pixels only inside the EB's selection | `ebmn measure "<premarked folder>" out\ --saturation selection` |
 | Outline cells, EBs per cell | `ebmn cells "<data folder>" -w "<output folder>"` |
