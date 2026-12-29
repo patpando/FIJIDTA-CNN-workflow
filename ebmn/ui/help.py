@@ -59,6 +59,14 @@ HELP: dict[str, tuple[str, str, str | None]] = {
         "good or bad by the other rules. Areas and intensities are the same either way. It is used the next time you "
         "measure, needs <b>Measure with: Python</b>, and results made with it have a <i>Saturation check</i> column. "
         "Use one choice for all images you compare.", None),
+    "min_pixels": (
+        "The smallest outline that can be a Good EB, in pixels. Smaller ones are rated Bad. EBs start at 9 (3 × 3).",
+        "At 40x even a single point of DAPI is blurred over about 4 pixels, so an outline of 2 or 3 pixels is too small to "
+        "trust. With <b>9 pixels</b> no Good EB of the thesis is lost, and empty spots called Good fell from 27% to 9% "
+        "(220 spots) and from 32% to 14% (1,000 new spots). Lower it if your real EBs are smaller; the size in µm² beside "
+        "it is for the open image, so check it when your pixels are bigger or smaller. FIJIDTAcc's own minimum is 2 pixels. "
+        "It is used the next time you measure. Use one choice for all images you compare. Macronuclei and "
+        "micronuclei are not affected.", None),
     "fiji": (
         "The Fiji launcher, e.g. ImageJ-win64.exe or fiji-windows-x64.exe. Only needed to measure with Fiji.",
         "Point this at the Fiji program once if you want to measure with Fiji. FIJIDTAcc then runs in Fiji in "

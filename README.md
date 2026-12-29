@@ -82,6 +82,8 @@ output folders are separate, so updating never touches results.
      confocal works as well as EBs at 63x. Add your own as YAML files in `configs/bodies`,
      `configs/objectives` or `configs/microscopes`.
    - **DAPI channel** (2 for Lee lab stacks; only this channel is loaded) and **CNN weights**.
+   - **Smallest EB:** outlines with fewer pixels are rated Bad: 9 pixels (3 × 3) for EBs, 2 (the macro's own minimum)
+     for other bodies. Used the next time you measure.
    - **Measure with:** *Python* (default: FIJIDTAcc rewritten in Python, same table, seconds
      instead of minutes) or *Fiji* (runs the macro in Fiji; then set the **Fiji launcher**). See
      [FIJIDTAcc in Python](fiji/PYTHON_ENGINE.md).
@@ -651,6 +653,7 @@ ebmn ui [stack.tif]                                            # the app
 ebmn detect "<folder>" -o points.csv --workspace "<folder>/ebmn_output"   # CNN candidates
 ebmn measure "<premarked folder>" out/                         # FIJIDTAcc (Python engine)
 ebmn measure "<premarked folder>" out/ --saturation selection  # S only for saturated pixels in the EB itself
+ebmn measure "<premarked folder>" out/ --min-pixels 4          # smallest EB (default 9 pixels)
 ebmn measure "<premarked folder>" out/ --engine fiji --fiji "<Fiji launcher>"  # the macro in Fiji
 ebmn cells "<data folder>" -w "<output folder>"                # outline cells, EBs per cell
 ebmn review sample -w "<output folder>" -n 300                # random review sample over groups

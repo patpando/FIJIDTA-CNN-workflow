@@ -68,9 +68,11 @@ def _uint16(a: np.ndarray) -> np.ndarray:
 
 
 def _engine(cfg: dict | None, px: float, z_um: float, **changed):
+    """The EB settings except the smallest size: MACs and MICs have their own (MIN_MAC_UM2, MIN_MIC_UM2)."""
     from . import fijidtacc
 
-    return fijidtacc.Engine({"fijidtacc": {**((cfg or {}).get("fijidtacc") or {}), **changed}}, px, px, z_um)
+    f = {k: v for k, v in ((cfg or {}).get("fijidtacc") or {}).items() if k not in ("min_pixels", "min_area_px")}
+    return fijidtacc.Engine({"fijidtacc": {**f, **changed}}, px, px, z_um)
 
 
 def _selection(box):

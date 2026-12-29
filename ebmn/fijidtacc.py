@@ -43,7 +43,6 @@ DEFAULTS = {
     "min_circle_radius_um": 0.5,
     "z_search_um": 9.0,
     "context_box_um": 50.0,
-    "min_area_px": 1.0,
     "min_circularity": 0.5,
     "saturated_value": 4095.0,
     "title_cut": "_set",
@@ -64,10 +63,34 @@ DIRECTIONS = ["leftIntensity", "topLeftIntensity", "topIntensity", "topRightInte
               "botRightIntensity", "botIntensity", "botLeftIntensity"]  # line i = 0..7
 
 
+MACRO_MIN_PIXELS = 2  # the macro's default: its dialog's 1 lets 2 pixels and more through
+
+
 def settings(cfg: dict | None) -> dict:
     f = dict(DEFAULTS)
     f.update((cfg or {}).get("fijidtacc", {}) or {})
     return f
+
+
+def min_pixels(f: dict | None) -> int:
+    """The smallest selection that can be Good, in pixels, from the ``fijidtacc`` settings: ``min_pixels``, or
+    in older config files ``min_area_px``, the number in the macro's dialog (one less than what passes)."""
+    f = f or {}
+    if "min_area_px" in f:
+        if "min_pixels" in f:
+            raise ValueError("set min_pixels or min_area_px (the macro's number, one less), not both")
+        return int(f["min_area_px"]) + 1
+    n = f.get("min_pixels", MACRO_MIN_PIXELS)
+    if isinstance(n, bool) or not isinstance(n, (int, float)) or n != int(n) or n < 1:
+        raise ValueError(f"min_pixels {n!r}: use a whole number of pixels, 1 or more")
+    return int(n)
+
+
+def macro_min_area(f: dict | None) -> float:
+    """``minAreaPixels`` for the macro, whose limit is ``pixelWidth^2 * (minAreaPixels + 1)``. Both engines put the
+    limit half a pixel below the minimum: at exactly 9 pixels, rounding (9 * pw * pw < pw * pw * 9) would
+    reject a 9-pixel EB at about 1 in 6 pixel sizes."""
+    return min_pixels(f) - 1.5
 
 
 # ------------------------------------------------------------------------------------- the lines
@@ -164,7 +187,7 @@ class Engine:
         self.line_len_px = (self.box_um / 2) / self.pw
         self.line_w_px = float(s["line_width_um"]) / self.pw
         self.min_circ_um = float(s["min_circle_radius_um"])
-        self.min_area_um = (self.pw * self.pw) * (float(s["min_area_px"]) + 1)
+        self.min_area_um = (self.pw * self.pw) * (macro_min_area(s) + 1)
         self.circularity = float(s["min_circularity"])
         self.saturated = float(s["saturated_value"])
         self.upper = self.saturated
