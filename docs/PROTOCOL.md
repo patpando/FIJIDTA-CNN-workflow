@@ -149,10 +149,11 @@ files (deconvolved stacks, FIJIDTAcc's per-EB images) are only saved if you tick
 *Saving* box.
 
 **Check how an EB was measured:** after measuring, select an EB in the results table and click
-**Explain selected EB**. You get an animation made from your own EB: the slices stacking up, DTA
-pass 1 from your click (the first circle), the box re-centring on the brightest pixel (HIP), DTA
-pass 2 from the HIP, the quality checks, and a table of every slice with its area and mean. The
-numbers are FIJIDTAcc's own. **EB figure** makes a publication-style panel (DAPI, other channel,
+**Explain selected EB**. You get an animation made from your own EB, in the order FIJIDTAcc works:
+DTA pass 1 from your click on your slice (the first circle), the box re-centring on the brightest
+pixel (HIP) in that circle, DTA pass 2 from the HIP and the quality checks (shown on one slice as the
+example), the same in every slice with its area and mean, and then the slice that is kept. The slices
+stacked in 3D and the result come last. The numbers are FIJIDTAcc's own. **EB figure** makes a publication-style panel (DAPI, other channel,
 merge, with insets) in black and white or colour.
 
 ![Explain selected EB: how FIJIDTAcc measured one EB, step by step](images/06_explain_EB1.gif)
