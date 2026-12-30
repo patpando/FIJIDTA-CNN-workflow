@@ -460,53 +460,53 @@ through), or the ⓘ next to any setting. All twenty-four are also in the
 
 1. **Fluorescence and DAPI:** DAPI sits in AT-rich DNA, absorbs UV (~358 nm) and emits blue
    (~461 nm); a dichroic mirror and filters let only that blue light reach the camera.
-2. **Magnification and NA:** magnification decides how big each pixel is (camera pixel ÷
-   magnification, 6.5 µm ÷ 40 ≈ 0.16 µm); NA decides how sharp the picture is.
-3. **Pixel size and area:** a wrong pixel size scales every area.
-4. **Numerical aperture:** a wider lens catches steeper light, so the blur spot shrinks
-   (0.61·λ/NA). Read NA off the objective barrel.
-5. **Slices:** each EB is sharpest on one slice; mark it there.
-6. **PSF and deconvolution:** how one point blurs in 3D, and how deconvolution undoes it (an
-   optional extra copy).
-7. **Filters the CNN sees:** top-hat, CLAHE and blur make EBs stand out.
-8. **CNN1:** a 50 px window slides over the image and scores each spot.
-9. **Training:** your kept marks (1) and deleted suggestions (0) teach the CNN.
-10. **One learning step, part 1: the guess:** a CNN small enough to show every number turns one
-    made-up patch into a guess, and the loss says how wrong it is.
-11. **One learning step, part 2: backpropagation:** the mistake travels back layer by layer and nudges
-    every weight up or down. The last picture compares this small CNN with CNN1 and CNN2.
-12. **Circularity:** 4π·area/perimeter²; FIJIDTAcc's default minimum is 0.5, and Watershed splits
-    EBs from touching nuclei.
-13. **CNN1 → FIJIDTAcc → CNN2:** after the mitotic MIC check, the good EBs' boxes and masks become the
-    U-Net's training data.
-14. **CNN2 (U-Net) as dots:** pixels and neurons, ReLU on the way, a sigmoid at the end gives each
-    pixel a probability of being EB.
-15. **Threshold in 3D:** one threshold cuts the same EB through every slice of the stack.
-16. **Derivative threshold analysis (DTA):** 8 lines out from the centre; where the brightness
-    drops fastest is the edge, and the mean of those 8 values is the EB's threshold.
-17. **Z-stack:** slices about 1 µm apart stack into a 3D volume; FIJIDTAcc checks every slice
-    within 9 µm and keeps the brightest good one.
-18. **Hand, threshold or algorithm:** one made-up circle whose real size is known (the ground truth).
-    Every hand tracing (simulated) and every threshold cutoff gives another area; an algorithm picks
-    the cutoff by the same rule every time. Pixel size changes the answers too, so compare only areas
-    measured with one algorithm and one pixel size.
-19. **Watershed in 3D:** splits an EB from a touching nucleus.
-20. **Comparing strains: why many EBs:** with few EBs a real difference hides in the spread; with
-    many EBs from several images and replicates the test can see it.
-21. **Which EBs belong together:** made-up EBs sorted by strain, day, set, image and cell. EBs that share
-    a day, image or cell are alike, so counting each one as independent can show a strain difference
-    that is not there. The mixed model takes day, image and cell into account.
-22. **Mitotic micronucleus check:** three DAPI spots outside the macronucleus look alike: one EB and a
-    micronucleus dividing in two. α-pH3S10 lights up both halves, so they become bad selections and only
-    the EB counts.
-23. **DAPI vs antibody staining:** DAPI binds DNA itself, so every bit of DNA glows. An antibody stain
+2. **DAPI vs antibody staining:** DAPI binds DNA itself, so every bit of DNA glows. An antibody stain
     finds one target (for example pH3S10): the primary antibody binds it, and secondary antibodies
     carrying fluorophores bind the primary and amplify the signal. Only DAPI's intensity follows the
     amount of DNA.
-24. **Widefield vs confocal:** a widefield camera also collects light from above and below focus, so
+3. **Magnification and NA:** magnification decides how big each pixel is (camera pixel ÷
+   magnification, 6.5 µm ÷ 40 ≈ 0.16 µm); NA decides how sharp the picture is.
+4. **Pixel size and area:** a wrong pixel size scales every area.
+5. **Numerical aperture:** a wider lens catches steeper light, so the blur spot shrinks
+   (0.61·λ/NA). Read NA off the objective barrel.
+6. **Slices:** each EB is sharpest on one slice; mark it there.
+7. **Z-stack:** slices about 1 µm apart stack into a 3D volume; FIJIDTAcc checks every slice
+    within 9 µm and keeps the brightest good one.
+8. **PSF and deconvolution:** how one point blurs in 3D, and how deconvolution undoes it (an
+   optional extra copy).
+9. **Widefield vs confocal:** a widefield camera also collects light from above and below focus, so
     every slice carries haze (the macronucleus glows in slices where it isn't). A confocal's pinhole
     blocks that light, so each slice shows only its own plane. Choose the microscope in Settings
     (widefield or confocal), so deconvolution uses the right PSF.
+10. **Threshold in 3D:** one threshold cuts the same EB through every slice of the stack.
+11. **Derivative threshold analysis (DTA):** 8 lines out from the centre; where the brightness
+    drops fastest is the edge, and the mean of those 8 values is the EB's threshold.
+12. **Hand, threshold or algorithm:** one made-up circle whose real size is known (the ground truth).
+    Every hand tracing (simulated) and every threshold cutoff gives another area; an algorithm picks
+    the cutoff by the same rule every time. Pixel size changes the answers too, so compare only areas
+    measured with one algorithm and one pixel size.
+13. **Watershed in 3D:** splits an EB from a touching nucleus.
+14. **Circularity:** 4π·area/perimeter²; FIJIDTAcc's default minimum is 0.5, and Watershed splits
+    EBs from touching nuclei.
+15. **Filters the CNN sees:** top-hat, CLAHE and blur make EBs stand out.
+16. **Mitotic micronucleus check:** three DAPI spots outside the macronucleus look alike: one EB and a
+    micronucleus dividing in two. α-pH3S10 lights up both halves, so they become bad selections and only
+    the EB counts.
+17. **CNN1:** a 50 px window slides over the image and scores each spot.
+18. **Training:** your kept marks (1) and deleted suggestions (0) teach the CNN.
+19. **CNN1 → FIJIDTAcc → CNN2:** after the mitotic MIC check, the good EBs' boxes and masks become the
+    U-Net's training data.
+20. **CNN2 (U-Net) as dots:** pixels and neurons, ReLU on the way, a sigmoid at the end gives each
+    pixel a probability of being EB.
+21. **One learning step, part 1: the guess:** a CNN small enough to show every number turns one
+    made-up patch into a guess, and the loss says how wrong it is.
+22. **One learning step, part 2: backpropagation:** the mistake travels back layer by layer and nudges
+    every weight up or down. The last picture compares this small CNN with CNN1 and CNN2.
+23. **Comparing strains: why many EBs:** with few EBs a real difference hides in the spread; with
+    many EBs from several images and replicates the test can see it.
+24. **Which EBs belong together:** made-up EBs sorted by strain, day, set, image and cell. EBs that share
+    a day, image or cell are alike, so counting each one as independent can show a strain difference
+    that is not there. The mixed model takes day, image and cell into account.
 
 ## Tips
 
