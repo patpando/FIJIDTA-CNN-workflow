@@ -353,6 +353,11 @@ LEARN: list[tuple[str, str, str]] = [
     ("Training on your review", "training.gif",
      "Kept marks are label 1, deleted suggestions label 0. Each epoch the loss drops and accuracy rises; "
      "then the new model scores whole images."),
+    ("One learning step, part 1: the guess", "cnn_forward.gif",
+     "A CNN small enough to show every number looks at one made-up patch: filters, ReLU, pooling and weights give a guess, and the loss says how wrong it is."),
+    ("One learning step, part 2: backpropagation", "cnn_backprop.gif",
+     "The mistake travels back through the same layers, and every weight gets a nudge up or down. "
+     "Repeated on many patches, the guesses become right. The last picture compares this small CNN with CNN1 and CNN2."),
     ("CNN1 to FIJIDTAcc to CNN2", "pipeline.gif",
      "CNN1 finds EBs, FIJIDTAcc measures them, the mitotic MIC check turns dividing micronuclei into bad selections, and the good EBs' boxes and masks teach CNN2 to draw the masks."),
     ("CNN2 (U-Net) as dots", "unet.gif",
