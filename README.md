@@ -448,9 +448,10 @@ largest, all on one intensity scale. Saved as `results/eb_gallery_groups.png`.
 
 ## Learn: how it works
 
-Twenty-two short animations, in reading order. The same ones are in the app: **Learn: how it works**
+Twenty-four short animations, in reading order. The same ones are in the app: **Learn: how it works**
 at the top of the panel, or the ⓘ next to each setting. They are drawn from formulas, synthetic
-images and the app's own code (PSF, Richardson-Lucy, the CNN) by `scripts/make_explainers.py`;
+images and the app's own code (PSF, Richardson-Lucy, the CNN) by `scripts/make_explainers.py`
+and the other GIF scripts in `scripts/`;
 captions live in `ebmn/ui/help.py` (`LEARN`).
 
 <table>
@@ -484,19 +485,23 @@ captions live in `ebmn/ui/help.py` (`LEARN`).
 </tr>
 <tr>
 <td width="50%" valign="top"><img src="ebmn/ui/explainers/filters.gif" width="400" alt="Filters the CNN sees"><br><b>15. Filters the CNN sees.</b> Background subtraction (top-hat or difference of Gaussians), CLAHE and a light blur make EBs stand out before the CNN looks.</td>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/cnn.gif" width="400" alt="CNN1: finding EBs"><br><b>16. CNN1: finding EBs.</b> A 50 px window slides over the image; the CNN scores each position, and the peaks become suggestions.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/mic_check.gif" width="400" alt="Mitotic micronucleus check"><br><b>16. Mitotic micronucleus check.</b> Three DAPI spots outside the macronucleus look alike: one EB and a micronucleus dividing in two. α-pH3S10 lights up both halves, so they become bad selections and only the EB counts.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/training.gif" width="400" alt="Training on your review"><br><b>17. Training on your review.</b> Kept marks are label 1, deleted suggestions label 0. Each epoch the loss drops and accuracy rises; then the new model scores whole images.</td>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/pipeline.gif" width="400" alt="CNN1 to FIJIDTAcc to CNN2"><br><b>18. CNN1 to FIJIDTAcc to CNN2.</b> CNN1 finds EBs, FIJIDTAcc measures them, the mitotic MIC check turns dividing micronuclei into bad selections, and the good EBs' boxes and masks teach CNN2 to draw the masks.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/cnn.gif" width="400" alt="CNN1: finding EBs"><br><b>17. CNN1: finding EBs.</b> A 50 px window slides over the image; the CNN scores each position, and the peaks become suggestions.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/training.gif" width="400" alt="Training on your review"><br><b>18. Training on your review.</b> Kept marks are label 1, deleted suggestions label 0. Each epoch the loss drops and accuracy rises; then the new model scores whole images.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/unet.gif" width="400" alt="CNN2 (U-Net) as dots"><br><b>19. CNN2 (U-Net) as dots.</b> Every dot is a pixel or neuron: weighted sums with ReLU going down and back up, then a sigmoid gives each pixel a probability of being EB.</td>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/sample_size.gif" width="400" alt="Comparing strains: why many EBs"><br><b>20. Comparing strains: why many EBs.</b> Two strains whose EBs differ a little, as box-and-whisker plots. With few EBs neither the Mann-Whitney U test (EBs) nor the Wilcoxon signed-rank test (paired replicates), both two-sided, can tell them apart; with many EBs from several replicates they can. Then the same EBs as histograms, flat and in 3D.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/pipeline.gif" width="400" alt="CNN1 to FIJIDTAcc to CNN2"><br><b>19. CNN1 to FIJIDTAcc to CNN2.</b> CNN1 finds EBs, FIJIDTAcc measures them, the mitotic MIC check turns dividing micronuclei into bad selections, and the good EBs' boxes and masks teach CNN2 to draw the masks.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/unet.gif" width="400" alt="CNN2 (U-Net) as dots"><br><b>20. CNN2 (U-Net) as dots.</b> Every dot is a pixel or neuron: weighted sums with ReLU going down and back up, then a sigmoid gives each pixel a probability of being EB.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/eb_grouping.gif" width="400" alt="Which EBs belong together"><br><b>21. Which EBs belong together.</b> Every EB sits in a cell, on an image, in a set, on an imaging day. EBs that share these are alike, so they are not independent samples. In this made-up example some days made everything look bigger (strongly, on purpose), and counting every EB as independent finds a strain difference that is not there; the mixed model (day, image and cell as random effects) gets both strains right.</td>
-<td width="50%" valign="top"><img src="ebmn/ui/explainers/mic_check.gif" width="400" alt="Mitotic micronucleus check"><br><b>22. Mitotic micronucleus check.</b> Three DAPI spots outside the macronucleus look alike: one EB and a micronucleus dividing in two. α-pH3S10 lights up both halves, so they become bad selections and only the EB counts.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/cnn_forward.gif" width="400" alt="One learning step, part 1: the guess"><br><b>21. One learning step, part 1: the guess.</b> A CNN small enough to show every number looks at one made-up patch: filters, ReLU, pooling and weights give a guess, and the loss says how wrong it is.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/cnn_backprop.gif" width="400" alt="One learning step, part 2: backpropagation"><br><b>22. One learning step, part 2: backpropagation.</b> The mistake travels back through the same layers, and every weight gets a nudge up or down. Repeated on many patches, the guesses become right. The last picture compares this small CNN with CNN1 and CNN2.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/sample_size.gif" width="400" alt="Comparing strains: why many EBs"><br><b>23. Comparing strains: why many EBs.</b> Two strains whose EBs differ a little, as box-and-whisker plots. With few EBs neither the Mann-Whitney U test (EBs) nor the Wilcoxon signed-rank test (paired replicates), both two-sided, can tell them apart; with many EBs from several replicates they can. Then the same EBs as histograms, flat and in 3D.</td>
+<td width="50%" valign="top"><img src="ebmn/ui/explainers/eb_grouping.gif" width="400" alt="Which EBs belong together"><br><b>24. Which EBs belong together.</b> Every EB sits in a cell, on an image, in a set, on an imaging day. EBs that share these are alike, so they are not independent samples. In this made-up example some days made everything look bigger (strongly, on purpose), and counting every EB as independent finds a strain difference that is not there; the mixed model (day, image and cell as random effects) gets both strains right.</td>
 </tr>
 </table>
 

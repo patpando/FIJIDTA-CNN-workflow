@@ -348,6 +348,10 @@ LEARN: list[tuple[str, str, str]] = [
     ("Filters the CNN sees", "filters.gif",
      "Background subtraction (top-hat or difference of Gaussians), CLAHE and a light blur make EBs stand out "
      "before the CNN looks."),
+    ("Mitotic micronucleus check", "mic_check.gif",
+     "Three DAPI spots outside the macronucleus look alike: one EB and a micronucleus dividing in two. α-pH3S10 "
+     "lights up both halves of the dividing micronucleus: inside FIJIDTAcc's outline they are many times brighter "
+     "than around it, so both become bad selections (B) and only the EB counts. FIJIDTAcc's own numbers stay."),
     ("CNN1: finding EBs", "cnn.gif",
      "A 50 px window slides over the image; the CNN scores each position, and the peaks become suggestions."),
     ("Training on your review", "training.gif",
@@ -358,6 +362,11 @@ LEARN: list[tuple[str, str, str]] = [
     ("CNN2 (U-Net) as dots", "unet.gif",
      "Every dot is a pixel or neuron: weighted sums with ReLU going down and back up, then a sigmoid gives "
      "each pixel a probability of being EB."),
+    ("One learning step, part 1: the guess", "cnn_forward.gif",
+     "A CNN small enough to show every number looks at one made-up patch: filters, ReLU, pooling and weights give a guess, and the loss says how wrong it is."),
+    ("One learning step, part 2: backpropagation", "cnn_backprop.gif",
+     "The mistake travels back through the same layers, and every weight gets a nudge up or down. "
+     "Repeated on many patches, the guesses become right. The last picture compares this small CNN with CNN1 and CNN2."),
     ("Comparing strains: why many EBs", "sample_size.gif",
      "Two strains whose EBs differ a little, as box-and-whisker plots (whiskers: furthest EB within 1.5× the box). "
      "With few EBs neither the Mann-Whitney U test (EBs) nor the Wilcoxon signed-rank test (paired replicates), both "
@@ -368,10 +377,6 @@ LEARN: list[tuple[str, str, str]] = [
      "not independent samples. In this made-up example some days made everything look bigger (strongly, on purpose), "
      "and counting every EB as independent finds a strain difference that is not there; the mixed model (day, image "
      "and cell as random effects) gets both strains right."),
-    ("Mitotic micronucleus check", "mic_check.gif",
-     "Three DAPI spots outside the macronucleus look alike: one EB and a micronucleus dividing in two. α-pH3S10 "
-     "lights up both halves of the dividing micronucleus: inside FIJIDTAcc's outline they are many times brighter "
-     "than around it, so both become bad selections (B) and only the EB counts. FIJIDTAcc's own numbers stay."),
 ]
 
 
