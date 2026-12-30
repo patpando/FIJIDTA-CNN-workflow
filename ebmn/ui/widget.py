@@ -1082,7 +1082,7 @@ class EBMNWidget(QWidget):
         z = int(self.info.get("n_slices") or stack.stack_info(self.path).shape[0]) // 2
         sig = np.asarray(stack.lazy_dapi(self.path, signal_c)[z])
         auto = np.asarray(stack.lazy_dapi(self.path, auto_c)[z])
-        k, bg = plan_subtraction(sig, auto)
+        k, bg = plan_subtraction(sig, auto, np.asarray(self.dapi[z]) if self.dapi is not None else None)
         fixed = self.ws.settings.get("subtract_factor") if self.ws is not None else None
         return (float(fixed) if fixed else k), bg
 
@@ -1266,7 +1266,7 @@ class EBMNWidget(QWidget):
             name = names.get(c) or ("DAPI" if c == dapi else "")
             plane, title = raw[c], None
             if auto_c and c != auto_c and not is_transmitted(name):
-                k, bg = plan_subtraction(raw[c], raw[auto_c])
+                k, bg = plan_subtraction(raw[c], raw[auto_c], raw[dapi])
                 k = float(fixed) if fixed else k
                 plane = subtract(raw[c], raw[auto_c], k, bg)
                 title = f"Ch {c}" + (f": {name}" if name else "") + f" − {k:.2f}× ch {auto_c}"

@@ -60,7 +60,8 @@ macro) → **segment** (U-Net trained on FIJIDTAcc masks) → **stats**.
 - `ebmn/batch.py`: CNN and FIJIDTAcc over many images (FIJIDTAcc in chunks, one Fiji start per
   chunk; the results table is split by its `Label` column, the premarked copy's file stem).
 - `ebmn/channels.py`: channel roles (DIC = transmitted, autofluorescence), colorblind-friendly default
-  colors (DAPI cyan) and look-only autofluorescence subtraction. Never applied to what FIJIDTAcc measures.
+  colors (DAPI cyan) and look-only autofluorescence subtraction (auto factor: glow of the cells without MACs above the
+  empty slide, signal / autofluorescence). Never applied to what FIJIDTAcc measures.
 - `ebmn/explain.py`: look-only pictures from the user's own results: EB gallery and per-EB "how it was
   measured" GIFs. Redraws FIJIDTAcc's selection from its `EB Threshold`, `Slice` and centre (exact area
   without Watershed, checked by `tests/golden/test_explain_golden.py`); `dta_lines` is FIJIDTAcc's

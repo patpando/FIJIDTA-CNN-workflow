@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 
 import numpy as np
+from scipy import ndimage as ndi
 
 # Colors a colorblind reader can still tell apart next to a cyan DAPI (Jambor et al. 2021, PLoS Biol:
 # cyan and magenta are the safest pair; avoid relying on red vs green).
@@ -62,14 +63,32 @@ def _bg(a: np.ndarray) -> float:
     return float(np.percentile(a, 1))
 
 
-def subtraction_factor(signal, auto) -> float:
-    """How much of the autofluorescence channel is in ``signal``: the slope of signal against
-    autofluorescence (both minus their background, the 1st percentile), fitted on the pixels below the
-    signal's 95th percentile so the real stain, which is small and bright, hardly counts."""
-    s = np.asarray(signal, dtype=np.float64).ravel()
-    a = np.asarray(auto, dtype=np.float64).ravel()
-    s = s - _bg(s)
-    a = a - _bg(a)
+def _cells_and_slide(auto: np.ndarray, dapi: np.ndarray | None):
+    """(cell pixels without the MACs, empty slide) of one slice, found on the autofluorescence itself; None when
+    the glow doesn't stand out from the slide or too little of either is in view."""
+    from skimage.filters import threshold_otsu as otsu
+
+    def split(a):  # Otsu on the smoothed log image, so dim cells count too
+        g = np.log(np.maximum(ndi.gaussian_filter(a, 4), 1.0))
+        return g > otsu(g)
+
+    found = split(auto)
+    cells = ndi.binary_erosion(found, iterations=4)
+    slide = ~ndi.binary_dilation(found, iterations=12)
+    if dapi is not None:
+        d = ndi.gaussian_filter(dapi, 2)
+        cells &= ~ndi.binary_dilation(ndi.binary_opening(d > otsu(d), iterations=4), iterations=8)
+    if min(cells.sum(), slide.sum()) < max(200, 0.005 * auto.size):
+        return None
+    level = np.median(auto[slide])
+    noise = 1.4826 * np.median(np.abs(auto[slide] - level))
+    return (cells, slide) if np.median(auto[cells]) - level > 0.5 * noise else None
+
+
+def _slope(s: np.ndarray, a: np.ndarray) -> float:
+    """Without cells to go by: the slope of signal against autofluorescence (both minus their 1st percentile) over
+    all pixels below the signal's 95th percentile. Too low when much of the image is empty slide."""
+    s, a = s.ravel() - _bg(s), a.ravel() - _bg(a)
     keep = s < np.percentile(s, 95)
     den = float(a[keep] @ a[keep])
     return max(float(a[keep] @ s[keep]) / den, 0.0) if den > 0 else 0.0
@@ -82,6 +101,18 @@ def subtract(signal, auto, factor: float, auto_background: float):
     return out.clip(0, None)
 
 
-def plan_subtraction(signal_plane, auto_plane) -> tuple[float, float]:
-    """(factor, autofluorescence background) estimated on one slice."""
-    return subtraction_factor(signal_plane, auto_plane), _bg(np.asarray(auto_plane, dtype=np.float64))
+def plan_subtraction(signal_plane, auto_plane, dapi_plane=None) -> tuple[float, float]:
+    """(factor, autofluorescence background) estimated on one slice.
+
+    The factor is how much brighter the cells are than the empty slide in ``signal``, divided by the same for the
+    autofluorescence channel. Medians are used, so a stain in less than half of the cells' area hardly counts; a
+    stain that fills the cells would be taken for glow, and then the user has to set the factor. With ``dapi_plane``
+    the MACs are left out, as they can show in either channel. The background is the empty slide's level."""
+    s, a = np.asarray(signal_plane, dtype=np.float64), np.asarray(auto_plane, dtype=np.float64)
+    masks = _cells_and_slide(a, None if dapi_plane is None else np.asarray(dapi_plane, dtype=np.float64))
+    if masks is None:
+        return _slope(s, a), _bg(a)
+    cells, slide = masks
+    level = float(np.median(a[slide]))
+    glow = float(np.median(s[cells]) - np.median(s[slide]))
+    return max(glow / (float(np.median(a[cells])) - level), 0.0), level
